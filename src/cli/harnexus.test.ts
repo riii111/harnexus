@@ -79,6 +79,26 @@ describe("harnexus call", () => {
     expect(run.code).toBe(8);
   });
 
+  test("reports unsupported without sending a tool that protocol 1 does not offer", async () => {
+    const received = await fakeBridge((line) =>
+      isQuery(line)
+        ? JSON.stringify({
+            version: 1,
+            outcome: "done",
+            operations: ["cloud_open"],
+          })
+        : JSON.stringify({ version: 1, outcome: "invalid" }),
+    );
+
+    const run = await harnexus(["call"], {
+      stdin: JSON.stringify({ tool: "read_thread" }),
+    });
+
+    expect(received).toEqual([{ version: 1, query: "capabilities" }]);
+    expect(JSON.parse(run.stdout).outcome).toBe("unsupported");
+    expect(run.code).toBe(8);
+  });
+
   test("names a call the bridge never received as not sent", async () => {
     const run = await harnexus(["call"], {
       stdin: JSON.stringify({ tool: "read_thread" }),

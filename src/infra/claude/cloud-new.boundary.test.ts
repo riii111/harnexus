@@ -32,23 +32,28 @@ const fakeClaude = async (body: string) => {
 };
 
 describe("startCloudSession", () => {
-  test("reads the session claude --cloud started and stops it", async () => {
-    const { file, root } = await fakeClaude(
-      `printf '\\033[1mCreated cloud session: README 要約\\033[0m\\r\\nView: https://claude.ai/code/session_01NfjPqrHtNPEcDZP4SkBFGT?from=cli&m=0\\r\\n'`,
-    );
-    const started = Date.now();
+  test.each([
+    { name: "session_", sessionId: "session_01NfjPqrHtNPEcDZP4SkBFGT" },
+    { name: "cse_", sessionId: "cse_01AbCdEfGhIj" },
+  ])(
+    "reads a $name ID and title from claude --cloud",
+    async ({ sessionId }) => {
+      const { file, root } = await fakeClaude(
+        `printf '\\033[1mCreated cloud session: README 要約\\033[0m\\r\\nView: https://claude.ai/code/${sessionId}?from=cli&m=0\\r\\n'`,
+      );
 
-    const run = await startCloudSession(file, "summarize it", {
-      cwd: root,
-      env: { PATH: process.env.PATH },
-    });
+      const run = await startCloudSession(file, "summarize it", {
+        cwd: root,
+        env: { PATH: process.env.PATH },
+        timeoutMs: 3_000,
+      });
 
-    expect(run.unwrap()).toEqual({
-      sessionId: "session_01NfjPqrHtNPEcDZP4SkBFGT",
-      title: "README 要約",
-    });
-    expect(Date.now() - started).toBeLessThan(10_000);
-  });
+      expect(run.isOk() && run.value).toEqual({
+        sessionId,
+        title: "README 要約",
+      });
+    },
+  );
 
   test("waits for the whole session id when it is printed in pieces", async () => {
     const { file, root } = await fakeClaude(

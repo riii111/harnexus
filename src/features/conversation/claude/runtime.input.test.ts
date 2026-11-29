@@ -742,12 +742,15 @@ describe("automation runs on a Claude thread", () => {
 });
 
 describe("images in Claude input", () => {
-  test("sends an attached image ahead of the typed text while the turn shows the input as the app sent it", async () => {
-    const bytes = pngBytes(40, 30);
-    const path = await writeImage("shot.png", bytes);
+  test("sends both attached images in order before the text while the turn shows the app input", async () => {
+    const first = pngBytes(40, 30);
+    const second = pngBytes(20, 10);
+    const firstPath = await writeImage("first.png", first);
+    const secondPath = await writeImage("second.png", second);
     const input = [
       { type: "text", text: "what is wrong here", text_elements: [] },
-      { type: "localImage", path },
+      { type: "localImage", path: firstPath },
+      { type: "localImage", path: secondPath },
     ];
     const claude = fakeClaude(SUBSCRIPTION);
     const { turns, sent } = await harness([claude]);
@@ -759,7 +762,8 @@ describe("images in Claude input", () => {
     await until(() => turnCompleted(sent) !== undefined);
 
     expect(prompt?.message.content).toEqual([
-      pngBlock(bytes),
+      pngBlock(first),
+      pngBlock(second),
       { type: "text", text: "what is wrong here" },
     ]);
     expect(

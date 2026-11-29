@@ -1172,15 +1172,15 @@ describe("createCloudRuntime turns", () => {
     expect(turn.texts()).toEqual(["summary", "fine"]);
   });
 
-  test("resolves a picked skill in Cloud and recognizes the sent prompt", async () => {
+  test("resolves every picked skill in Cloud and recognizes the sent prompt", async () => {
     const sent =
-      "$format-report (read ~/.claude/skills/format-report/SKILL.md) work";
+      "$format-report (read ~/.claude/skills/format-report/SKILL.md) $check-report (read ~/.claude/skills/check-report/SKILL.md) work";
     const env = linked({
       copies: [[prompt("p1", sent), endReply("a1", "done")]],
       shown: null,
     });
     const turn = env.turn(
-      "[$format-report](/local/skills/format-report/SKILL.md) work",
+      "[$format-report](/local/skills/format-report/SKILL.md) [$check-report](/local/skills/check-report/SKILL.md) work",
     );
 
     await env.runtime.run(turn.running);

@@ -8,6 +8,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type InferErr, Result } from "better-result";
 
+import {
+  type CronRecord,
+  openCronRecord,
+} from "../../infra/codex/automations.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
 import { createMemoryCronRecord } from "../../infra/codex/testing/cron-record.ts";
 import { createCodexLink } from "./codex-link.ts";
@@ -861,6 +865,34 @@ describe("createCodexLink automation_update", () => {
     expect(requests).toEqual([]);
   });
 
+  test("reports a successful cron deletion with a warning if its record cannot be updated", async () => {
+    const recordPath = join(codexHome, "cron-delete-record.json");
+    const cronRecord = openCronRecord(recordPath);
+    (await cronRecord.add("nightly")).unwrap();
+    const { client, requests } = await connect({
+      codexHome,
+      cronRecord,
+      answer: async () => {
+        await writeFile(recordPath, "corrupted record");
+        return Result.ok(textAnswer("deleted"));
+      },
+    });
+
+    const result = await client.callTool({
+      name: "automation_update",
+      arguments: { mode: "delete", id: "nightly" },
+    });
+
+    expect(requests.map(({ params }) => params.arguments)).toEqual([
+      { mode: "delete", id: "nightly" },
+    ]);
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toContainEqual({ type: "text", text: "deleted" });
+    expect(text(result)).toContain(
+      "Automation nightly was deleted, but its id could not be dropped from the record",
+    );
+  });
+
   test("drops a recorded id whose automation is gone", async () => {
     const cronRecord = createMemoryCronRecord(["missing", "nightly"]);
     const { client } = await connect({ codexHome, cronRecord });
@@ -1395,7 +1427,7 @@ const connect = async ({
   ) => Result<unknown, ServerRequestError>;
   callerRegistered?: boolean;
   codexHome?: string;
-  cronRecord?: ReturnType<typeof createMemoryCronRecord>;
+  cronRecord?: CronRecord;
   answer?: (
     params: CallParams,
   ) =>
