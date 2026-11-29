@@ -117,6 +117,78 @@ describe("turn/steer", () => {
     },
   );
 
+  test("waits for a detached search's real result before completing its item", async () => {
+    const claude = fakeClaude(SUBSCRIPTION);
+    const { turns, sent } = await harness([claude]);
+    turns.startTurn(turnStart(10, "find the guide"), undefined);
+    await until(() => claude.started());
+    claude.emit(
+      sdk({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: {
+          id: "msg-search",
+          content: [
+            {
+              type: "tool_use",
+              id: "tool-search",
+              name: "WebSearch",
+              input: { query: "guide" },
+            },
+          ],
+          stop_reason: "tool_use",
+        },
+      }),
+    );
+    await until(() =>
+      sent.some(
+        (message) =>
+          message.method === "item/started" &&
+          message.params.item.tool === "WebSearch",
+      ),
+    );
+
+    await turns.steerTurn(steer(30, "turn-1", "also explain the example"));
+    const [, steered] = await readPrompts(claude, 2);
+    const searchResult = (content: string, output?: object) =>
+      sdk({
+        type: "user",
+        parent_tool_use_id: null,
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "tool-search", content },
+          ],
+        },
+        tool_use_result: output,
+      });
+    claude.emit(
+      searchResult("Search is still running", { detachedToolCall: true }),
+    );
+    claude.emit(sdk(success(undefined, 1)));
+    await until(() => claude.drained());
+    expect(completedTurnStatuses(sent)).toEqual([]);
+    const beforeRealResult = completedItems(sent).filter(
+      (item) => item.tool === "WebSearch",
+    );
+
+    claude.emit(searchResult("Found the guide"));
+    claude.emit(sdk(success([steered?.uuid])));
+    await until(() => turnCompleted(sent) !== undefined);
+    const completions = completedItems(sent).filter(
+      (item) => item.tool === "WebSearch",
+    );
+
+    expect(completedTurnStatuses(sent)).toEqual(["completed"]);
+    expect({
+      beforeRealResult,
+      completedResults: completions.map((item) => item.result?.content),
+    }).toMatchObject({
+      beforeRealResult: [],
+      completedResults: [[{ type: "text", text: "Found the guide" }]],
+    });
+  });
+
   // user_message_uuids holds at most 64 sends and user_message_uuid only the last, so a steer Claude took can go unnamed.
   test.each<{ name: string; taken: (uuid: string | undefined) => object }>([
     { name: "no uuids", taken: () => ({}) },

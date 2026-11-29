@@ -30,6 +30,43 @@ test("feedback validates the time window before collecting diagnostics", async (
   expect(run.code).toBe(2);
 });
 
+test("feedback includes messages from both sides of log rotation", async () => {
+  const logPath = join(dir, "bridge.log");
+  const preload = join(dir, "fake-sdk.ts");
+  await writeFile(preload, FAKE_SDK_PRELOAD);
+  const now = Date.now();
+  const logLine = (minutesAgo: number, method: string) =>
+    `${JSON.stringify({
+      time: new Date(now - minutesAgo * 60_000).toISOString(),
+      pid: 141,
+      event: "rpc_message",
+      method,
+    })}\n`;
+  await writeFile(
+    `${logPath}.1`,
+    logLine(90, "initialize") + logLine(30, "thread/start"),
+  );
+  await writeFile(logPath, logLine(10, "turn/start"));
+
+  const run = await harnexus(["feedback", "--since", "1h"], {
+    preload,
+    env: {
+      CLAUDE_CONFIG_DIR: join(dir, "claude-settings"),
+      HARNEXUS_APP_PATH: join(dir, "ChatGPT.app"),
+      HARNEXUS_CLAUDE_CLI: join(dir, "missing-claude"),
+      HARNEXUS_CODEX_PATH: join(dir, "missing-codex"),
+      HARNEXUS_LOG_PATH: logPath,
+      HARNEXUS_STATE_PATH: join(dir, "threads.json"),
+    },
+  });
+
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("Claude login: fake-subscription");
+  expect(run.stdout).toContain(
+    "Relayed messages by method: thread/start 1, turn/start 1",
+  );
+});
+
 describe("harnexus call", () => {
   test("asks for protocol 1 first, then sends the call with the caller's thread", async () => {
     const received = await fakeBridge((line) =>
@@ -209,6 +246,48 @@ describe("harnexus cloud", () => {
     expect(run.code).toBe(3);
   });
 
+  test("sends the explicit project when starting a Cloud session", async () => {
+    const received = await fakeBridge((line) =>
+      isQuery(line)
+        ? CAPABILITIES
+        : JSON.stringify({ version: 1, outcome: "done", result: {} }),
+    );
+    const prompt = join(dir, "prompt.md");
+    await writeFile(prompt, "fix the typo\n");
+
+    const run = await harnexus([
+      "cloud",
+      "--prompt-file",
+      prompt,
+      "--project",
+      "other",
+    ]);
+
+    expect(run.code).toBe(0);
+    expect(received[1]).toMatchObject({ arguments: { projectId: "other" } });
+  });
+
+  test("gives an already started session a distinct exit status", async () => {
+    const answer = {
+      version: 1,
+      outcome: "chat_not_opened",
+      chatOutcome: "not_sent",
+      cloudSessionId: SESSION,
+      url: `https://claude.ai/code/${SESSION}`,
+      message: `Open it with link ${SESSION}`,
+    };
+    await fakeBridge((line) =>
+      isQuery(line) ? CAPABILITIES : JSON.stringify(answer),
+    );
+    const prompt = join(dir, "prompt.md");
+    await writeFile(prompt, "fix the typo\n");
+
+    const run = await harnexus(["cloud", "--prompt-file", prompt]);
+
+    expect(run.code).toBe(9);
+    expect(JSON.parse(run.stdout)).toEqual(answer);
+  });
+
   test("refuses both a link and a prompt file before connecting", async () => {
     const run = await harnexus([
       "cloud",
@@ -265,9 +344,11 @@ const harnexus = async (
   {
     stdin = "",
     env = {},
-  }: { stdin?: string; env?: Record<string, string> } = {},
+    preload,
+  }: { stdin?: string; env?: Record<string, string>; preload?: string } = {},
 ) => {
-  const child = Bun.spawn([process.execPath, ENTRY, ...argv], {
+  const bunArgs = preload === undefined ? [] : ["--preload", preload];
+  const child = Bun.spawn([process.execPath, ...bunArgs, ENTRY, ...argv], {
     cwd: dir,
     env: {
       ...process.env,
@@ -288,3 +369,27 @@ const harnexus = async (
 };
 
 const ENTRY = join(import.meta.dir, "harnexus.ts");
+
+const FAKE_SDK_PRELOAD = `
+Bun.plugin({
+  name: "fake Claude SDK",
+  setup(builder) {
+    builder.onLoad({
+      filter: /claude-agent-sdk\\/sdk\\.mjs$/,
+      namespace: "file",
+    }, () => ({
+      loader: "object",
+      exports: {
+        query: () => ({
+          accountInfo: async () => ({
+            apiProvider: "firstParty",
+            subscriptionType: "fake-subscription",
+          }),
+          close() {},
+        }),
+        resolveSettings: async () => ({ effective: {} }),
+      },
+    }));
+  },
+});
+`;

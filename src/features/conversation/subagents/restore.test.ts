@@ -279,10 +279,14 @@ describe("agents read back after a restart", () => {
     ]);
   });
 
-  test("logs agents it cannot read and shows the thread's history without them", async () => {
-    const { history, subagents, events } = setup(() =>
-      Result.err(new Unreadable({ message: "cannot read" })),
-    );
+  test("logs an unreadable agent record and restores agents on the next history read", async () => {
+    let attempts = 0;
+    const { history, subagents, events } = setup(() => {
+      attempts += 1;
+      return attempts === 1
+        ? Result.err(new Unreadable({ message: "cannot read" }))
+        : Result.ok(AGENTS);
+    });
 
     const parentHistory = await history.load(THREAD);
 
@@ -290,6 +294,17 @@ describe("agents read back after a restart", () => {
     expect(subagents.childrenOf(THREAD)).toEqual([]);
     expect(events).toEqual([
       { event: "claude_subagents_unreadable", error: "Unreadable" },
+    ]);
+
+    const restored = (await history.load(THREAD)).unwrap();
+
+    expect(subagents.childrenOf(THREAD)).toMatchObject([
+      { taskId: "a1", active: false },
+    ]);
+    const [child] = subagents.childrenOf(THREAD);
+    expect(activityIds(restored)).toEqual([
+      `${child?.id}-started-toolu-1`,
+      `${child?.id}-completed-toolu-1`,
     ]);
   });
 });

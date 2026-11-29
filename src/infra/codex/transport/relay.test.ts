@@ -8,6 +8,37 @@ import { createObserver, serializeObservationEvent } from "./observe.ts";
 import { relayStreams } from "./relay.ts";
 
 describe("relayStreams", () => {
+  test("completes after a blocked app output fails without draining", async () => {
+    const serverInput = collector().stream;
+    const serverOutput = new PassThrough();
+    const appOutput = Object.assign(collector().stream, {
+      write: (chunk: Uint8Array, callback?: (error?: Error | null) => void) => {
+        queueMicrotask(() => callback?.(new Error("EPIPE")));
+        return chunk.length === 0;
+      },
+    });
+    const stopped = once(serverInput, "finish");
+    const relaying = relayStreams({
+      appInput: new PassThrough(),
+      appOutput,
+      serverInput,
+      serverOutput,
+      stopServer: IGNORE_SIGNALS,
+    });
+
+    serverOutput.write("lost first line\n");
+    await stopped;
+    serverOutput.end("lost final line\n");
+    const completed = await Promise.race([
+      relaying.then(() => true),
+      new Promise<false>((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    serverOutput.resume();
+    await relaying;
+
+    expect(completed).toBe(true);
+  });
+
   test("relays bytes unchanged and logs only summaries", async () => {
     const output = collector();
     const log: string[] = [];

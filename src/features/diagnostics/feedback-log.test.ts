@@ -159,6 +159,28 @@ describe("selectLog", () => {
     expect(selection.context.map(eventOf)).toEqual(["bridge_started 7"]);
   });
 
+  test("shows only the latest bridge's startup when a pid is reused before the window", () => {
+    const parsed = parseLog(
+      lines(
+        at("07:00", 7, { event: "bridge_started", commit: "aaaaaaaaaaaa" }),
+        at("07:01", 7, {
+          event: "call_socket_unavailable",
+          reason: "CallSocketPathNotAbsolute",
+        }),
+        at("08:00", 7, { event: "bridge_started", commit: "bbbbbbbbbbbb" }),
+        at("08:01", 7, { event: "call_socket_listening" }),
+        at("09:10", 7, { event: "rpc_message", method: "turn/start" }),
+      ),
+    );
+
+    const selection = selectLog(parsed.lines, WINDOW);
+
+    expect(selection.context.map(eventOf)).toEqual([
+      "bridge_started 7",
+      "call_socket_listening 7",
+    ]);
+  });
+
   test("keeps the newest startup lines within their share of the budget", () => {
     const parsed = parseLog(
       lines(

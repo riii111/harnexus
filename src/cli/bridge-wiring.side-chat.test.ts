@@ -107,6 +107,43 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
     expect(await restarted.saved()).toBe(0);
   });
 
+  test("starts Claude from its parent conversation when an unsent side chat opened on Codex picks Claude", async () => {
+    const opening = await connect();
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        developerInstructions: SIDE_CHAT_INSTRUCTIONS,
+        model: "gpt-fixture",
+      },
+    });
+    expect(await opening.router.fromApp(fork)).toBe(fork);
+    await opening.router.fromServer(SIDE_CHAT_OPENED);
+    await until(async () => (await opening.saved()) === 1);
+    expect(await opening.saved()).toBe(1);
+
+    await opening.router.fromApp(PICK_CLAUDE);
+    await opening.router.fromApp(TURN_ON_CLAUDE);
+    await until(async () => opening.sessions.length > 0);
+    opening.closeAll();
+
+    expect(opening.sessions).toHaveLength(1);
+    const session = opening.sessions[0];
+    expect({
+      resume: session?.resume,
+      forkSession: session?.forkSession,
+      resumeAt: session?.resumeAt,
+      instructions: session?.instructions,
+    }).toEqual({
+      resume: "session-main",
+      forkSession: true,
+      resumeAt: "a1",
+      instructions: SIDE_CHAT_INSTRUCTIONS,
+    });
+  });
+
   test("reopens a side chat picked on Codex before a restart on that model after it", async () => {
     const opening = await connect();
     await opening.router.fromApp(SAVED_FORK);

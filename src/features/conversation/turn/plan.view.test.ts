@@ -200,6 +200,27 @@ describe("renderPlan tasks", () => {
     expect(out.plan.calls).toEqual({});
   });
 
+  test("uses refreshed task ids even when the displayed steps are unchanged", () => {
+    const shown = feed(created("tool-1", "1", "Alpha step"));
+    const refreshed = feed(
+      listed("tool-2", [
+        { id: "2", subject: "Alpha step", status: "pending", blockedBy: [] },
+      ]),
+      shown.plan,
+    );
+
+    const out = feed(
+      updated("tool-3", { taskId: "2", status: "completed" }),
+      refreshed.plan,
+    );
+
+    expect(shown.sent).toHaveLength(1);
+    expect(refreshed.sent).toEqual([]);
+    expect(out.sent.map((params) => params.plan)).toEqual([
+      [{ step: "Alpha step", status: "completed" }],
+    ]);
+  });
+
   test("empties a shown plan once when the conversation resets", () => {
     const shown = feed(created("tool-1", "1", "Alpha step"));
 

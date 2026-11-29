@@ -77,8 +77,9 @@ export const createSessionCommands = ({
     cwd: string,
     command: SessionCommand,
     ask: AskPick,
+    signal: AbortSignal,
   ): Promise<SessionReply> => {
-    const { reply, error } = await run(threadId, cwd, command, ask);
+    const { reply, error } = await run(threadId, cwd, command, ask, signal);
     log({
       event: "claude_turn",
       step: "session_command",
@@ -94,6 +95,7 @@ export const createSessionCommands = ({
     cwd: string,
     command: SessionCommand,
     ask: AskPick,
+    signal: AbortSignal,
   ): Promise<{ reply: SessionReply; error: SessionErrorTag | null }> => {
     switch (command.kind) {
       case "session":
@@ -103,7 +105,7 @@ export const createSessionCommands = ({
           sessionId: threads.sessionIdOf(threadId),
         });
       case "resume":
-        return resume(threadId, cwd, command.search, ask);
+        return resume(threadId, cwd, command.search, ask, signal);
     }
   };
 
@@ -112,6 +114,7 @@ export const createSessionCommands = ({
     cwd: string,
     search: string | null,
     ask: AskPick,
+    signal: AbortSignal,
   ) => {
     // A thread with a conversation would lose it, so only an empty thread lists others.
     if (threads.sessionIdOf(threadId) !== null) {
@@ -137,6 +140,7 @@ export const createSessionCommands = ({
       found.value,
       searched(found.value, search),
       0,
+      signal,
     );
   };
 
@@ -147,6 +151,7 @@ export const createSessionCommands = ({
     all: readonly ClaudeConversation[],
     view: SearchedList,
     offset: number,
+    signal: AbortSignal,
   ): Promise<{ reply: SessionReply; error: SessionErrorTag | null }> => {
     const shown = view.matches.slice(offset, offset + PAGE_SIZE);
     const answer = await ask({
@@ -166,21 +171,33 @@ export const createSessionCommands = ({
       case "none":
         return answered({ kind: "notPicked" });
       case "newer":
-        return pick(threadId, cwd, ask, all, view, offset - PAGE_SIZE);
+        return pick(threadId, cwd, ask, all, view, offset - PAGE_SIZE, signal);
       case "older":
-        return pick(threadId, cwd, ask, all, view, offset + PAGE_SIZE);
+        return pick(threadId, cwd, ask, all, view, offset + PAGE_SIZE, signal);
       case "search":
-        return pick(threadId, cwd, ask, all, searched(all, answer.text), 0);
+        return pick(
+          threadId,
+          cwd,
+          ask,
+          all,
+          searched(all, answer.text),
+          0,
+          signal,
+        );
       case "picked": {
         const chosen = shown[answer.index];
         return chosen === undefined
           ? answered({ kind: "notPicked" })
-          : select(threadId, chosen);
+          : select(threadId, chosen, signal);
       }
     }
   };
 
-  const select = async (threadId: string, chosen: ClaudeConversation) => {
+  const select = async (
+    threadId: string,
+    chosen: ClaudeConversation,
+    signal: AbortSignal,
+  ) => {
     if (threads.sessionIdOf(threadId) !== null) {
       return answered({ kind: "hasConversation" });
     }
@@ -188,6 +205,7 @@ export const createSessionCommands = ({
     // Another thread may have taken the conversation, or Claude may have lost its record, since the list was shown.
     if (threads.isBound(chosen.sessionId)) return answered({ kind: "taken" });
     const found = await findSession(chosen.sessionId);
+    if (signal.aborted) return answered({ kind: "notPicked" });
     if (found.isOk() && !found.value) return answered({ kind: "recordGone" });
     const { bound, error } = await threads.bindSession(
       threadId,

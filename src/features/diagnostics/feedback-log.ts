@@ -139,7 +139,12 @@ export const selectLog = (
   const latest = new Map<string, LogLine>();
   for (const line of lines) {
     if (line.timeMs >= sinceMs || !STARTUP_EVENTS.has(line.event)) continue;
-    if (pids.has(line.pid)) latest.set(`${line.pid}:${line.event}`, line);
+    if (!pids.has(line.pid)) continue;
+    if (line.pid !== null && line.event === "bridge_started") {
+      for (const event of STARTUP_EVENTS) latest.delete(`${line.pid}:${event}`);
+    }
+
+    latest.set(`${line.pid}:${line.event}`, line);
   }
 
   const startup = collapse(

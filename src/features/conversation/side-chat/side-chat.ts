@@ -44,6 +44,8 @@ type SideChat = {
   parent: Parent;
   choice: string | undefined;
   ranOnCodex: boolean;
+  needsFork: boolean;
+  forking: Promise<void> | null;
   stopped: boolean;
   saved: SavedSideChat | null;
 };
@@ -192,6 +194,11 @@ export const createSideChats = ({
       parent,
       choice: model,
       ranOnCodex: false,
+      needsFork:
+        parent.agent === "Claude" &&
+        model !== undefined &&
+        !isClaudeModel(model),
+      forking: null,
       stopped: false,
       saved: record,
     });
@@ -230,6 +237,8 @@ export const createSideChats = ({
             : { agent: "Claude", point },
         choice: record.choice ?? undefined,
         ranOnCodex: false,
+        needsFork: record.claude === null,
+        forking: null,
         // Without where the main conversation stood, a restored side chat could not tell what to hand over.
         stopped: record.stopped || point === "unread",
         saved: record,
@@ -269,7 +278,25 @@ export const createSideChats = ({
       return Promise.resolve("side_chat_main_unread");
     }
 
-    if (claude) return null;
+    if (claude) {
+      if ("point" in parent && sideChat.needsFork && parent.point !== null) {
+        const { point } = parent;
+        sideChat.forking ??= restoreFork(
+          threadId,
+          {
+            model: requested ?? sideChat.choice ?? point.model,
+            cwd: point.cwd,
+          },
+          { sessionId: point.sessionId, at: point.at },
+        ).then(() => {
+          sideChat.needsFork = false;
+        });
+        return sideChat.forking.then(() => null);
+      }
+
+      return null;
+    }
+
     if ("point" in parent) return handOver(threadId, sideChat, parent.point);
     sideChat.ranOnCodex = true;
     return null;

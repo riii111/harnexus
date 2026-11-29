@@ -5,6 +5,37 @@ import { createObserver, serializeObservationEvent } from "./observe.ts";
 import type { Direction } from "./relay.ts";
 
 describe("createObserver", () => {
+  test("matches numeric and string request IDs to their own responses", () => {
+    const { records } = observe([
+      toServer({ id: 7, method: "turn/start" }),
+      toServer({ id: "7", method: "turn/interrupt" }),
+      toApp({ id: 7, result: {} }),
+      toApp({ id: "7", result: {} }),
+    ]);
+
+    expect(records.slice(2).map(({ id, method }) => ({ id, method }))).toEqual([
+      { id: 7, method: "turn/start" },
+      { id: "7", method: "turn/interrupt" },
+    ]);
+  });
+
+  test("matches redacted request IDs without mixing up responses", () => {
+    const { log, records } = observe([
+      toServer({ id: "first request", method: "turn/start" }),
+      toServer({ id: "second request", method: "turn/interrupt" }),
+      toApp({ id: "first request", result: {} }),
+      toApp({ id: "second request", result: {} }),
+    ]);
+
+    expect(records.map(({ id }) => id)).toEqual(Array(4).fill("<redacted>"));
+    expect(log).not.toContain("first request");
+    expect(log).not.toContain("second request");
+    expect(records.slice(2).map(({ method }) => method)).toEqual([
+      "turn/start",
+      "turn/interrupt",
+    ]);
+  });
+
   test("names the MCP startup state and failure without the error text", () => {
     const status = (name: string, state: string, message?: string) =>
       toApp({

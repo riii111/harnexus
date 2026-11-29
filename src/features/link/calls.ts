@@ -129,6 +129,7 @@ export const createAppToolCalls = ({
       if (refusal !== null) return failure(refusal);
       const unsendable = await beforeSend();
       if (unsendable !== null) return failure(unsendable, "not_sent");
+      if (!afterTurn && queuedIn !== generation) return notSentAfterStop(label);
       writesInFlight += 1;
       try {
         const called = await callApp(name, args, WRITE_TIMEOUT_MS);

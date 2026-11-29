@@ -759,6 +759,37 @@ describe("createCallGateway cloud_open", () => {
     expect(requests).toEqual([]);
   });
 
+  test("opens the same session once a failed project lookup is retried", async () => {
+    const { gateway, requests, watch } = setup({
+      answer: () => {
+        if (requests.length === 1)
+          return Result.err({
+            _tag: "ServerRequestNotSent",
+            message: "the project list is temporarily unavailable",
+          });
+        if (requests.length === 2) return Result.ok(PROJECTS);
+        watch.observe(CODEX, "th-cloud", { model: "m", effort: "high" });
+        return Result.ok(CLIENT_ANSWER);
+      },
+    });
+    const args = { link: SESSION, cwd: "/work/app/src", model: "m" };
+
+    const first = await cloudOpen(gateway, args);
+    expect(first).toMatchObject({
+      outcome: "not_sent",
+      cloudSessionId: SESSION,
+    });
+    expect(requests.map((request) => request.params)).toEqual([
+      expect.objectContaining({ tool: "list_projects" }),
+    ]);
+    const retried = await cloudOpen(gateway, args);
+
+    expect(retried).toMatchObject({
+      outcome: "done",
+      result: { threadId: "th-cloud", cloudSessionId: SESSION },
+    });
+  });
+
   test("frees the session for another try when the chat was surely not created", async () => {
     let calls = 0;
     const { gateway, requests } = setup({

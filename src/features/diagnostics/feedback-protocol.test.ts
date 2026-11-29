@@ -8,6 +8,29 @@ import {
 } from "./feedback-protocol.ts";
 
 describe("fixtureShapes", () => {
+  test("finds a new shape after a frequently repeated method", () => {
+    const delta = {
+      direction: "server_to_app" as const,
+      message: { method: "item/agentMessage/delta", params: { delta: "part" } },
+    };
+    const later = {
+      ...delta,
+      message: {
+        ...delta.message,
+        params: { ...delta.message.params, threadId: "thread-demo" },
+      },
+    };
+
+    const shapes = fixtureShapes([
+      ...Array.from({ length: 30 }, () => delta),
+      later,
+    ]);
+
+    expect(
+      shapes.map(({ paths }) => paths.includes("params.threadId:string")),
+    ).toEqual([false, true]);
+  });
+
   test("shapes a response under the method of the request it answers", () => {
     const shapes = fixtureShapes([
       {

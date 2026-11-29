@@ -662,6 +662,38 @@ describe("createExternalRuntime turns", () => {
     ]);
   });
 
+  test("reports an accepted post as unknown at its deadline and still shows it when the turn runs", async () => {
+    const { runtime, adapter, ownStarts, timers } = await boundEnv();
+    const process = adapter.latest();
+
+    process.say({
+      type: "request",
+      id: 7,
+      op: "post",
+      conversationId: "c1",
+      text: "a delayed result",
+    });
+    await settle();
+    const responsesWhileWaiting = process.responses();
+    expect(ownStarts).toEqual(["chat-1"]);
+    expect(responsesWhileWaiting).toEqual([]);
+
+    timers.runAll();
+    await settle();
+    const delayed = fakeTurn("own-1", { startedBy: "claude" });
+    await runtime.run(delayed.running);
+    await settle();
+
+    expect(delayed.texts()).toEqual(["a delayed result"]);
+    expect(process.responses()).toEqual([
+      expect.objectContaining({
+        id: 7,
+        outcome: "unknown",
+        threadId: "chat-1",
+      }),
+    ]);
+  });
+
   test("reads a bound chat's history from the adapter", async () => {
     const { conversations, adapter } = await boundEnv();
 
