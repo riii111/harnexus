@@ -14,6 +14,28 @@ import type { LiveTurn } from "./history.view.ts";
 import { createHistoryRequests, type HistoryEvent } from "./request.ts";
 
 describe("createHistoryRequests.answer", () => {
+  test("returns full turn items when thread/turns/list requests the full view", async () => {
+    const { ask } = setup();
+
+    const page = await ask("thread/turns/list", 8, {
+      itemsView: "full",
+      limit: 1,
+    });
+
+    expect(page).toMatchObject({
+      id: 8,
+      result: {
+        data: [
+          {
+            id: "harnexus-history-u2",
+            itemsView: "full",
+            items: [{ type: "userMessage" }, { type: "agentMessage" }],
+          },
+        ],
+      },
+    });
+  });
+
   test("answers thread/items/list with the items of the asked turn, from past an item anchor, or from the start when the record lacks it", async () => {
     const { ask } = setup();
 

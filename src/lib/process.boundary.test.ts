@@ -68,6 +68,34 @@ describe("runCommand", () => {
   });
 });
 
+describe("startLineProcess", () => {
+  test("keeps adapter stderr out of the bridge while forwarding stdout lines", async () => {
+    const module = new URL("./process.boundary.ts", import.meta.url).href;
+    const bridge = `
+      import { startLineProcess } from ${JSON.stringify(module)};
+      await new Promise((resolve) => {
+        startLineProcess("/bin/sh", ["-c", "echo 'adapter line'; echo 'adapter diagnostic' >&2"], {
+          onLine: (line) => console.log(JSON.stringify(line)),
+          onExit: resolve,
+        });
+      });
+    `;
+
+    const run = await runCommand(
+      process.execPath,
+      ["--no-env-file", "--config=/dev/null", "-e", bridge],
+      {},
+      4_000,
+    );
+
+    expect(run.isOk() && run.value).toEqual({
+      status: 0,
+      stdout: '"adapter line"\n',
+      stderr: "",
+    });
+  });
+});
+
 describe("startDetachedCommand", () => {
   test("reports an executable that cannot be started", async () => {
     const started = await startDetachedCommand(

@@ -83,6 +83,30 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
     });
   });
 
+  test("removes a saved side chat after the app server accepts deletion", async () => {
+    const opening = await connect();
+    await opening.router.fromApp(SAVED_FORK);
+    await opening.router.fromServer(SIDE_CHAT_OPENED);
+    await until(async () => (await opening.saved()) === 1);
+    opening.closeAll();
+
+    const restarted = await connect();
+    const deletion = line({
+      id: 14,
+      method: "thread/delete",
+      params: { threadId: "th-side" },
+    });
+    const deleted = line({ id: 14, result: {} });
+
+    expect(await restarted.router.fromApp(deletion)).toBe(deletion);
+    expect(await restarted.saved()).toBe(1);
+    expect(await restarted.router.fromServer(deleted)).toBe(deleted);
+    await until(async () => (await restarted.saved()) === 0);
+    restarted.closeAll();
+
+    expect(await restarted.saved()).toBe(0);
+  });
+
   test("reopens a side chat picked on Codex before a restart on that model after it", async () => {
     const opening = await connect();
     await opening.router.fromApp(SAVED_FORK);
