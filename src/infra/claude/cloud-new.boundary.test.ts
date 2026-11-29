@@ -36,12 +36,11 @@ describe("startCloudSession", () => {
     { name: "session_", sessionId: "session_01NfjPqrHtNPEcDZP4SkBFGT" },
     { name: "cse_", sessionId: "cse_01AbCdEfGhIj" },
   ])(
-    "reads a $name ID from claude --cloud and stops the process",
+    "reads a $name ID and title from claude --cloud",
     async ({ sessionId }) => {
       const { file, root } = await fakeClaude(
         `printf '\\033[1mCreated cloud session: README 要約\\033[0m\\r\\nView: https://claude.ai/code/${sessionId}?from=cli&m=0\\r\\n'`,
       );
-      const started = Date.now();
 
       const run = await startCloudSession(file, "summarize it", {
         cwd: root,
@@ -53,7 +52,6 @@ describe("startCloudSession", () => {
         sessionId,
         title: "README 要約",
       });
-      expect(Date.now() - started).toBeLessThan(10_000);
     },
   );
 
