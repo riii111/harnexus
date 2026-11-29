@@ -285,23 +285,30 @@ export const createRouter = ({
         : null;
     if (handOver !== null) {
       return handOver.then((refusal) => {
-        if (refusal === null) return line;
-        refuse("turn/start", request, refusal);
-        return null;
+        if (refusal !== null) {
+          refuse("turn/start", request, refusal);
+          return null;
+        }
+
+        return start();
       });
     }
 
-    const claude =
-      isClaudeModel(requestedModel(params)) ||
-      threads.isClaudeThread(params.threadId);
-    if (!noteDelegation(params, claude)) {
-      refuse("turn/start", request, "model_mismatch");
+    return start();
+
+    function start() {
+      const claude =
+        isClaudeModel(requestedModel(params)) ||
+        threads.isClaudeThread(params.threadId);
+      if (!noteDelegation(params, claude)) {
+        refuse("turn/start", request, "model_mismatch");
+        return null;
+      }
+
+      if (!claude) return line;
+      noteStarted(params, turns.startTurn(request, cwdOf(params)));
       return null;
     }
-
-    if (!claude) return line;
-    noteStarted(params, turns.startTurn(request, cwdOf(params)));
-    return null;
   };
 
   const routeTurnSteer = ({ line, request }: AppCall) => {

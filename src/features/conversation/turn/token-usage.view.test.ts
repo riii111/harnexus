@@ -75,13 +75,13 @@ describe("renderTokenUsage", () => {
 
   test.each([
     {
-      name: "the thread's model",
+      name: "the thread's model even when a subagent has a larger window",
       modelUsage: {
-        "claude-haiku-4-5": window(200_000),
-        [MODEL]: window(1_000_000),
+        "claude-opus-5-5": window(1_000_000),
+        [MODEL]: window(200_000),
       },
       model: MODEL,
-      expected: 1_000_000,
+      expected: 200_000,
     },
     {
       name: "the thread's model without its context suffix",

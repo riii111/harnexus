@@ -64,6 +64,33 @@ describe("Claude conversation rewind", () => {
     });
   });
 
+  test("reports unreadable history when the recorded rewind boundary disappears", async () => {
+    const { revert, store } = await setup();
+    await revert("thread/revert", {
+      id: 1,
+      params: { threadId: THREAD, beforeTurnId: "harnexus-history-u2" },
+    });
+    expect(store.get(THREAD)?.rewind?.at).toBe("a3");
+
+    const sent: object[] = [];
+    const history = createHistoryRequests({
+      threads: createThreadValues(store, () => {}, NO_EFFORT),
+      ...QUIET_HISTORY,
+      readSession: (sessionId) =>
+        readClaudeSession(sessionId, {
+          read: async () => conversation().slice(0, 2),
+        }),
+      send: (message) => sent.push(message),
+      log: () => {},
+    });
+    await history.answer("thread/turns/list", {
+      id: 2,
+      params: { threadId: THREAD },
+    });
+
+    expect(sent).toMatchObject([{ id: 2, error: { code: -32603 } }]);
+  });
+
   test("refuses to rewind a thread that shows a Cloud session", async () => {
     const { revert, sent, store, closed } = await setup({ cloud: true });
 
@@ -92,7 +119,11 @@ describe("Claude conversation rewind", () => {
       id: 1,
       params: { threadId: THREAD, beforeTurnId: "harnexus-history-u2" },
     });
-    const bound = await store.bindSession(THREAD, "se-2");
+    const bound = await store.bindSession(
+      THREAD,
+      "se-2",
+      new AbortController().signal,
+    );
     expect(bound.isOk()).toBe(true);
     expect(store.get(THREAD)?.sessionId).toBe("se-2");
     expect(store.get(THREAD)?.rewind).toBeUndefined();
@@ -123,6 +154,49 @@ describe("Claude conversation rewind", () => {
         loaded.isOk() && loaded.value.map((entry) => entry.turn.id),
       ).toEqual(["harnexus-history-u1"]);
     expect(reads).toBe(2);
+  });
+
+  test("answers with retained turns when history was rewound during agent restoration", async () => {
+    const { revert, store } = await setup();
+    const restoring = Promise.withResolvers<void>();
+    const resumeRestore = Promise.withResolvers<void>();
+    const sent: object[] = [];
+    const history = createHistoryRequests({
+      threads: createThreadValues(store, () => {}, NO_EFFORT),
+      ...QUIET_HISTORY,
+      subagents: {
+        ...QUIET_HISTORY.subagents,
+        restore: async (_threadId, _sessionId, _cwd, records) => {
+          if (records.some((entry) => entry.uuid === "u2")) {
+            restoring.resolve();
+            await resumeRestore.promise;
+          }
+        },
+      },
+      readSession,
+      send: (message) => sent.push(message),
+      log: () => {},
+    });
+
+    const request = history.answer("thread/turns/list", {
+      id: 2,
+      params: { threadId: THREAD },
+    });
+    await restoring.promise;
+    try {
+      await revert("thread/revert", {
+        id: 1,
+        params: { threadId: THREAD, beforeTurnId: "harnexus-history-u2" },
+      });
+    } finally {
+      resumeRestore.resolve();
+    }
+
+    await request;
+
+    expect(sent).toMatchObject([
+      { id: 2, result: { data: [{ id: "harnexus-history-u1" }] } },
+    ]);
   });
 
   test("rewinds a live turn using the prompt UUID and supports dropping the first turn", async () => {

@@ -355,6 +355,7 @@ export const createClaudeRuntime = ({
       turn.record.worktree,
       command,
       (page) => askPick(turn, page, nextItemId, stop),
+      stop.signal,
     );
     turn.apply(
       renderNotice(

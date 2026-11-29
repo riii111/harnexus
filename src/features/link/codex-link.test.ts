@@ -251,6 +251,18 @@ describe("createCodexLink tools", () => {
     ]);
   });
 
+  test("leaves the full wait budget when no timeout is specified", async () => {
+    const { client, requests } = await connect();
+
+    const waited = await client.callTool({
+      name: "wait_threads",
+      arguments: { targets: [{ threadId: CALLER }] },
+    });
+
+    expect(waited.isError).toBeFalsy();
+    expect(requests.map((request) => request.timeoutMs)).toEqual([630_000]);
+  });
+
   test("accepts no hostId and never forwards it, even nested in wait targets", async () => {
     const { client, requests } = await connect({
       answer: () => Result.ok(textAnswer("ok")),
@@ -714,6 +726,25 @@ describe("createCodexLink automation_update", () => {
     expect(requests.map((request) => request.params.arguments)).toEqual([
       { mode: "create", ...RUN_SETTINGS, ...CRON, kind: "cron" },
     ]);
+  });
+
+  test("sends no cron when its turn stops during the automation listing", async () => {
+    const { link, requests } = await connect({ codexHome });
+    const pending = link.call("automation_update", {
+      mode: "create",
+      kind: "cron",
+      ...CRON,
+    });
+    await Promise.resolve();
+
+    link.stopWrites();
+    link.acceptWrites();
+    const created = await pending;
+
+    expect({ outcome: failureKindOf(created), requests }).toEqual({
+      outcome: "not_sent",
+      requests: [],
+    });
   });
 
   test("tells a created cron it cannot tell apart that it cannot be changed here, and records nothing", async () => {

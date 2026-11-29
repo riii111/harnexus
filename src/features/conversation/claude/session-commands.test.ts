@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { Result } from "better-result";
+
+import { claudeSessionExists } from "../../../infra/claude/session.ts";
 import { fakeClaude } from "../../../infra/claude/testing/fake-claude.ts";
+import { openThreadStore } from "../../../infra/thread-store.ts";
+import { writeFileAtomic } from "../../../lib/fs.boundary.ts";
 import {
   claudeDir,
   completedItems,
   completedTurnStatuses,
   completeTurn,
+  createGate,
   dir,
   harness,
   interrupt,
@@ -253,6 +259,95 @@ describe("/resume", () => {
     expect(store.get(THREAD)?.sessionId ?? null).toBeNull();
   });
 
+  test("leaves the thread unbound when stopped before a selected record is verified", async () => {
+    const reachedLookup = createGate();
+    const releaseLookup = createGate();
+    const { turns, sent, threads, store } = await harness([], {
+      lookupSession: async () => {
+        reachedLookup.open();
+        await releaseLookup.promise;
+        return Result.ok(true);
+      },
+    });
+    await writeClaudeRecord("se-a", conversationRecords("fixture ask"));
+    turns.startTurn(turnStart(10, "/resume"), undefined);
+    const question = await pickQuestion(sent, 1);
+    answerPick(turns, question, "fixture ask");
+    await reachedLookup.promise;
+    expect(threads.sessionIdOf(THREAD)).toBeNull();
+
+    turns.interruptTurn(interrupt(20, "turn-1"));
+    expect(responseTo(sent, 20)).toMatchObject({ result: {} });
+    releaseLookup.open();
+    await until(() => turnCompleted(sent) !== undefined);
+
+    expect(turnCompleted(sent)).toMatchObject({ status: "interrupted" });
+    expect({
+      active: threads.sessionIdOf(THREAD),
+      saved: store.get(THREAD)?.sessionId ?? null,
+      reply: agentTexts(sent).at(-1),
+    }).toMatchObject({
+      active: null,
+      saved: null,
+      reply: expect.stringContaining("No conversation was picked"),
+    });
+  });
+
+  test("leaves the thread unbound when stopped while another thread saves", async () => {
+    const blocked = createGate();
+    const release = createGate();
+    const lookedUp = createGate();
+    let holdWrite = false;
+    const { turns, sent, threads, store } = await harness([], {
+      files: {
+        writeState: async (path, content) => {
+          if (holdWrite) {
+            blocked.open();
+            await release.promise;
+          }
+
+          return writeFileAtomic(path, content);
+        },
+      },
+      lookupSession: async () => {
+        lookedUp.open();
+        return Result.ok(true);
+      },
+    });
+    expect(
+      (
+        await store.register({
+          threadId: OTHER_THREAD,
+          model: MODEL,
+          worktree: dir,
+        })
+      ).isOk(),
+    ).toBe(true);
+    await writeClaudeRecord("se-a", conversationRecords("fixture ask"));
+    turns.startTurn(turnStart(10, "/resume"), undefined);
+    const question = await pickQuestion(sent, 1);
+    holdWrite = true;
+    const otherWrite = store.setModel(OTHER_THREAD, "claude-other");
+    await blocked.promise;
+
+    answerPick(turns, question, "fixture ask");
+    await lookedUp.promise;
+    await Promise.resolve();
+    turns.interruptTurn(interrupt(20, "turn-1"));
+    expect(responseTo(sent, 20)).toMatchObject({ result: {} });
+    holdWrite = false;
+    release.open();
+    expect((await otherWrite).isOk()).toBe(true);
+    await until(() => turnCompleted(sent) !== undefined);
+    const reopened = await openThreadStore(join(dir, "threads.json"));
+
+    expect(turnCompleted(sent)).toMatchObject({ status: "interrupted" });
+    expect(agentTexts(sent).at(-1)).toContain("No conversation was picked");
+    expect(threads.sessionIdOf(THREAD)).toBeNull();
+    expect(store.get(THREAD)?.sessionId).toBeNull();
+    expect(reopened.isOk() && reopened.value.get(THREAD)?.sessionId).toBeNull();
+  });
+
   test("answers that there is nothing to continue without asking", async () => {
     const claude = fakeClaude(SUBSCRIPTION);
     const { turns, sent } = await harness([claude]);
@@ -379,6 +474,27 @@ describe("/resume", () => {
     expect(JSON.stringify(events)).not.toContain("Fixture title");
   });
 
+  test("leaves the thread unbound when the picked conversation was removed after listing", async () => {
+    const { turns, sent, store } = await harness([], {
+      lookupSession: (sessionId) => claudeSessionExists(sessionId, claudeDir()),
+    });
+    const record = await writeClaudeRecord(
+      "se-a",
+      conversationRecords("fixture ask"),
+    );
+    turns.startTurn(turnStart(10, "/resume"), undefined);
+    const question = await pickQuestion(sent, 1);
+
+    await rm(record);
+    answerPick(turns, question, "fixture ask");
+    await until(() => completedTurnStatuses(sent).length === 1);
+
+    expect(store.get(THREAD)?.sessionId ?? null).toBeNull();
+    expect(agentTexts(sent).at(-1)).toContain(
+      "no longer has that conversation's record",
+    );
+  });
+
   test("refuses a listed conversation another thread continues", async () => {
     const { turns, sent, store } = await harness([]);
     await continuedByOtherThread(store, "se-other");
@@ -503,6 +619,7 @@ const writeClaudeRecord = async (
   );
   const changed = new Date(Date.now() - minutesAgo * 60_000);
   await utimes(file, changed, changed);
+  return file;
 };
 
 const writeLoginRecords = async () => {

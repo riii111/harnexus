@@ -123,9 +123,17 @@ export const selectLog = (
   const inWindow: LogLine[] = [];
   // Every line in the window names a bridge that was there, a relayed message included, so a bridge that has since ended still gets its startup lines.
   const pids = new Set<number | null>(runningPids);
+  const contextPids = new Set<number | null>(runningPids);
+  const seenInWindow = new Set<number | null>();
   for (const line of lines) {
     if (line.timeMs < sinceMs || line.timeMs > untilMs) continue;
     pids.add(line.pid);
+    if (!seenInWindow.has(line.pid)) {
+      seenInWindow.add(line.pid);
+      if (line.event === "bridge_started") contextPids.delete(line.pid);
+      else contextPids.add(line.pid);
+    }
+
     if (line.event === "rpc_shape") continue;
     if (line.event === "rpc_message") {
       const method =
@@ -139,7 +147,12 @@ export const selectLog = (
   const latest = new Map<string, LogLine>();
   for (const line of lines) {
     if (line.timeMs >= sinceMs || !STARTUP_EVENTS.has(line.event)) continue;
-    if (pids.has(line.pid)) latest.set(`${line.pid}:${line.event}`, line);
+    if (!contextPids.has(line.pid)) continue;
+    if (line.pid !== null && line.event === "bridge_started") {
+      for (const event of STARTUP_EVENTS) latest.delete(`${line.pid}:${event}`);
+    }
+
+    latest.set(`${line.pid}:${line.event}`, line);
   }
 
   const startup = collapse(

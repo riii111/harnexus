@@ -221,10 +221,14 @@ export const createThreadValues = (
     return owner !== undefined && overrides.get(owner)?.sessionId === undefined;
   };
 
-  const bindSession = async (threadId: string, sessionId: string) => {
+  const bindSession = async (
+    threadId: string,
+    sessionId: string,
+    signal: AbortSignal,
+  ) => {
     if (isBound(sessionId))
       return { bound: false, error: "SessionTaken" as const };
-    const saved = await store.bindSession(threadId, sessionId);
+    const saved = await store.bindSession(threadId, sessionId, signal);
     // A picked conversation applies only once the store holds it, so a restart never drops it unannounced; a save whose sync failed already holds it.
     const bound = store.get(threadId)?.sessionId === sessionId;
     if (bound) {

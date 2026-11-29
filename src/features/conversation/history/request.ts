@@ -93,7 +93,12 @@ export const createHistoryRequests = ({
         Result.ok(
           records === null
             ? []
-            : buildHistory(records, { threadId, cwd: thread.cwd }),
+            : buildHistory(
+                records,
+                { threadId, cwd: thread.cwd },
+                undefined,
+                true,
+              ),
         ),
       );
     }

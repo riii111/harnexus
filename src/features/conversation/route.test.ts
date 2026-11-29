@@ -1100,7 +1100,7 @@ describe("Claude subagent threads", () => {
     ]);
   });
 
-  test("lists the agents an agent started under that agent's thread", async () => {
+  test("lists direct children or descendants according to the requested scope", async () => {
     const { router, subagents } = setup(["th-claude"]);
     startAgent(subagents);
     const [outer] = subagents.childrenOf("th-claude");
@@ -1145,6 +1145,35 @@ describe("Claude subagent threads", () => {
         model: CLAUDE,
         source: { subAgent: { thread_spawn: { depth: 2 } } },
       },
+    ]);
+
+    await router.fromApp(
+      encode({
+        id: 45,
+        method: "thread/list",
+        params: { ancestorThreadId: "th-claude" },
+      }),
+    );
+    const descendants = parse(
+      await router.fromServer(encode({ id: 45, result: { data: [] } })),
+    );
+    await router.fromApp(
+      encode({
+        id: 46,
+        method: "thread/list",
+        params: { parentThreadId: "th-claude" },
+      }),
+    );
+    const children = parse(
+      await router.fromServer(encode({ id: 46, result: { data: [] } })),
+    );
+
+    expect(descendants.result.data).toMatchObject([
+      { id: outer?.id, parentThreadId: "th-claude" },
+      { parentThreadId: outer?.id, agentNickname: "dig deeper" },
+    ]);
+    expect(children.result.data).toMatchObject([
+      { id: outer?.id, parentThreadId: "th-claude" },
     ]);
   });
 
@@ -2263,6 +2292,27 @@ describe("saved side chats of a Claude thread moved to Codex", () => {
     expect(router.fromServer(updated)).toBe(updated);
     expect(calls.map(([name]) => name)).toEqual(["adoptFork"]);
     expect(events).toEqual([]);
+  });
+
+  test("runs the first message on the Claude model it requests after Codex was previously picked", async () => {
+    const { router, calls, injects } = setup(["th-claude"], {
+      records: { "th-claude": conversation() },
+    });
+    await router.fromApp(savedSideChatFork());
+    await router.fromServer(threadResponse(9, "th-side"));
+    const pickCodex = encode({
+      id: 12,
+      method: "thread/settings/update",
+      params: { threadId: "th-side", model: "gpt-fixture" },
+    });
+    expect(router.fromApp(pickCodex)).toBe(pickCodex);
+    const first = sideChatTurn({ model: CLAUDE });
+
+    const started = await router.fromApp(first);
+
+    expect(started).toBeNull();
+    expect(calls.map(([name]) => name)).toEqual(["adoptFork", "startTurn"]);
+    expect(injects).toEqual([]);
   });
 
   test("hands the conversation up to the fork to the side chat with its first message and then leaves it to Codex", async () => {

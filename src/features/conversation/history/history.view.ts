@@ -6,6 +6,7 @@ import type {
 
 import {
   inProgressTurn,
+  toSeconds,
   itemCompletedAt,
   itemStartedAt,
   subagentActivityItem,
@@ -57,6 +58,7 @@ export const buildHistory = (
   messages: readonly SessionMessage[],
   thread: { threadId: string; cwd: string },
   agentThreadOf: (toolUseId: string) => AgentRef | undefined = () => undefined,
+  external = false,
 ): HistoryTurn[] => {
   const turns: HistoryTurn[] = [];
   let replay: Replay | null = null;
@@ -71,9 +73,9 @@ export const buildHistory = (
         if (replay !== null) {
           replay = feed(replay, toolResultsOf(message, body), at);
         }
-      } else if (INTERRUPTED.test(prompt.text)) {
+      } else if (!external && INTERRUPTED.test(prompt.text)) {
         if (replay !== null) replay = interrupt(replay);
-      } else if (opensTurn(prompt)) {
+      } else if (external || opensTurn(prompt)) {
         // Each prompt opens a turn, so a steer taken mid-turn appears as a turn of its own.
         if (replay !== null) turns.push(close(replay));
         replay = start(thread, message.uuid, prompt, at);
@@ -168,9 +170,10 @@ export const replayHistory = (
   now: number,
 ): AppNotification[] =>
   history.flatMap(({ turn, items }): AppNotification[] => {
-    const startedAtMs = turn.startedAt === null ? now : turn.startedAt * 1000;
-    const completedAtMs =
-      turn.completedAt === null ? now : turn.completedAt * 1000;
+    const start = turn.startedAt ?? turn.completedAt;
+    const end = turn.completedAt ?? turn.startedAt;
+    const startedAtMs = start === null ? now : start * 1000;
+    const completedAtMs = end === null ? now : end * 1000;
     const ref = { threadId, turnId: turn.id };
     return [
       {
@@ -194,8 +197,12 @@ export const replayHistory = (
           startedAtMs: itemStarted,
           completedAtMs: itemCompleted,
         }): AppNotification[] => [
-          itemStartedAt(item, ref, itemStarted ?? startedAtMs),
-          itemCompletedAt(item, ref, itemCompleted ?? completedAtMs),
+          itemStartedAt(item, ref, itemStarted ?? itemCompleted ?? startedAtMs),
+          itemCompletedAt(
+            item,
+            ref,
+            itemCompleted ?? itemStarted ?? completedAtMs,
+          ),
         ],
       ),
       {
@@ -270,6 +277,8 @@ const noteAgents = (
   return replay;
 };
 
+const UNKNOWN_TIME = Number.MIN_SAFE_INTEGER;
+
 type Replay = {
   state: TurnState;
   items: Map<string, HistoryItem>;
@@ -294,7 +303,7 @@ const start = (
     // A record keeps no bridge turn ids, so turn ids are made from the prompt's record uuid.
     turnId: `${HISTORY_TURN_PREFIX}${uuid}`,
     cwd: thread.cwd,
-    now: at ?? 0,
+    now: at ?? UNKNOWN_TIME,
   });
   const replay = collect(
     {
@@ -309,12 +318,17 @@ const start = (
   if (prompt === null) return replay;
   const shown = collect(
     replay,
-    renderUserInput(replay.state, inputOf(prompt), null, at ?? 0),
+    renderUserInput(replay.state, inputOf(prompt), null, at ?? UNKNOWN_TIME),
   );
   return prompt.recovering
     ? collect(
         shown,
-        renderNotice(shown.state, RECOVERY_NOTICE, "commentary", at ?? 0),
+        renderNotice(
+          shown.state,
+          RECOVERY_NOTICE,
+          "commentary",
+          at ?? UNKNOWN_TIME,
+        ),
       )
     : shown;
 };
@@ -326,12 +340,11 @@ const feed = (
 ): Replay => {
   const timed = {
     ...replay,
-    firstAt: replay.firstAt ?? at,
     lastAt: at ?? replay.lastAt,
   };
   return collect(
     timed,
-    renderSdkMessage(timed.state, message, timed.lastAt ?? 0),
+    renderSdkMessage(timed.state, message, at ?? UNKNOWN_TIME),
   );
 };
 
@@ -340,17 +353,38 @@ const close = (replay: Replay): HistoryTurn => {
     replay.state,
     // A record says nothing of how its last turn ended unless an interrupt was written, so the rest close as completed.
     { status: replay.interrupted ? "interrupted" : "completed" },
-    replay.lastAt ?? 0,
+    replay.lastAt ?? UNKNOWN_TIME,
   );
   const { items } = collect(replay, closed);
   const untimed = replay.firstAt === null;
   return {
     turn: untimed
-      ? { ...closed.turn, startedAt: null, completedAt: null, durationMs: null }
+      ? {
+          ...closed.turn,
+          startedAt: null,
+          completedAt: replay.lastAt === null ? null : toSeconds(replay.lastAt),
+          durationMs: null,
+        }
       : closed.turn,
-    items: [...items.values()].map((entry) =>
-      untimed ? { ...entry, startedAtMs: null, completedAtMs: null } : entry,
-    ),
+    items: [...items.values()].map((entry) => {
+      const missingTime =
+        entry.startedAtMs === UNKNOWN_TIME ||
+        entry.completedAtMs === UNKNOWN_TIME;
+      const item =
+        missingTime &&
+        (entry.item.type === "commandExecution" ||
+          entry.item.type === "mcpToolCall")
+          ? { ...entry.item, durationMs: null }
+          : entry.item;
+      return {
+        ...entry,
+        item,
+        startedAtMs:
+          entry.startedAtMs === UNKNOWN_TIME ? null : entry.startedAtMs,
+        completedAtMs:
+          entry.completedAtMs === UNKNOWN_TIME ? null : entry.completedAtMs,
+      };
+    }),
   };
 };
 

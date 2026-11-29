@@ -12,6 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { enterMaintenance } from "../src/infra/state-locks.ts";
+
 const SOURCE_LAUNCHER = join(import.meta.dir, "..", "bin", "harnexus-codex");
 let LAUNCHER: string;
 const BUN = process.execPath;
@@ -210,6 +212,32 @@ describe("browser helper without the App environment", () => {
     await expectRefused(["sandbox"], env, "recursive launch detected");
   });
 });
+
+test(
+  "uses standard Codex while offline maintenance holds the state",
+  async () => {
+    const stateDir = join(dir, "maintenance-state");
+    const { env } = setup({
+      HARNEXUS_STATE_PATH: join(stateDir, "threads.json"),
+    });
+    const entered = await enterMaintenance(stateDir);
+    const lock = entered.unwrap();
+
+    try {
+      const input = "standard during maintenance\n";
+      const result = await finish(
+        launch(["app-server"], env, { stdin: input }),
+      );
+
+      expect(result).toMatchObject({ stdout: input, exitCode: 0 });
+      expect(result.stderr).toContain('"reason":"MaintenanceRunning"');
+      expect(result.stderr).toContain('"event":"standard_fallback"');
+    } finally {
+      await lock.release();
+    }
+  },
+  TIMEOUT,
+);
 
 describe("startup fallback", () => {
   test(

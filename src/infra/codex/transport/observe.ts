@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { parseJson } from "../../../lib/json.boundary.ts";
 import { isObject } from "../../../lib/object.ts";
 import { type ShapePath, shapeKey, shapeOf } from "../protocol/shape.ts";
@@ -114,12 +116,13 @@ export const createObserver = (
       return;
     }
 
+    const lookupId = trackingId(message.id);
     const id = requestId(message.id);
     const method =
       kind === "response" || kind === "error_response"
-        ? requests.takeMethod(direction, id)
+        ? requests.takeMethod(direction, lookupId)
         : identifier(String(message.method));
-    if (kind === "request") requests.remember(direction, id, method);
+    if (kind === "request") requests.remember(direction, lookupId, method);
     const tools = toolDefinitions(kind, method, message);
     const mcpStartup = mcpStartupStatus(kind, method, message);
     const threadOpen = threadOpenShape(direction, kind, method, message);
@@ -510,6 +513,14 @@ const schemaMap = (value: Json, depth: number): SchemaShape | undefined => {
   }
 
   return entries;
+};
+
+const trackingId = (value: Json | undefined): RequestId | null => {
+  if (typeof value === "string" && !IDENTIFIER.test(value)) {
+    return `~${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+  }
+
+  return requestId(value);
 };
 
 const requestId = (value: Json | undefined): RequestId | null => {

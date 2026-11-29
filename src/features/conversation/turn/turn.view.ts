@@ -23,6 +23,7 @@ import type {
   TurnError,
   UserInput,
 } from "../../../infra/codex/protocol/messages.ts";
+import { isObject } from "../../../lib/object.ts";
 import {
   abandonToolItem,
   completeToolItem,
@@ -507,6 +508,11 @@ const renderToolResults = (
 ) => {
   const { content } = message.message;
   if (typeof content === "string") return;
+  if (
+    isObject(message.tool_use_result) &&
+    message.tool_use_result.detachedToolCall === true
+  )
+    return;
   const output = singleCallOutput(content, message.tool_use_result);
   for (const block of content) {
     if (block.type !== "tool_result") continue;

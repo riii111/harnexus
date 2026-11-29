@@ -107,6 +107,59 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
     expect(await restarted.saved()).toBe(0);
   });
 
+  test.each([
+    {
+      name: "without restarting",
+      prepare: async (opening: Awaited<ReturnType<typeof connect>>) => opening,
+    },
+    {
+      name: "after restarting",
+      prepare: async (opening: Awaited<ReturnType<typeof connect>>) => {
+        opening.closeAll();
+        return connect();
+      },
+    },
+  ])(
+    "starts Claude from its parent when a side chat opened on Codex picks Claude $name",
+    async ({ prepare }) => {
+      const opening = await connect();
+      const fork = line({
+        id: 9,
+        method: "thread/fork",
+        params: {
+          threadId: "th-main",
+          attachToSource: true,
+          developerInstructions: SIDE_CHAT_INSTRUCTIONS,
+          model: "gpt-fixture",
+        },
+      });
+      expect(await opening.router.fromApp(fork)).toBe(fork);
+      await opening.router.fromServer(SIDE_CHAT_OPENED);
+      await until(async () => (await opening.saved()) === 1);
+      expect(await opening.saved()).toBe(1);
+
+      const active = await prepare(opening);
+      await active.router.fromApp(PICK_CLAUDE);
+      await active.router.fromApp(TURN_ON_CLAUDE);
+      await until(async () => active.sessions.length > 0);
+      active.closeAll();
+
+      expect(active.sessions).toHaveLength(1);
+      const session = active.sessions[0];
+      expect({
+        resume: session?.resume,
+        forkSession: session?.forkSession,
+        resumeAt: session?.resumeAt,
+        instructions: session?.instructions,
+      }).toEqual({
+        resume: "session-main",
+        forkSession: true,
+        resumeAt: "a1",
+        instructions: SIDE_CHAT_INSTRUCTIONS,
+      });
+    },
+  );
+
   test("reopens a side chat picked on Codex before a restart on that model after it", async () => {
     const opening = await connect();
     await opening.router.fromApp(SAVED_FORK);

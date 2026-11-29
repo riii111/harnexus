@@ -222,6 +222,48 @@ describe("buildHistory", () => {
     ]);
   });
 
+  test("preserves the reply time without inventing a missing prompt time", () => {
+    const finishedAt = "2026-09-27T00:00:03.000Z";
+    const [turn] = build([
+      prompt("u1", "hi"),
+      reply("a1", "m1", text("hello"), "end_turn", finishedAt),
+    ]);
+
+    expect(turn?.turn).toMatchObject({
+      startedAt: null,
+      completedAt: Date.parse(finishedAt) / 1000,
+      durationMs: null,
+    });
+    expect(turn?.items[0]).toMatchObject({
+      startedAtMs: null,
+      completedAtMs: null,
+    });
+    expect(turn?.items[1]).toMatchObject({
+      startedAtMs: Date.parse(finishedAt),
+      completedAtMs: Date.parse(finishedAt),
+    });
+  });
+
+  test("leaves a tool duration unknown when its start has no timestamp", () => {
+    const finished = "2026-09-27T00:00:02.000Z";
+    const [turn] = build([
+      prompt("u1", "run"),
+      reply(
+        "a1",
+        "m1",
+        toolUse("tool-1", "Bash", { command: "ls" }),
+        "tool_use",
+      ),
+      toolResult("r1", "tool-1", "a.txt", false, finished),
+    ]);
+
+    expect(turn?.items[1]).toMatchObject({
+      startedAtMs: null,
+      completedAtMs: Date.parse(finished),
+      item: { type: "commandExecution", durationMs: null, status: "completed" },
+    });
+  });
+
   test("closes a turn followed by an interrupt notice as interrupted without opening another", () => {
     const history = build([
       prompt("u1", "go"),
@@ -355,6 +397,33 @@ describe("buildHistory", () => {
 });
 
 describe("replayHistory", () => {
+  test("replays a prompt with missing time before its known reply time", () => {
+    const finished = "2026-09-27T00:00:03.000Z";
+    const history = build([
+      prompt("u1", "hi"),
+      reply("a1", "m1", text("hello"), "end_turn", finished),
+    ]);
+
+    const replayed = replayHistory(
+      history,
+      "th-fixture",
+      Date.parse("2026-11-29T00:00:00Z"),
+    );
+    const started = replayed.find(
+      (event) =>
+        event.method === "item/started" &&
+        event.params.item.type === "userMessage",
+    );
+    const completed = replayed.find(
+      (event) =>
+        event.method === "item/completed" &&
+        event.params.item.type === "userMessage",
+    );
+
+    expect(started?.emittedAtMs).toBe(Date.parse(finished));
+    expect(completed?.emittedAtMs).toBe(Date.parse(finished));
+  });
+
   test("streams each turn as a finished live turn, filling missing times from its turn or the given time", () => {
     const replayed = replayHistory(
       [

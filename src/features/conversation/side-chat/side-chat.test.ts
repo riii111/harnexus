@@ -297,7 +297,7 @@ describe("createSideChats.referenceOf", () => {
     expect(text).not.toContain("were read");
   });
 
-  test("passes over inputs other than text in a user message", async () => {
+  test("passes over inputs other than text and keeps all text in a user message", async () => {
     const { sideChats, main } = setup();
     main.desc = page(
       [
@@ -308,8 +308,9 @@ describe("createSideChats.referenceOf", () => {
             {
               type: "userMessage",
               content: [
+                { type: "text", text: "describe the image" },
                 { type: "image", url: "file:///fixture.png" },
-                { type: "text", text: "about the image" },
+                { type: "text", text: "in one sentence" },
               ],
             },
           ],
@@ -320,7 +321,9 @@ describe("createSideChats.referenceOf", () => {
 
     const reference = await sideChats.referenceOf("th-main");
 
-    expect(reference.isOk() && reference.value).toContain("about the image");
+    expect(reference.isOk() && reference.value).toContain(
+      "describe the image\nin one sentence",
+    );
   });
 
   test("makes no reference from a main thread with no turns", async () => {
