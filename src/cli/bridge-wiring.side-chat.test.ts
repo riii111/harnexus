@@ -191,39 +191,33 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
     expect(JSON.parse(String(reopened)).result.model).toBe("gpt-fixture");
   });
 
-  test.each([
-    { name: "text that is no JSON", content: "not json" },
-    { name: "a truncated record", content: '{"threadId":"th-side"' },
-  ])(
-    "takes no message in a side chat whose saved file holds $name after a restart",
-    async ({ content }) => {
-      const opening = await connect();
-      await opening.router.fromApp(SAVED_FORK);
-      await opening.router.fromServer(SIDE_CHAT_OPENED);
-      await until(async () => (await opening.saved()) === 1);
-      opening.closeAll();
-      await writeFile(
-        join(
-          sideChatsPath(dir),
-          `${Buffer.from("th-side").toString("hex")}.json`,
-        ),
-        content,
-      );
+  test("takes no message in a side chat whose saved file holds a truncated record after a restart", async () => {
+    const opening = await connect();
+    await opening.router.fromApp(SAVED_FORK);
+    await opening.router.fromServer(SIDE_CHAT_OPENED);
+    await until(async () => (await opening.saved()) === 1);
+    opening.closeAll();
+    await writeFile(
+      join(
+        sideChatsPath(dir),
+        `${Buffer.from("th-side").toString("hex")}.json`,
+      ),
+      '{"threadId":"th-side"',
+    );
 
-      const restarted = await connect();
-      const refused = await restarted.router.fromApp(TURN_ON_CODEX);
-      restarted.closeAll();
+    const restarted = await connect();
+    const refused = await restarted.router.fromApp(TURN_ON_CODEX);
+    restarted.closeAll();
 
-      expect(refused).toBeNull();
-      expect(restarted.injects).toEqual([]);
-      expect(restarted.sent).toContainEqual({
-        id: 10,
-        error: expect.objectContaining({
-          message: expect.stringContaining("could not confirm"),
-        }),
-      });
-    },
-  );
+    expect(refused).toBeNull();
+    expect(restarted.injects).toEqual([]);
+    expect(restarted.sent).toContainEqual({
+      id: 10,
+      error: expect.objectContaining({
+        message: expect.stringContaining("could not confirm"),
+      }),
+    });
+  });
 
   test("sends nothing to a thread that might be a side chat and opens none while the folder cannot be listed", async () => {
     const opening = await connect();

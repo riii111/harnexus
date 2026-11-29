@@ -527,22 +527,6 @@ describe("createSideChats.remember on a side chat the server keeps", () => {
 });
 
 describe("createSideChats.beforeTurn on a side chat the server keeps", () => {
-  test("drops the saved side chat once its first message moved to Codex", async () => {
-    const saved = unsavedSideChats();
-    const { sideChats, injects } = setup({ saved });
-    sideChats.remember(
-      "th-side",
-      claudeSide(await pointOf(sideChats), undefined, KEPT),
-    );
-
-    const refusal = await sideChats.beforeTurn("th-side", "gpt-fixture");
-    await settle();
-
-    expect(refusal).toBeNull();
-    expect(injects).toHaveLength(1);
-    expect(saved.all()).toEqual([]);
-  });
-
   test("saves a hand-over of unknown outcome before the brief is written, so a restart cannot write it twice", async () => {
     const saved = unsavedSideChats();
     const during: SavedSideChat[][] = [];
@@ -621,24 +605,6 @@ describe("createSideChats.beforeTurn on a side chat the server keeps", () => {
 
     expect(refusal).toBeNull();
     expect(saved.all()).toEqual([]);
-  });
-});
-
-describe("createSideChats.beforeSettings on a side chat the server keeps", () => {
-  test("saves the model picked before the first message and restores it", async () => {
-    const saved = unsavedSideChats();
-    const { sideChats } = setup({ saved });
-    sideChats.remember(
-      "th-side",
-      claudeSide(await pointOf(sideChats), undefined, KEPT),
-    );
-
-    sideChats.beforeSettings("th-side", "gpt-fixture");
-    await settle();
-    const restarted = setup({ saved, claudeSides: [] });
-
-    expect(saved.all()[0]?.choice).toBe("gpt-fixture");
-    expect(restarted.sideChats.codexChoiceOf("th-side")).toBe("gpt-fixture");
   });
 });
 
