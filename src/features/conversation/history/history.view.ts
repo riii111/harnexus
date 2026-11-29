@@ -170,9 +170,10 @@ export const replayHistory = (
   now: number,
 ): AppNotification[] =>
   history.flatMap(({ turn, items }): AppNotification[] => {
-    const startedAtMs = turn.startedAt === null ? now : turn.startedAt * 1000;
-    const completedAtMs =
-      turn.completedAt === null ? now : turn.completedAt * 1000;
+    const start = turn.startedAt ?? turn.completedAt;
+    const end = turn.completedAt ?? turn.startedAt;
+    const startedAtMs = start === null ? now : start * 1000;
+    const completedAtMs = end === null ? now : end * 1000;
     const ref = { threadId, turnId: turn.id };
     return [
       {
@@ -196,8 +197,12 @@ export const replayHistory = (
           startedAtMs: itemStarted,
           completedAtMs: itemCompleted,
         }): AppNotification[] => [
-          itemStartedAt(item, ref, itemStarted ?? startedAtMs),
-          itemCompletedAt(item, ref, itemCompleted ?? completedAtMs),
+          itemStartedAt(item, ref, itemStarted ?? itemCompleted ?? startedAtMs),
+          itemCompletedAt(
+            item,
+            ref,
+            itemCompleted ?? itemStarted ?? completedAtMs,
+          ),
         ],
       ),
       {
@@ -361,42 +366,30 @@ const close = (replay: Replay): HistoryTurn => {
           durationMs: null,
         }
       : closed.turn,
-    items: [...items.values()].map((entry) => ({
-      ...entry,
-      startedAtMs:
-        entry.startedAtMs === UNKNOWN_TIME ? null : entry.startedAtMs,
-      completedAtMs:
-        entry.completedAtMs === UNKNOWN_TIME ? null : entry.completedAtMs,
-    })),
+    items: [...items.values()].map((entry) => {
+      const missingTime =
+        entry.startedAtMs === UNKNOWN_TIME ||
+        entry.completedAtMs === UNKNOWN_TIME;
+      const item =
+        missingTime &&
+        (entry.item.type === "commandExecution" ||
+          entry.item.type === "mcpToolCall")
+          ? { ...entry.item, durationMs: null }
+          : entry.item;
+      return {
+        ...entry,
+        item,
+        startedAtMs:
+          entry.startedAtMs === UNKNOWN_TIME ? null : entry.startedAtMs,
+        completedAtMs:
+          entry.completedAtMs === UNKNOWN_TIME ? null : entry.completedAtMs,
+      };
+    }),
   };
 };
 
 const collect = (replay: Replay, rendered: Rendered): Replay => {
-  for (const notification of rendered.notifications) {
-    const previous =
-      notification.method === "item/completed"
-        ? replay.items.get(notification.params.item.id)
-        : undefined;
-    noteItem(replay.items, notification);
-    if (notification.method !== "item/completed") continue;
-    const entry = replay.items.get(notification.params.item.id);
-    if (
-      entry === undefined ||
-      (previous?.startedAtMs !== UNKNOWN_TIME &&
-        notification.params.completedAtMs !== UNKNOWN_TIME)
-    )
-      continue;
-    if (
-      entry.item.type === "commandExecution" ||
-      entry.item.type === "mcpToolCall"
-    ) {
-      replay.items.set(entry.item.id, {
-        ...entry,
-        item: { ...entry.item, durationMs: null },
-      });
-    }
-  }
-
+  noteItems(replay.items, rendered.notifications);
   return { ...replay, state: rendered.state };
 };
 

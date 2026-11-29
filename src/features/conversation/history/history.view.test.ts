@@ -397,6 +397,33 @@ describe("buildHistory", () => {
 });
 
 describe("replayHistory", () => {
+  test("replays a prompt with missing time before its known reply time", () => {
+    const finished = "2026-09-27T00:00:03.000Z";
+    const history = build([
+      prompt("u1", "hi"),
+      reply("a1", "m1", text("hello"), "end_turn", finished),
+    ]);
+
+    const replayed = replayHistory(
+      history,
+      "th-fixture",
+      Date.parse("2026-11-29T00:00:00Z"),
+    );
+    const started = replayed.find(
+      (event) =>
+        event.method === "item/started" &&
+        event.params.item.type === "userMessage",
+    );
+    const completed = replayed.find(
+      (event) =>
+        event.method === "item/completed" &&
+        event.params.item.type === "userMessage",
+    );
+
+    expect(started?.emittedAtMs).toBe(Date.parse(finished));
+    expect(completed?.emittedAtMs).toBe(Date.parse(finished));
+  });
+
   test("streams each turn as a finished live turn, filling missing times from its turn or the given time", () => {
     const replayed = replayHistory(
       [

@@ -108,11 +108,20 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
   });
 
   test.each([
-    { name: "without restarting", restart: false },
-    { name: "after restarting", restart: true },
+    {
+      name: "without restarting",
+      prepare: async (opening: Awaited<ReturnType<typeof connect>>) => opening,
+    },
+    {
+      name: "after restarting",
+      prepare: async (opening: Awaited<ReturnType<typeof connect>>) => {
+        opening.closeAll();
+        return connect();
+      },
+    },
   ])(
     "starts Claude from its parent when a side chat opened on Codex picks Claude $name",
-    async ({ restart }) => {
+    async ({ prepare }) => {
       const opening = await connect();
       const fork = line({
         id: 9,
@@ -129,8 +138,7 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
       await until(async () => (await opening.saved()) === 1);
       expect(await opening.saved()).toBe(1);
 
-      if (restart) opening.closeAll();
-      const active = restart ? await connect() : opening;
+      const active = await prepare(opening);
       await active.router.fromApp(PICK_CLAUDE);
       await active.router.fromApp(TURN_ON_CLAUDE);
       await until(async () => active.sessions.length > 0);
