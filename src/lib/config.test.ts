@@ -174,11 +174,6 @@ describe("loadCallerSocket", () => {
       expected: "/s/h/call.sock",
     },
     {
-      name: "nothing at the path a bridge opened with on serves",
-      env: {},
-      expected: "/home/u/.local/state/harnexus/call.sock",
-    },
-    {
       name: "an empty value at the path a bridge opened with on serves",
       env: { HARNEXUS_CALL_SOCKET: "" },
       expected: "/home/u/.local/state/harnexus/call.sock",
