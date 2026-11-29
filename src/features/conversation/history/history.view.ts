@@ -339,7 +339,7 @@ const feed = (
   };
   return collect(
     timed,
-    renderSdkMessage(timed.state, message, timed.lastAt ?? UNKNOWN_TIME),
+    renderSdkMessage(timed.state, message, at ?? UNKNOWN_TIME),
   );
 };
 
@@ -361,22 +361,42 @@ const close = (replay: Replay): HistoryTurn => {
           durationMs: null,
         }
       : closed.turn,
-    items: [...items.values()].map((entry) =>
-      untimed
-        ? {
-            ...entry,
-            startedAtMs:
-              entry.startedAtMs === UNKNOWN_TIME ? null : entry.startedAtMs,
-            completedAtMs:
-              entry.completedAtMs === UNKNOWN_TIME ? null : entry.completedAtMs,
-          }
-        : entry,
-    ),
+    items: [...items.values()].map((entry) => ({
+      ...entry,
+      startedAtMs:
+        entry.startedAtMs === UNKNOWN_TIME ? null : entry.startedAtMs,
+      completedAtMs:
+        entry.completedAtMs === UNKNOWN_TIME ? null : entry.completedAtMs,
+    })),
   };
 };
 
 const collect = (replay: Replay, rendered: Rendered): Replay => {
-  noteItems(replay.items, rendered.notifications);
+  for (const notification of rendered.notifications) {
+    const previous =
+      notification.method === "item/completed"
+        ? replay.items.get(notification.params.item.id)
+        : undefined;
+    noteItem(replay.items, notification);
+    if (notification.method !== "item/completed") continue;
+    const entry = replay.items.get(notification.params.item.id);
+    if (
+      entry === undefined ||
+      (previous?.startedAtMs !== UNKNOWN_TIME &&
+        notification.params.completedAtMs !== UNKNOWN_TIME)
+    )
+      continue;
+    if (
+      entry.item.type === "commandExecution" ||
+      entry.item.type === "mcpToolCall"
+    ) {
+      replay.items.set(entry.item.id, {
+        ...entry,
+        item: { ...entry.item, durationMs: null },
+      });
+    }
+  }
+
   return { ...replay, state: rendered.state };
 };
 

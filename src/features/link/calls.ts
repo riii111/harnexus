@@ -57,9 +57,14 @@ export const createAppToolCalls = ({
     name: string,
     args: Record<string, unknown>,
     timeoutMs = CALL_TIMEOUT_MS,
+    stillSendable: () => boolean = () => true,
   ) => {
     const meta = await target.meta();
     if (meta.isErr()) return Result.err(meta.error);
+    if (!stillSendable())
+      return Result.err(
+        new WriteStopped({ message: "turn stopped before send" }),
+      );
     const answered = await request(
       "mcpServer/tool/call",
       {
@@ -132,8 +137,15 @@ export const createAppToolCalls = ({
       if (!afterTurn && queuedIn !== generation) return notSentAfterStop(label);
       writesInFlight += 1;
       try {
-        const called = await callApp(name, args, WRITE_TIMEOUT_MS);
+        const called = await callApp(
+          name,
+          args,
+          WRITE_TIMEOUT_MS,
+          () => afterTurn || queuedIn === generation,
+        );
         if (called.isErr()) {
+          if (called.error._tag === "WriteStopped")
+            return notSentAfterStop(label);
           if (
             called.error._tag === "ServerRequestNotSent" ||
             called.error._tag === "MetaUnavailable"
@@ -242,6 +254,8 @@ const kindOfError = (tag: string): FailureKind => {
     return "not_sent";
   return tag === "ServerRequestRejected" ? "rejected" : "unknown";
 };
+
+class WriteStopped extends TaggedError("WriteStopped")<{ message: string }> {}
 
 // The request meta could not be built, so the call was never sent.
 export class MetaUnavailable extends TaggedError("MetaUnavailable")<{

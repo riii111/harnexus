@@ -517,7 +517,7 @@ const schemaMap = (value: Json, depth: number): SchemaShape | undefined => {
 
 const trackingId = (value: Json | undefined): RequestId | null => {
   if (typeof value === "string" && !IDENTIFIER.test(value)) {
-    return `~${createHash("sha256").update(value).digest("hex")}`;
+    return `~${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
   }
 
   return requestId(value);

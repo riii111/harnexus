@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { readClaudeSession } from "../../../infra/claude/session.ts";
+import { externalHistoryRecords } from "../external/history.ts";
 import { LIVE, statusOf } from "../testing/live-history.ts";
 import {
   conversation,
@@ -96,13 +97,24 @@ describe("createHistoryRequests.answer", () => {
     });
   });
 
-  test("answers the records the bridge kept for a thread with no session, such as a Cloud chat", async () => {
-    const { ask, reads } = setup({ records: {}, kept: conversation() });
+  test("keeps an external question resembling a command and its answer in history", async () => {
+    const text =
+      "<command-name>deploy</command-name> looks wrong in the generated output.";
+    const kept = externalHistoryRecords("th-claude", [
+      { role: "user", text, at: "2026-11-06T00:00:00Z" },
+      { role: "assistant", text: "I'll check it.", at: "2026-11-06T00:00:01Z" },
+    ]);
+    const { ask, reads } = setup({ records: {}, kept });
 
-    const page = await ask("thread/turns/list", 7, {});
+    const page = await ask("thread/items/list", 7, {
+      turnId: "harnexus-history-external-th-claude-0",
+    });
 
     expect(reads).toEqual([]);
-    expect(page.result.data).toHaveLength(2);
+    expect(page.result.data).toMatchObject([
+      { item: { type: "userMessage", content: [{ type: "text", text }] } },
+      { item: { type: "agentMessage", text: "I'll check it." } },
+    ]);
   });
 
   test.each([

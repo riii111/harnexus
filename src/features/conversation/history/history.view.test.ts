@@ -244,6 +244,26 @@ describe("buildHistory", () => {
     });
   });
 
+  test("leaves a tool duration unknown when its start has no timestamp", () => {
+    const finished = "2026-09-27T00:00:02.000Z";
+    const [turn] = build([
+      prompt("u1", "run"),
+      reply(
+        "a1",
+        "m1",
+        toolUse("tool-1", "Bash", { command: "ls" }),
+        "tool_use",
+      ),
+      toolResult("r1", "tool-1", "a.txt", false, finished),
+    ]);
+
+    expect(turn?.items[1]).toMatchObject({
+      startedAtMs: null,
+      completedAtMs: Date.parse(finished),
+      item: { type: "commandExecution", durationMs: null, status: "completed" },
+    });
+  });
+
   test("closes a turn followed by an interrupt notice as interrupted without opening another", () => {
     const history = build([
       prompt("u1", "go"),

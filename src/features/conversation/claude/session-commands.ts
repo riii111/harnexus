@@ -210,8 +210,11 @@ export const createSessionCommands = ({
     const { bound, error } = await threads.bindSession(
       threadId,
       chosen.sessionId,
+      signal,
     );
     if (!bound) {
+      if (error === "SessionBindingStopped")
+        return answered({ kind: "notPicked" });
       const reply: SessionReply =
         error === "SessionTaken" ? { kind: "taken" } : { kind: "notSaved" };
       return { reply, error };

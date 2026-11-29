@@ -6,6 +6,8 @@ import { Result } from "better-result";
 
 import { claudeSessionExists } from "../../../infra/claude/session.ts";
 import { fakeClaude } from "../../../infra/claude/testing/fake-claude.ts";
+import { openThreadStore } from "../../../infra/thread-store.ts";
+import { writeFileAtomic } from "../../../lib/fs.boundary.ts";
 import {
   claudeDir,
   completedItems,
@@ -289,6 +291,61 @@ describe("/resume", () => {
       saved: null,
       reply: expect.stringContaining("No conversation was picked"),
     });
+  });
+
+  test("leaves the thread unbound when stopped while another thread saves", async () => {
+    const blocked = createGate();
+    const release = createGate();
+    const lookedUp = createGate();
+    let holdWrite = false;
+    const { turns, sent, threads, store } = await harness([], {
+      files: {
+        writeState: async (path, content) => {
+          if (holdWrite) {
+            blocked.open();
+            await release.promise;
+          }
+
+          return writeFileAtomic(path, content);
+        },
+      },
+      lookupSession: async () => {
+        lookedUp.open();
+        return Result.ok(true);
+      },
+    });
+    expect(
+      (
+        await store.register({
+          threadId: OTHER_THREAD,
+          model: MODEL,
+          worktree: dir,
+        })
+      ).isOk(),
+    ).toBe(true);
+    await writeClaudeRecord("se-a", conversationRecords("fixture ask"));
+    turns.startTurn(turnStart(10, "/resume"), undefined);
+    const question = await pickQuestion(sent, 1);
+    holdWrite = true;
+    const otherWrite = store.setModel(OTHER_THREAD, "claude-other");
+    await blocked.promise;
+
+    answerPick(turns, question, "fixture ask");
+    await lookedUp.promise;
+    await Promise.resolve();
+    turns.interruptTurn(interrupt(20, "turn-1"));
+    expect(responseTo(sent, 20)).toMatchObject({ result: {} });
+    holdWrite = false;
+    release.open();
+    expect((await otherWrite).isOk()).toBe(true);
+    await until(() => turnCompleted(sent) !== undefined);
+    const reopened = await openThreadStore(join(dir, "threads.json"));
+
+    expect(turnCompleted(sent)).toMatchObject({ status: "interrupted" });
+    expect(agentTexts(sent).at(-1)).toContain("No conversation was picked");
+    expect(threads.sessionIdOf(THREAD)).toBeNull();
+    expect(store.get(THREAD)?.sessionId).toBeNull();
+    expect(reopened.isOk() && reopened.value.get(THREAD)?.sessionId).toBeNull();
   });
 
   test("answers that there is nothing to continue without asking", async () => {

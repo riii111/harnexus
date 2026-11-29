@@ -76,6 +76,11 @@ class ThreadAlreadyRegistered extends TaggedError("ThreadAlreadyRegistered")<{
   message: string;
 }> {}
 
+class SessionBindingStopped extends TaggedError("SessionBindingStopped")<{
+  threadId: string;
+  message: string;
+}> {}
+
 class SessionTaken extends TaggedError("SessionTaken")<{
   threadId: string;
   message: string;
@@ -278,21 +283,31 @@ const createThreadStore = (
 
     sessionOwner: (sessionId: string) => ownerOfSession(mappings, sessionId),
 
-    bindSession: (threadId: string, sessionId: string) =>
+    bindSession: (threadId: string, sessionId: string, signal: AbortSignal) =>
       // The check runs in the file queue with the write, so of two threads picking one conversation at once only the first gets it.
-      persistThenCommit<ThreadNotFound | SessionTaken>((current) => {
-        const mapping = current.get(threadId);
-        if (mapping === undefined) return Result.err(notFound(threadId));
-        const owner = ownerOfSession(current, sessionId);
-        return owner === undefined || owner === threadId
-          ? Result.ok(withSession(mapping, sessionId))
-          : Result.err(
-              new SessionTaken({
+      persistThenCommit<ThreadNotFound | SessionTaken | SessionBindingStopped>(
+        (current) => {
+          if (signal.aborted)
+            return Result.err(
+              new SessionBindingStopped({
                 threadId,
-                message: "the Claude conversation is already in another thread",
+                message: "the turn stopped before the session was saved",
               }),
             );
-      }),
+          const mapping = current.get(threadId);
+          if (mapping === undefined) return Result.err(notFound(threadId));
+          const owner = ownerOfSession(current, sessionId);
+          return owner === undefined || owner === threadId
+            ? Result.ok(withSession(mapping, sessionId))
+            : Result.err(
+                new SessionTaken({
+                  threadId,
+                  message:
+                    "the Claude conversation is already in another thread",
+                }),
+              );
+        },
+      ),
 
     cloudOwner: (cloudSessionId: string) =>
       ownerOfCloud(mappings, cloudSessionId),

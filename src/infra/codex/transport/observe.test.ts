@@ -36,6 +36,21 @@ describe("createObserver", () => {
     ]);
   });
 
+  test("distinguishes redacted IDs containing different unpaired surrogates", () => {
+    const { records } = observe([
+      toServer({ id: "\ud800", method: "turn/start" }),
+      toServer({ id: "\ud801", method: "turn/interrupt" }),
+      toApp({ id: "\ud800", result: {} }),
+      toApp({ id: "\ud801", result: {} }),
+    ]);
+
+    expect(records.map(({ id }) => id)).toEqual(Array(4).fill("<redacted>"));
+    expect(records.slice(2).map(({ method }) => method)).toEqual([
+      "turn/start",
+      "turn/interrupt",
+    ]);
+  });
+
   test("names the MCP startup state and failure without the error text", () => {
     const status = (name: string, state: string, message?: string) =>
       toApp({

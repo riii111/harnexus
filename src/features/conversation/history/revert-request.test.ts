@@ -119,7 +119,11 @@ describe("Claude conversation rewind", () => {
       id: 1,
       params: { threadId: THREAD, beforeTurnId: "harnexus-history-u2" },
     });
-    const bound = await store.bindSession(THREAD, "se-2");
+    const bound = await store.bindSession(
+      THREAD,
+      "se-2",
+      new AbortController().signal,
+    );
     expect(bound.isOk()).toBe(true);
     expect(store.get(THREAD)?.sessionId).toBe("se-2");
     expect(store.get(THREAD)?.rewind).toBeUndefined();
