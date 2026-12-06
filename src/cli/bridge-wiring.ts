@@ -33,6 +33,7 @@ import { createSubagentRestore } from "../features/conversation/subagents/restor
 import { createSubagents } from "../features/conversation/subagents/subagents.ts";
 import { createThreadValues } from "../features/conversation/thread-values.ts";
 import { createTurnController } from "../features/conversation/turn/controller.ts";
+import { fencedTransport } from "../features/link/autonomous-calls.ts";
 import { createCallGateway } from "../features/link/call-gateway.ts";
 import { createCodexLink } from "../features/link/codex-link.ts";
 import { createDelegationWatch } from "../features/link/delegations.ts";
@@ -63,7 +64,8 @@ type Runtime = Parameters<typeof createClaudeRuntime>[0];
 // Connects the router, the turn controller and each session's thread tools for Claude threads.
 export const connectClaudeThreads = ({
   store,
-  request,
+  autonomyStatePath,
+  request: rawRequest,
   startSession,
   findSession,
   listConversations,
@@ -83,6 +85,7 @@ export const connectClaudeThreads = ({
   send,
   log,
 }: {
+  autonomyStatePath?: string;
   store: ThreadStore;
   request: ServerRequest;
   startSession: Runtime["startSession"];
@@ -119,6 +122,7 @@ export const connectClaudeThreads = ({
     event: ClaudeLogEvent | RouteEvent | CloudLogEvent | ExternalLogEvent,
   ) => void;
 }) => {
+  const request = fencedTransport(rawRequest);
   // One store and one watch for created threads are shared, so a child is traced to its parent whichever part sees it first.
   const delegations = createDelegationWatch();
   // The link of each thread's running session, so its socket calls share the stop, order and unknown-outcome state of the turn's own tool calls.
@@ -186,6 +190,7 @@ export const connectClaudeThreads = ({
     resizeImage,
   });
   const callGateway = createCallGateway({
+    ...(autonomyStatePath !== undefined && { autonomyStatePath }),
     isClaudeThread: threads.isSavedClaudeThread,
     openLink,
     sessionLink: (threadId) => sessionLinks.get(threadId),
