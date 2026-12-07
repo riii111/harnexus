@@ -12,9 +12,6 @@ export const unconfirmedNotice = (tool: string | null) =>
 export const callWaitingNotice = (tool: string) =>
   `\`${tool}\` has shown no result for a while. If claude.ai asks to allow or deny it, answer there; harnexus cannot answer it from here.`;
 
-export const copyFailingNotice = (reason: string) =>
-  `The Cloud session could not be copied for a while (${reason}), so this chat may be behind. harnexus keeps trying; check the session on claude.ai.`;
-
 const questionNotice = (input: Record<string, unknown>) => {
   const questions = askedQuestions(input) ?? [];
   const asked = questions.map(({ header, question, options, multiSelect }) =>

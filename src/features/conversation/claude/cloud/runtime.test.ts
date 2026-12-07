@@ -2370,41 +2370,64 @@ describe("createCloudRuntime idle copies", () => {
     expect(env.ownStarts).toEqual([]);
   });
 
-  test.each([
-    {
-      name: "copies have kept failing",
-      copyFailure: "network down",
-      expected: "could not be copied for a while (network down)",
-    },
-    {
-      name: "the session has stayed empty",
-      copyFailure: null,
-      expected: "has shown nothing yet",
-    },
-  ])(
-    "tells the chat once when $name for ten minutes",
-    async ({ copyFailure, expected }) => {
-      const env = linked({ copies: [[]], shown: null });
-      env.copyFailure = copyFailure;
-      env.runtime.listen((threadId) => {
-        env.ownStarts.push(threadId);
-        return true;
-      });
+  test("does not wake linked chats for prolonged copy failures, but still shows new results after recovery", async () => {
+    const fresh = [
+      prompt("p1", "first"),
+      endReply("a1", "one"),
+      endReply("a2", "new result"),
+    ];
+    const unchanged = [prompt("p2", "second"), endReply("b1", "two")];
+    const env = linked({
+      copies: [[], [], [], [], fresh, unchanged],
+      shown: "a1",
+    });
+    env.clouds.set("thread-2", { sessionId: "session_01Other", shown: "b1" });
+    env.sessionIds.set("thread-2", "copy-0b");
+    env.copyFailure = "network down";
+    env.runtime.listen((threadId) => {
+      env.ownStarts.push(threadId);
+      return true;
+    });
 
-      await env.tick();
-      expect(env.ownStarts).toEqual([]);
-      env.clock += 10 * 60_000;
-      await env.tick();
-      const turn = env.turn("", { startedBy: "claude" });
-      await env.runtime.run(turn.running);
-      env.clock += 10 * 60_000;
-      await env.tick();
+    await env.tick();
+    env.clock += 10 * 60_000;
+    await env.tick();
 
-      expect(env.ownStarts).toEqual(["thread-1"]);
-      expect(turn.texts()).toEqual([expect.stringContaining(expected)]);
-      expect(turn.outcome).toEqual({ status: "completed" });
-    },
-  );
+    expect(env.copyCalls).toBe(4);
+    expect(env.ownStarts).toEqual([]);
+
+    env.copyFailure = null;
+    await env.tick();
+    const turn = env.turn("", { startedBy: "claude" });
+    await env.runtime.run(turn.running);
+
+    expect(env.ownStarts).toEqual(["thread-1"]);
+    expect(turn.texts()).toEqual(["new result"]);
+    expect(turn.outcome).toEqual({ status: "completed" });
+  });
+
+  test("tells the chat once when the session has stayed empty for ten minutes", async () => {
+    const env = linked({ copies: [[]], shown: null });
+    env.runtime.listen((threadId) => {
+      env.ownStarts.push(threadId);
+      return true;
+    });
+
+    await env.tick();
+    expect(env.ownStarts).toEqual([]);
+    env.clock += 10 * 60_000;
+    await env.tick();
+    const turn = env.turn("", { startedBy: "claude" });
+    await env.runtime.run(turn.running);
+    env.clock += 10 * 60_000;
+    await env.tick();
+
+    expect(env.ownStarts).toEqual(["thread-1"]);
+    expect(turn.texts()).toEqual([
+      expect.stringContaining("has shown nothing yet"),
+    ]);
+    expect(turn.outcome).toEqual({ status: "completed" });
+  });
 
   test("tells the chat once that copies stopped when an idle copy may have run a model turn", async () => {
     const env = linked({ copies: [[prompt("p1", "first")]], shown: null });
@@ -2445,66 +2468,6 @@ describe("createCloudRuntime idle copies", () => {
     expect(turn.texts()).toEqual([
       expect.stringContaining("stopped copying this Cloud session"),
     ]);
-  });
-
-  test("tells the chat of failing copies again after a turn sent from the app copied the session", async () => {
-    const env = linked({
-      copies: [
-        [prompt("p1", "first"), endReply("a1", "one")],
-        [
-          prompt("p1", "first"),
-          endReply("a1", "one"),
-          prompt("p2", "again"),
-          endReply("a2", "two"),
-        ],
-      ],
-      shown: "a1",
-    });
-    env.runtime.listen((threadId) => {
-      env.ownStarts.push(threadId);
-      return true;
-    });
-    const failFor = async (ms: number) => {
-      env.copyFailure = "network down";
-      await env.tick();
-      env.clock += ms;
-      await env.tick();
-      await env.runtime.run(env.turn("", { startedBy: "claude" }).running);
-    };
-
-    await failFor(10 * 60_000);
-    env.copyFailure = null;
-    const turn = env.turn("again");
-    await env.runtime.run(turn.running);
-    await failFor(10 * 60_000);
-
-    expect(turn.outcome).toEqual({ status: "completed" });
-    expect(env.ownStarts).toEqual(["thread-1", "thread-1"]);
-  });
-
-  test("tells the chat of failing copies again after they recovered and failed once more", async () => {
-    const env = linked({
-      copies: [[prompt("p1", "first"), endReply("a1", "one")]],
-      shown: "a1",
-    });
-    env.runtime.listen((threadId) => {
-      env.ownStarts.push(threadId);
-      return true;
-    });
-    const failFor = async (ms: number) => {
-      env.copyFailure = "network down";
-      await env.tick();
-      env.clock += ms;
-      await env.tick();
-      await env.runtime.run(env.turn("", { startedBy: "claude" }).running);
-    };
-
-    await failFor(10 * 60_000);
-    env.copyFailure = null;
-    await env.tick();
-    await failFor(10 * 60_000);
-
-    expect(env.ownStarts).toEqual(["thread-1", "thread-1"]);
   });
 
   test("leaves a thread with a running turn alone", async () => {
