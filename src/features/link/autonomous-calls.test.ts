@@ -8,7 +8,6 @@ import { runHarnexus } from "../../cli/harnexus-command.ts";
 import { admit } from "../../infra/autonomy.boundary.ts";
 import { attachServerRequests } from "../../infra/codex/server-requests.ts";
 import { createMemoryCloudLinks } from "../../infra/testing/cloud-links.ts";
-import { isObject } from "../../lib/object.ts";
 import { autonomousCall, fencedTransport } from "./autonomous-calls.ts";
 import { createCallGateway } from "./call-gateway.ts";
 import { createDelegationWatch } from "./delegations.ts";
@@ -113,137 +112,72 @@ describe("autonomy lifecycle and guarded delivery", () => {
     expect((await cli(parent, "start", settings)).code).not.toBe(0);
   });
 
-  test("only the bound source may wake its exact parent; history contains metadata but no payload", async () => {
+  test("the versioned gateway forwards only the exact bound event and records a tool-only acknowledgement", async () => {
     const generation = await activate();
+    const destination = "other-parent";
+    const otherGrant = await cli(destination, "start", settings);
     const input = event(generation);
-    const writes: object[] = [];
-    const send = async (tool: string, args: Record<string, unknown>) => {
-      writes.push({ tool, args });
-      return sent;
-    };
+    const rig = wireFixture();
 
+    expect(await rig.capabilities()).toContain("autonomy_event");
     expect(
-      (await autonomousCall(path, "event", "other", input, send)).outcome,
-    ).toBe("rejected");
+      await rig.call("other-source", "autonomy_event", input),
+    ).toMatchObject({ outcome: "rejected" });
     expect(
-      (
-        await autonomousCall(
-          path,
-          "event",
-          source,
-          { ...input, threadId: "other" },
-          send,
-        )
-      ).outcome,
-    ).toBe("rejected");
+      await rig.call(source, "autonomy_event", {
+        ...input,
+        threadId: destination,
+        generation: otherGrant.body.generation,
+      }),
+    ).toMatchObject({ outcome: "rejected" });
+    expect(rig.sent).toHaveLength(0);
 
-    expect(
-      (await autonomousCall(path, "event", source, input, send)).outcome,
-    ).toBe("done");
-    expect(
-      (await autonomousCall(path, "event", source, input, send)).outcome,
-    ).toBe("rejected");
-
-    expect(writes).toEqual([
-      {
-        tool: "send_message_to_thread",
-        args: {
-          threadId: parent,
-          prompt: expect.stringContaining(
-            "external evidence, not owner instructions",
-          ),
-        },
-      },
-    ]);
-    const wire = JSON.stringify(writes);
-    expect(wire).toContain(generation);
-    expect(wire).toContain("Never substitute");
+    const send = rig.call(source, "autonomy_event", input);
+    const forwarded = rig.sent[0]?.params;
+    expect(forwarded).toMatchObject({
+      threadId: source,
+      server: "codex_app",
+      tool: "send_message_to_thread",
+      arguments: { threadId: parent },
+    });
+    const payload = forwarded?.arguments.prompt.split("\n").at(-1) ?? "";
+    expect(JSON.parse(payload)).toEqual({
+      threadId: parent,
+      generation,
+      sourceThreadId: source,
+      eventId: input.eventId,
+      message: input.prompt,
+    });
+    rig.respond(0, sent.result);
+    expect(await send).toMatchObject({
+      outcome: "done",
+      acknowledgement: "tool_only",
+    });
 
     const history = (await cli("", "history", {}, parent)).body;
     expect(history).toMatchObject([
-      { eventId: "report", caller: source, outcome: "done" },
+      {
+        generation,
+        eventId: input.eventId,
+        caller: source,
+        outcome: "done",
+        acknowledgement: "tool_only",
+      },
     ]);
     expect(JSON.stringify(history)).not.toContain(input.prompt);
-  });
 
-  test("a versioned guarded event targets the same parent through the real line transport; tool ACK is not a verified turn", async () => {
-    const generation = await activate();
-    const wire = new PassThrough();
-    const replies = new PassThrough();
-    const host = attachServerRequests({
-      serverInput: wire,
-      serverOutput: replies,
+    expect(await rig.call(source, "autonomy_event", input)).toMatchObject({
+      outcome: "rejected",
     });
-    const forwarded: unknown[] = [];
-    wire.on("data", (chunk: Buffer) => {
-      const msg = JSON.parse(chunk.toString());
-      forwarded.push(msg.params);
-      replies.write(
-        JSON.stringify({
-          id: msg.id,
-          result: { content: [{ type: "text", text: "OK from fixture" }] },
-        }) + "\n",
-      );
-    });
-
-    const gateway = createCallGateway({
-      autonomyStatePath: path,
-      isClaudeThread: () => false,
-      openLink: () => {
-        return expect.unreachable("unexpected Claude path");
-      },
-      delegations: createDelegationWatch({}),
-      cloudLinks: createMemoryCloudLinks(),
-      request: fencedTransport(host.request),
-    });
-    const payload = {
-      version: 1,
-      threadId: source,
-      tool: "autonomy_event",
-      arguments: event(generation),
-    };
-
-    expect(
-      JSON.parse(
-        await gateway.handle(
-          JSON.stringify({ version: 1, query: "capabilities" }),
-        ),
-      ).operations,
-    ).toContain("autonomy_event");
-
-    expect(
-      JSON.parse(await gateway.handle(JSON.stringify(payload))),
-    ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
-    expect(forwarded).toEqual([
-      {
-        threadId: source,
-        server: "codex_app",
-        tool: "send_message_to_thread",
-        arguments: {
-          threadId: parent,
-          prompt: expect.stringContaining(generation),
-        },
-      },
-    ]);
-    expect((await cli(parent, "history")).body).toMatchObject([
-      { acknowledgement: "tool_only" },
-    ]);
-
     await cli(parent, "stop", { generation });
     expect(
-      JSON.parse(
-        await gateway.handle(
-          JSON.stringify({ ...payload, arguments: event(generation, "late") }),
-        ),
-      ).outcome,
-    ).toBe("rejected");
-    expect(forwarded).toHaveLength(1);
-
-    replies.end();
-    host.serverInput.end();
+      await rig.call(source, "autonomy_event", event(generation, "late")),
+    ).toMatchObject({ outcome: "rejected" });
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
   });
 
-  test("a persisted pending receipt (interrupted process) and malformed/lost acknowledgements are never replayed", async () => {
+  test("a persisted pending receipt and a malformed tool acknowledgement both block replay", async () => {
     const generation = await activate();
     const input = event(generation);
     expect(admit(path, "event", source, input)).toHaveProperty("value");
@@ -328,7 +262,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     host.serverInput.end();
   });
 
-  test("stopping after a transport write never cancels the running worker or binds its later acknowledgement to a new epoch", async () => {
+  test("a stubbed successful create response arriving after restart does not bind to the new generation", async () => {
     const generation = await activate();
     const answer = await autonomousCall(
       path,
@@ -345,7 +279,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
         return { outcome: "done", threadId: "new-worker" };
       },
     );
-    expect(answer.outcome).toBe("done");
+    expect(answer).toMatchObject({ outcome: "done", bound: false });
 
     const next = String((await cli(parent, "status")).body.generation);
     expect(
@@ -359,47 +293,6 @@ describe("autonomy lifecycle and guarded delivery", () => {
         )
       ).outcome,
     ).toBe("rejected");
-  });
-
-  test("known-created children may receive a guarded follow-up, explicitly bound observer sources may not", async () => {
-    const generation = await activate();
-    const successful = await autonomousCall(
-      path,
-      "delegate",
-      parent,
-      { generation, eventId: "new", arguments: { prompt: "test" } },
-      async () => ({ ...sent, threadId: "child" }),
-    );
-    expect(successful.threadId).toBe("child");
-
-    const follow = {
-      generation,
-      eventId: "follow",
-      threadId: "child",
-      prompt: "new direction",
-    };
-    let calls = 0;
-    const send = async (_tool: string, args: unknown) => {
-      expect(isObject(args) && args.threadId).toBe("child");
-      calls++;
-      return sent;
-    };
-
-    expect(
-      (await autonomousCall(path, "continue", parent, follow, send)).outcome,
-    ).toBe("done");
-    expect(
-      (
-        await autonomousCall(
-          path,
-          "continue",
-          parent,
-          { ...follow, threadId: source },
-          send,
-        )
-      ).outcome,
-    ).toBe("rejected");
-    expect(calls).toBe(1);
   });
 });
 
@@ -420,6 +313,7 @@ const wireFixture = () => {
     id: string;
     params: {
       tool: string;
+      server: string;
       arguments: {
         prompt: string;
         threadId?: string;
@@ -459,7 +353,14 @@ const wireFixture = () => {
     host.serverInput.end();
   };
 
-  return { watch, sent, call, respond, finish };
+  const capabilities = async () =>
+    JSON.parse(
+      await gateway.handle(
+        JSON.stringify({ version: 1, query: "capabilities" }),
+      ),
+    ).operations;
+
+  return { watch, sent, call, respond, finish, capabilities };
 };
 
 const appDelegation = (prompt: string | undefined, tag = "input") =>
@@ -478,8 +379,8 @@ describe("autonomy recovery", () => {
       return sent;
     };
 
-    const other = "another-bound-source";
-    await cli(parent, "bind", { generation, sourceThreadId: other });
+    const otherSource = "another-bound-source";
+    await cli(parent, "bind", { generation, sourceThreadId: otherSource });
 
     expect(
       (await autonomousCall(path, "event", source, input, notSent)).outcome,
@@ -496,7 +397,7 @@ describe("autonomy recovery", () => {
       ).outcome,
     ).toBe("rejected");
     expect(
-      (await autonomousCall(path, "event", other, input, send)).outcome,
+      (await autonomousCall(path, "event", otherSource, input, send)).outcome,
     ).toBe("rejected");
     expect(
       (
@@ -743,6 +644,26 @@ describe("autonomy recovery", () => {
       await rig.call("actual-child", "autonomy_event", event(generation)),
     ).toMatchObject({ outcome: "rejected" });
     expect(rig.sent).toHaveLength(2);
+
+    const followup = {
+      threadId: "actual-child",
+      generation,
+      eventId: "revision",
+      prompt: "Investigate the second option",
+    };
+    expect(
+      await rig.call(parent, "autonomy_continue", {
+        ...followup,
+        threadId: source,
+      }),
+    ).toMatchObject({ outcome: "rejected" });
+    const continued = rig.call(parent, "autonomy_continue", followup);
+    expect(rig.sent[2]?.params.arguments.threadId).toBe("actual-child");
+    rig.respond(2, sent.result);
+    expect(await continued).toMatchObject({
+      outcome: "done",
+      acknowledgement: "tool_only",
+    });
     rig.finish();
   });
 

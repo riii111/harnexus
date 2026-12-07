@@ -9,6 +9,7 @@ import {
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
 import { isObject } from "../../lib/object.ts";
+import { toolResultTexts } from "./results.ts";
 
 type Admitted = Extract<ReturnType<typeof admit>, { value: unknown }>["value"];
 const pending = new AsyncLocalStorage<{ path: string; admitted: Admitted }>();
@@ -18,8 +19,8 @@ export const autonomousCreateCheck = () => {
   if (work?.admitted.marker === undefined) return undefined;
   return {
     marker: work.admitted.marker,
-    accepted: (threadId: string) => {
-      recordFirstTurn(work.path, work.admitted, threadId);
+    accepted: (childThreadId: string) => {
+      recordFirstTurn(work.path, work.admitted, childThreadId);
     },
   };
 };
@@ -57,14 +58,14 @@ type CallResult = { outcome: string; [key: string]: unknown };
 export const autonomousCall = async (
   path: string,
   op: Dispatch,
-  caller: string,
+  callerThreadId: string,
   data: Record<string, unknown>,
   run: (
     tool: "create_thread" | "send_message_to_thread",
     args: Record<string, unknown>,
   ) => Promise<CallResult>,
 ): Promise<CallResult> => {
-  const admitted = admit(path, op, caller, data);
+  const admitted = admit(path, op, callerThreadId, data);
   if (!("value" in admitted)) return admitted;
 
   const work = admitted.value;
@@ -80,24 +81,19 @@ export const autonomousCall = async (
       message: "transport failed without an acknowledgement; do not retry",
     }));
 
-  // A well-formed tool ACK is not proof that the target turn started. Create
-  // carries stronger evidence: the existing first-turn checker supplied its ID.
+  // A tool ACK needs valid text, but only the gateway's checked create outcome
+  // can confirm a first turn. A raw create tool response can name a provisional child.
+  const childThreadId =
+    typeof answer.threadId === "string" ? answer.threadId : undefined;
   const confirmed =
     op === "delegate"
-      ? typeof answer.threadId === "string" &&
-        answer.threadId.length > 0 &&
-        answer.threadId !== work.threadId
+      ? childThreadId !== undefined &&
+        childThreadId !== "" &&
+        childThreadId !== work.parentThreadId
       : isObject(answer.result) &&
         (answer.result.isError === undefined ||
           answer.result.isError === false) &&
-        Array.isArray(answer.result.content) &&
-        answer.result.content.some(
-          (item: unknown) =>
-            isObject(item) &&
-            item.type === "text" &&
-            typeof item.text === "string" &&
-            item.text.trim().length > 0,
-        );
+        toolResultTexts(answer.result).some((text) => text.trim().length > 0);
   const result =
     answer.outcome === "done" && !confirmed
       ? {
@@ -107,12 +103,7 @@ export const autonomousCall = async (
         }
       : answer;
 
-  const written = settle(
-    path,
-    work,
-    result.outcome,
-    typeof answer.threadId === "string" ? answer.threadId : undefined,
-  );
+  const written = settle(path, work, result.outcome, childThreadId);
   return "value" in written
     ? result.outcome === "done"
       ? {

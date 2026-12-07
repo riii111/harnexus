@@ -1,5 +1,6 @@
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
+import { toolResultTexts } from "./results.ts";
 
 export type DelegationWatch = ReturnType<typeof createDelegationWatch>;
 
@@ -262,11 +263,8 @@ export const answeredThreadId = (answer: unknown) => {
   // A provisional id such as clientThreadId is not a thread id, so only an explicit threadId or thread.id in the app's create_thread answer counts.
   const structured = threadIdField(answer.structuredContent);
   if (structured !== null) return structured;
-  const content = Array.isArray(answer.content) ? answer.content : [];
-  for (const item of content) {
-    if (!isObject(item) || item.type !== "text") continue;
-    if (typeof item.text !== "string") continue;
-    const parsed = parseJson(item.text);
+  for (const text of toolResultTexts(answer)) {
+    const parsed = parseJson(text);
     const threadId = parsed.isOk() ? threadIdField(parsed.value) : null;
     if (threadId !== null) return threadId;
   }

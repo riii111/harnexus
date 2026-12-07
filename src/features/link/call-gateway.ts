@@ -18,7 +18,7 @@ import {
   firstTurnRefusal,
   type TurnSettings,
 } from "./delegations.ts";
-import { failureKindOf } from "./results.ts";
+import { failureKindOf, toolResultTexts } from "./results.ts";
 
 // The answer names what is known about the call, so the caller can tell a call that never left from one whose effect is unknown and must not be repeated.
 type GatewayAnswer =
@@ -347,23 +347,12 @@ export const createCallGateway = ({
 const structured = (answer: { outcome: string; [key: string]: unknown }) => {
   if (answer.outcome !== "tool_error") return answer;
   const { result } = answer;
+  const texts = toolResultTexts(result);
   return {
     ...answer,
     outcome: isObject(result) ? failureKindOf(result) : "rejected",
-    message: textOf(result),
+    message: texts.length > 0 ? texts.join("\n") : "the call failed",
   };
-};
-
-const textOf = (result: unknown) => {
-  const content = isObject(result) ? result.content : undefined;
-  const texts = Array.isArray(content)
-    ? content.flatMap((item) =>
-        isObject(item) && item.type === "text" && typeof item.text === "string"
-          ? [item.text]
-          : [],
-      )
-    : [];
-  return texts.length > 0 ? texts.join("\n") : "the call failed";
 };
 
 const BUSY: GatewayAnswer = {

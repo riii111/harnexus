@@ -4,6 +4,8 @@ import type {
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 
+import { isObject } from "../../lib/object.ts";
+
 export type ToolResult = Awaited<ReturnType<SdkMcpToolDefinition["handler"]>>;
 
 // The definition the SDK's tool() builds, written out here.
@@ -47,3 +49,14 @@ export const withNote = (result: ToolResult, note: string): ToolResult => ({
   ...result,
   content: [...result.content, { type: "text", text: note }],
 });
+
+export const toolResultTexts = (result: unknown): string[] => {
+  const content = isObject(result) ? result.content : undefined;
+  return Array.isArray(content)
+    ? content.flatMap((item) =>
+        isObject(item) && item.type === "text" && typeof item.text === "string"
+          ? [item.text]
+          : [],
+      )
+    : [];
+};
