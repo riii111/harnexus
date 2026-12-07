@@ -40,7 +40,6 @@ import {
 import {
   askNotice,
   callWaitingNotice,
-  copyFailingNotice,
   ERRORED_NOTICE,
   HALTED_NOTICE,
   INTERRUPTED_NOTICE,
@@ -196,7 +195,7 @@ type Started = {
 };
 
 // What the chat is told, once, of a link that stopped showing the session while no turn ran.
-type LinkNotice = "copy_failing" | "halted" | "not_started";
+type LinkNotice = "halted" | "not_started";
 
 // What the runtime holds of a thread while it is in use; a thread with none of it set has no entry.
 type CloudThread = {
@@ -282,8 +281,7 @@ export const createCloudRuntime = <Tag extends string>(
   const seen = new Map<string, string | null>();
   const park = (threadId: string, follow: Follow) =>
     seen.set(threadId, follow.last ?? follow.after);
-  // Since when each thread's idle copies have failed, or found the session empty, and which notice of its link the chat was given.
-  const failingSince = new Map<string, number>();
+  // Since when idle copies have found a session empty, and which link notice each chat was given.
   const emptySince = new Map<string, number>();
   const linkNoticed = new Map<string, LinkNotice>();
   // When the server's archived threads were last read, or null before the first read succeeds.
@@ -977,10 +975,6 @@ export const createCloudRuntime = <Tag extends string>(
       );
     }
 
-    // Any copy that reads ends a failing spell, whether a turn or an idle copy made it, so a later one is told of afresh.
-    failingSince.delete(threadId);
-    if (linkNoticed.get(threadId) === "copy_failing")
-      linkNoticed.delete(threadId);
     const all = mainRecords(read.value);
     log({
       event: "claude_cloud",
@@ -1072,7 +1066,6 @@ export const createCloudRuntime = <Tag extends string>(
       linkedAt.delete(threadId);
       booting.delete(threadId);
       seen.delete(threadId);
-      failingSince.delete(threadId);
       emptySince.delete(threadId);
       linkNoticed.delete(threadId);
     }
@@ -1176,19 +1169,11 @@ export const createCloudRuntime = <Tag extends string>(
       STARTING_FOR_MS;
     if (!justLinked) linkedAt.delete(threadId);
     if (copied.isErr()) {
-      const since = failingSince.get(threadId) ?? now();
-      failingSince.set(threadId, since);
       if (stateOf(threadId).halted) {
         noticeLink(threadId, "halted", HALTED_NOTICE);
-      } else if (now() - since >= NOTICE_AFTER_MS) {
-        noticeLink(
-          threadId,
-          "copy_failing",
-          copyFailingNotice(copied.error.message),
-        );
       }
 
-      // A failing copy is not tried at the booting rate, so a Cloud that refuses copies is not asked three times as often.
+      // Retriable failures are logged without opening a chat turn. Avoid polling them at the booting rate.
       return starting && !stateOf(threadId).halted ? "working" : "idle";
     }
 
@@ -1758,7 +1743,7 @@ const WAIT_LIMIT_MS = 60 * 60_000;
 // How long a tool call shows no result before the turn says it may wait for the user's permission on claude.ai; most calls answer within seconds.
 const CALL_WAITING_AFTER_MS = 60_000;
 
-// How long idle copies keep failing, or find the session empty, before the chat is told.
+// How long idle copies find the session empty before the chat is told.
 const NOTICE_AFTER_MS = 10 * 60_000;
 
 // Measured in time rather than tries, since the wait between copies changes.
