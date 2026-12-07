@@ -26,6 +26,7 @@ export const fencedTransport =
         params.tool !== "create_thread")
     )
       return send(method, params, options);
+
     return send(method, params, {
       ...options,
       guardWrite: (write) => {
@@ -40,6 +41,7 @@ export const fencedTransport =
   };
 
 type CallResult = { outcome: string; [key: string]: unknown };
+
 export const autonomousCall = async (
   path: string,
   op: Dispatch,
@@ -52,6 +54,7 @@ export const autonomousCall = async (
 ): Promise<CallResult> => {
   const admitted = admit(path, op, caller, data);
   if (!("value" in admitted)) return admitted;
+
   const work = admitted.value;
   const answer: CallResult = await pending
     .run({ path, admitted: work }, () =>
@@ -64,6 +67,7 @@ export const autonomousCall = async (
       outcome: "unknown",
       message: "transport failed without an acknowledgement; do not retry",
     }));
+
   // A well-formed tool ACK is not proof that the target turn started. Create
   // carries stronger evidence: the existing first-turn checker supplied its ID.
   const confirmed =
@@ -88,6 +92,7 @@ export const autonomousCall = async (
             "autonomous call did not return a valid acknowledgement; do not retry",
         }
       : answer;
+
   const written = settle(
     path,
     work,

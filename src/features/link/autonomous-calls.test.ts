@@ -15,11 +15,13 @@ import { createDelegationWatch } from "./delegations.ts";
 
 let dir: string;
 let path: string;
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harnexus-autonomy-"));
   path = join(dir, "threads.json");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
 const cli = async (
   caller: string,
   op: string,
@@ -45,6 +47,7 @@ const settings = {
 };
 const parent = "parent";
 const source = "worker";
+
 const activate = async () => {
   const { body } = await cli(parent, "start", settings);
   const generation = String(body.generation);
@@ -64,6 +67,7 @@ const sent = {
   outcome: "done",
   result: { content: [{ type: "text", text: "sent" }] },
 };
+
 describe("autonomy lifecycle and guarded delivery", () => {
   test("fresh opt-in, no issue, exact idempotent start/stop and CAS restart, no resurrection by delayed lifecycle", async () => {
     expect((await cli(parent, "status")).body).toEqual({
@@ -71,15 +75,18 @@ describe("autonomy lifecycle and guarded delivery", () => {
       generation: null,
       active: false,
     });
+
     const generation = await activate();
     const first = await cli(parent, "start", settings);
     expect(first.body).toMatchObject({ active: true, generation, issues: [] });
     expect(
       (await cli(parent, "start", { ...settings, scope: "also merge" })).code,
     ).not.toBe(0);
+
     expect((await cli(parent, "stop", { generation })).body.active).toBe(false);
     expect((await cli(parent, "stop", { generation })).body.active).toBe(false);
     expect((await cli(parent, "start", settings)).code).not.toBe(0);
+
     const next = await cli(parent, "start", {
       ...settings,
       previousGeneration: generation,
@@ -90,6 +97,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     expect((await cli("", "list")).body).toEqual([next.body]);
     expect(statSync(path + ".autonomy.sqlite").mode & 0o777).toBe(0o600);
   });
+
   test("rejects expired dates, unsafe permissions and a callerless lifecycle mutation", async () => {
     expect(
       (
@@ -100,9 +108,11 @@ describe("autonomy lifecycle and guarded delivery", () => {
       ).code,
     ).not.toBe(0);
     expect((await cli("", "start", settings)).code).not.toBe(0);
+
     chmodSync(path + ".autonomy.sqlite", 0o644);
     expect((await cli(parent, "start", settings)).code).not.toBe(0);
   });
+
   test("only the bound source may wake its exact parent; history contains metadata but no payload", async () => {
     const generation = await activate();
     const input = event(generation);
@@ -126,12 +136,14 @@ describe("autonomy lifecycle and guarded delivery", () => {
         )
       ).outcome,
     ).toBe("rejected");
+
     expect(
       (await autonomousCall(path, "event", source, input, send)).outcome,
     ).toBe("done");
     expect(
       (await autonomousCall(path, "event", source, input, send)).outcome,
     ).toBe("rejected");
+
     expect(writes).toEqual([
       {
         tool: "send_message_to_thread",
@@ -146,12 +158,14 @@ describe("autonomy lifecycle and guarded delivery", () => {
     const wire = JSON.stringify(writes);
     expect(wire).toContain(generation);
     expect(wire).toContain("Never substitute");
+
     const history = (await cli("", "history", {}, parent)).body;
     expect(history).toMatchObject([
       { eventId: "report", caller: source, outcome: "done" },
     ]);
     expect(JSON.stringify(history)).not.toContain(input.prompt);
   });
+
   test("a versioned guarded event targets the same parent through the real line transport; tool ACK is not a verified turn", async () => {
     const generation = await activate();
     const wire = new PassThrough();
@@ -171,6 +185,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
         }) + "\n",
       );
     });
+
     const gateway = createCallGateway({
       autonomyStatePath: path,
       isClaudeThread: () => false,
@@ -187,6 +202,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
       tool: "autonomy_event",
       arguments: event(generation),
     };
+
     expect(
       JSON.parse(
         await gateway.handle(
@@ -194,6 +210,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
         ),
       ).operations,
     ).toContain("autonomy_event");
+
     expect(
       JSON.parse(await gateway.handle(JSON.stringify(payload))),
     ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
@@ -211,6 +228,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     expect((await cli(parent, "history")).body).toMatchObject([
       { acknowledgement: "tool_only" },
     ]);
+
     await cli(parent, "stop", { generation });
     expect(
       JSON.parse(
@@ -220,9 +238,11 @@ describe("autonomy lifecycle and guarded delivery", () => {
       ).outcome,
     ).toBe("rejected");
     expect(forwarded).toHaveLength(1);
+
     replies.end();
     host.serverInput.end();
   });
+
   test("a persisted pending receipt (interrupted process) and malformed/lost acknowledgements are never replayed", async () => {
     const generation = await activate();
     const input = event(generation);
@@ -236,6 +256,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     expect(
       (await autonomousCall(path, "event", source, input, malformed)).outcome,
     ).toBe("unknown");
+
     const uncertain = event(generation, "malformed");
     expect(
       (await autonomousCall(path, "event", source, uncertain, malformed))
@@ -247,6 +268,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     ).toBe("unknown");
     expect(calls).toBe(1);
   });
+
   test("an injected request buffered behind a split app line is fenced at flush after stop/restart; a direct manual send is unchanged", async () => {
     const generation = await activate();
     const wire = new PassThrough();
@@ -263,6 +285,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
     const method = "mcpServer/tool/call";
     const params = { tool: "send_message_to_thread" };
     const options = { timeoutMs: 1000 };
+
     host.serverInput.write('{"id":1');
     const waiting = autonomousCall(
       path,
@@ -279,9 +302,11 @@ describe("autonomy lifecycle and guarded delivery", () => {
         };
       },
     );
+
     await cli(parent, "stop", { generation });
     await cli(parent, "start", { ...settings, previousGeneration: generation });
     host.serverInput.write("}\n");
+
     expect((await waiting).outcome).toBe("not_sent");
     expect(bytes).toBe('{"id":1}\n');
     expect(
@@ -295,12 +320,14 @@ describe("autonomy lifecycle and guarded delivery", () => {
         )
       ).outcome,
     ).toBe("rejected");
+
     const manual = transport(method, params, options);
     expect(bytes).toContain('"id":"harnexus-2"');
     output.end('{"id":"harnexus-2","result":{"ok":true}}\n');
     expect((await manual).isOk()).toBe(true);
     host.serverInput.end();
   });
+
   test("stopping after a transport write never cancels the running worker or binds its later acknowledgement to a new epoch", async () => {
     const generation = await activate();
     const answer = await autonomousCall(
@@ -314,10 +341,12 @@ describe("autonomy lifecycle and guarded delivery", () => {
           ...settings,
           previousGeneration: generation,
         });
+
         return { outcome: "done", threadId: "new-worker" };
       },
     );
     expect(answer.outcome).toBe("done");
+
     const next = String((await cli(parent, "status")).body.generation);
     expect(
       (
@@ -331,6 +360,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
       ).outcome,
     ).toBe("rejected");
   });
+
   test("known-created children may receive a guarded follow-up, explicitly bound observer sources may not", async () => {
     const generation = await activate();
     const successful = await autonomousCall(
@@ -341,6 +371,7 @@ describe("autonomy lifecycle and guarded delivery", () => {
       async () => ({ ...sent, threadId: "child" }),
     );
     expect(successful.threadId).toBe("child");
+
     const follow = {
       generation,
       eventId: "follow",

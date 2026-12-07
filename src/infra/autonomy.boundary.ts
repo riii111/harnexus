@@ -29,6 +29,7 @@ const delegate = z.strictObject({
   eventId: id,
   arguments: z.record(z.string(), z.unknown()),
 });
+
 export type Dispatch = "event" | "delegate" | "continue";
 type Signature = {
   threadId: string;
@@ -43,6 +44,7 @@ type ErrorAnswer = {
   message: string;
 };
 type Answer<T> = { value: T } | ErrorAnswer;
+
 const rejected = (message: string): ErrorAnswer => ({
   outcome: "rejected",
   message,
@@ -51,6 +53,7 @@ const invalid = (message: string): ErrorAnswer => ({
   outcome: "invalid",
   message,
 });
+
 type Stored = {
   threadId: string;
   active: number;
@@ -78,6 +81,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
  kind TEXT NOT NULL, digest TEXT NOT NULL, outcome TEXT NOT NULL, created INTEGER NOT NULL,
  PRIMARY KEY(parent, generation, eventId)
 );`;
+
 const withStore = <T>(
   statePath: string,
   fn: (db: Database) => Answer<T>,
@@ -109,6 +113,7 @@ const withStore = <T>(
     db = new Database(path);
     db.exec("PRAGMA busy_timeout = 2000");
     db.exec(SCHEMA);
+
     const store = db;
     return db
       .transaction(() => {
@@ -134,6 +139,7 @@ const registration = (db: Database, threadId: string) =>
   db
     .query<Stored, [string]>("SELECT * FROM registrations WHERE threadId=?")
     .get(threadId);
+
 export const lifecycle = (
   statePath: string,
   op: string,
@@ -152,9 +158,11 @@ export const lifecycle = (
 
     if (!id.safeParse(threadId).success)
       return invalid("a thread ID is required");
+
     const row = registration(db, threadId);
     const status = () =>
       row ? describe(row) : { threadId, active: false, generation: null };
+
     if (op === "status") return { value: status() };
     if (op === "history") {
       return {
@@ -169,6 +177,7 @@ export const lifecycle = (
     if (op === "start") {
       const parsed = start.safeParse(data);
       if (!parsed.success) return invalid("invalid autonomy configuration");
+
       const { previousGeneration, ...settings } = parsed.data;
       const serialized = JSON.stringify(settings);
       if (row?.active === 1) {
@@ -181,10 +190,12 @@ export const lifecycle = (
 
       if ((row?.generation ?? null) !== (previousGeneration ?? null))
         return rejected("registration changed; read status before starting");
+
       const expires =
         settings.expiresAt === null ? null : Date.parse(settings.expiresAt);
       if (expires !== null && expires <= Date.now())
         return invalid("expiresAt must be in the future");
+
       const generation = randomUUID();
       db.run("INSERT OR REPLACE INTO registrations VALUES (?,?,1,?,?)", [
         threadId,
@@ -200,11 +211,13 @@ export const lifecycle = (
       if (!parsed.success) return invalid("stop needs generation from status");
       if (parsed.data.generation !== (row?.generation ?? null))
         return rejected("generation changed; stale stop refused");
+
       db.run("UPDATE registrations SET active=0 WHERE threadId=?", [threadId]);
       return { value: { ...status(), active: false } };
     }
 
     if (op !== "bind") return invalid("unknown autonomy operation");
+
     const parsed = bind.safeParse(data);
     if (!parsed.success)
       return invalid("bind needs generation and sourceThreadId");
@@ -212,6 +225,7 @@ export const lifecycle = (
       return rejected("inactive or stale generation");
     if (parsed.data.sourceThreadId === threadId)
       return rejected("cannot bind a thread to itself");
+
     db.run("INSERT OR IGNORE INTO sources VALUES (?,?,?,0)", [
       threadId,
       row.generation,
@@ -238,16 +252,19 @@ export const admit = (
     kind === "delegate" ? delegate.safeParse(data) : delivery.safeParse(data);
   if (!id.safeParse(caller).success || !input.success)
     return invalid("invalid autonomous call or caller");
+
   const body = input.data;
   const { generation, eventId } = body;
   const other = "threadId" in body ? body.threadId : caller;
   const threadId = kind === "event" ? other : caller;
   const who = kind === "event" ? caller : other;
   const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+
   return withStore<Admission>(statePath, (db) => {
     const row = registration(db, threadId);
     if (!row?.active || row.generation !== generation)
       return rejected("inactive or stale generation");
+
     if (kind !== "delegate") {
       const bound = db
         .query<{ child: number }, [string, string, string]>(
@@ -292,6 +309,7 @@ export const admit = (
       instruction +
       "\n" +
       JSON.stringify({ ...context, message: prompt });
+
     const args =
       "arguments" in body
         ? {
@@ -310,6 +328,7 @@ export const admit = (
                   JSON.stringify({ ...context, message: body.prompt })
                 : assigned(body.prompt),
           };
+
     db.run("INSERT INTO deliveries VALUES (?,?,?,?,?,?,?,?)", [
       ...key,
       caller,
@@ -334,6 +353,7 @@ export const settle = (
       "UPDATE deliveries SET outcome=? WHERE parent=? AND generation=? AND eventId=? AND outcome='pending'",
       [outcome, threadId, generation, eventId],
     );
+
     const row = registration(db, threadId);
     if (
       row?.active &&

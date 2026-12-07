@@ -139,6 +139,7 @@ export const createCallGateway = ({
         message: `expected {"version":1,"query":"capabilities"} or {"version":1,"threadId","tool","arguments"} with tool one of ${TOOLS_V1.join(", ")}`,
       };
     const { threadId, tool, arguments: args } = call.data;
+
     if (
       tool === "autonomy_event" ||
       tool === "autonomy_continue" ||
@@ -150,12 +151,14 @@ export const createCallGateway = ({
           outcome: "not_sent",
           message: "autonomy unavailable on this bridge",
         };
+
       const kind =
         tool === "autonomy_event"
           ? "event"
           : tool === "autonomy_continue"
             ? "continue"
             : "delegate";
+
       return {
         version: PROTOCOL_VERSION,
         ...(await autonomousCall(
