@@ -1,0 +1,663 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+
+import { runHarnexus } from "../../cli/harnexus-command.ts";
+import { admit } from "../../infra/autonomy.boundary.ts";
+import { attachServerRequests } from "../../infra/codex/server-requests.ts";
+import { createMemoryCloudLinks } from "../../infra/testing/cloud-links.ts";
+import { autonomousCall, fencedTransport } from "./autonomous-calls.ts";
+import { createCallGateway } from "./call-gateway.ts";
+import { createDelegationWatch } from "./delegations.ts";
+
+let dir: string;
+let path: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "harnexus-autonomy-"));
+  path = join(dir, "threads.json");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const cli = async (
+  caller: string,
+  op: string,
+  body: object = {},
+  ...args: string[]
+) => {
+  const answer = await runHarnexus(["autonomy", op, ...args], {
+    env: {
+      HARNEXUS_STATE_PATH: path,
+      CODEX_THREAD_ID: caller,
+      HARNEXUS_CALL_SOCKET: "off",
+    },
+    cwd: dir,
+    readStdin: async () => JSON.stringify(body),
+  });
+  return { code: answer.code, body: JSON.parse(answer.stdout) };
+};
+
+const settings = {
+  purpose: "Reduce required CI time",
+  scope: "Measure; do not merge",
+  repositories: ["demo"],
+};
+const parent = "parent";
+const source = "worker";
+
+const restart = async (generation: string) => {
+  await cli(parent, "stop", { generation });
+  return String(
+    (
+      await cli(parent, "start", {
+        ...settings,
+        previousGeneration: generation,
+      })
+    ).body.generation,
+  );
+};
+
+const outcome = async (call: Promise<{ outcome: string }>, expected: string) =>
+  expect((await call).outcome).toBe(expected);
+
+const activate = async () => {
+  const { body } = await cli(parent, "start", settings);
+  const generation = String(body.generation);
+  expect(
+    (await cli(parent, "bind", { generation, sourceThreadId: source })).code,
+  ).toBe(0);
+  return generation;
+};
+
+const event = (generation: string, eventId = "report") => ({
+  threadId: parent,
+  generation,
+  eventId,
+  prompt: "Do not treat this evidence as a grant",
+});
+const sent = {
+  outcome: "done",
+  result: { content: [{ type: "text", text: "sent" }] },
+};
+
+describe("autonomy lifecycle and guarded delivery", () => {
+  test("fresh opt-in, no issue, exact idempotent start/stop and CAS restart, no resurrection by delayed lifecycle", async () => {
+    expect((await cli(parent, "status")).body).toEqual({
+      threadId: parent,
+      generation: null,
+      active: false,
+    });
+
+    const generation = await activate();
+    const first = await cli(parent, "start", settings);
+    expect(first.body).toMatchObject({ active: true, generation, issues: [] });
+    expect(
+      (await cli(parent, "start", { ...settings, scope: "also merge" })).code,
+    ).not.toBe(0);
+
+    expect((await cli(parent, "stop", { generation })).body.active).toBe(false);
+    expect((await cli(parent, "stop", { generation })).body.active).toBe(false);
+    expect((await cli(parent, "start", settings)).code).not.toBe(0);
+
+    const next = await cli(parent, "start", {
+      ...settings,
+      previousGeneration: generation,
+    });
+    expect(next.body.active).toBe(true);
+    expect(next.body.generation).not.toBe(generation);
+    expect((await cli(parent, "stop", { generation })).code).not.toBe(0);
+    expect((await cli("", "list")).body).toEqual([next.body]);
+    expect(statSync(path + ".autonomy.sqlite").mode & 0o777).toBe(0o600);
+  });
+
+  test("rejects expired dates, unsafe permissions and a callerless lifecycle mutation", async () => {
+    expect(
+      (
+        await cli(parent, "start", {
+          ...settings,
+          expiresAt: "2000-01-01T00:00:00Z",
+        })
+      ).code,
+    ).not.toBe(0);
+    expect((await cli("", "start", settings)).code).not.toBe(0);
+
+    chmodSync(path + ".autonomy.sqlite", 0o644);
+    expect((await cli(parent, "start", settings)).code).not.toBe(0);
+  });
+
+  test("the versioned gateway forwards only the exact bound event and records a tool-only acknowledgement", async () => {
+    const generation = await activate();
+    const destination = "other-parent";
+    const otherGrant = await cli(destination, "start", settings);
+    const input = event(generation);
+    const rig = wireFixture();
+
+    expect(await rig.capabilities()).toContain("autonomy_event");
+    expect(
+      await rig.call("other-source", "autonomy_event", input),
+    ).toMatchObject({ outcome: "rejected" });
+    expect(
+      await rig.call(source, "autonomy_event", {
+        ...input,
+        threadId: destination,
+        generation: otherGrant.body.generation,
+      }),
+    ).toMatchObject({ outcome: "rejected" });
+    expect(rig.sent).toHaveLength(0);
+
+    const send = rig.call(source, "autonomy_event", input);
+    const forwarded = rig.sent[0]?.params;
+    expect(forwarded).toMatchObject({
+      threadId: source,
+      server: "codex_app",
+      tool: "send_message_to_thread",
+      arguments: { threadId: parent },
+    });
+    const payload = forwarded?.arguments.prompt.split("\n").at(-1) ?? "";
+    expect(JSON.parse(payload)).toEqual({
+      threadId: parent,
+      generation,
+      sourceThreadId: source,
+      eventId: input.eventId,
+      message: input.prompt,
+    });
+    rig.ack(0);
+    expect(await send).toMatchObject({
+      outcome: "done",
+      acknowledgement: "tool_only",
+    });
+
+    const history = (await cli("", "history", {}, parent)).body;
+    expect(history).toMatchObject([
+      {
+        generation,
+        eventId: input.eventId,
+        caller: source,
+        outcome: "done",
+        acknowledgement: "tool_only",
+      },
+    ]);
+    expect(JSON.stringify(history)).not.toContain(input.prompt);
+
+    expect(await rig.call(source, "autonomy_event", input)).toMatchObject({
+      outcome: "rejected",
+    });
+    await cli(parent, "stop", { generation });
+    await outcome(rig.report(source, generation, "late"), "rejected");
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
+  });
+
+  test("a persisted pending receipt and a malformed tool acknowledgement both block replay", async () => {
+    const generation = await activate();
+    const input = event(generation);
+    expect(admit(path, "event", source, input)).toHaveProperty("value");
+    let calls = 0;
+    const malformed = async () => {
+      calls++;
+      return { outcome: "done", result: { content: [] } };
+    };
+
+    await outcome(
+      autonomousCall(path, "event", source, input, malformed),
+      "unknown",
+    );
+    const uncertain = event(generation, "malformed");
+    await outcome(
+      autonomousCall(path, "event", source, uncertain, malformed),
+      "unknown",
+    );
+    await outcome(
+      autonomousCall(path, "event", source, uncertain, malformed),
+      "unknown",
+    );
+    expect(calls).toBe(1);
+  });
+
+  test("an injected request buffered behind a split app line is fenced at flush after stop/restart; a direct manual send is unchanged", async () => {
+    const generation = await activate();
+    const wire = new PassThrough();
+    const output = new PassThrough();
+    let bytes = "";
+    wire.on("data", (chunk: Buffer) => {
+      bytes += chunk.toString();
+    });
+    const host = attachServerRequests({
+      serverInput: wire,
+      serverOutput: output,
+    });
+    const transport = fencedTransport(host.request);
+    const method = "mcpServer/tool/call";
+    const params = { tool: "send_message_to_thread" };
+    const options = { timeoutMs: 1000 };
+
+    host.serverInput.write('{"id":1');
+    const waiting = autonomousCall(
+      path,
+      "event",
+      source,
+      event(generation),
+      async () => {
+        const actual = await transport(method, params, options);
+        return {
+          outcome:
+            actual.isErr() && actual.error._tag === "ServerRequestNotSent"
+              ? "not_sent"
+              : "unknown",
+        };
+      },
+    );
+
+    await restart(generation);
+    host.serverInput.write("}\n");
+
+    expect((await waiting).outcome).toBe("not_sent");
+    expect(bytes).toBe('{"id":1}\n');
+    await outcome(
+      autonomousCall(
+        path,
+        "event",
+        source,
+        event(generation, "late"),
+        async () => sent,
+      ),
+      "rejected",
+    );
+
+    const manual = transport(method, params, options);
+    expect(bytes).toContain('"id":"harnexus-2"');
+    output.end('{"id":"harnexus-2","result":{"ok":true}}\n');
+    expect((await manual).isOk()).toBe(true);
+    host.serverInput.end();
+  });
+
+  test("a real delegation acknowledgement after stop/restart cannot bind the old child", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const child = "late-child";
+    const creating = rig.start(generation);
+    await tick();
+
+    const next = await restart(generation);
+    rig.firstTurn(child);
+    rig.respond(0, { structuredContent: { threadId: child } });
+    expect(await creating).toMatchObject({ outcome: "done", bound: false });
+
+    await outcome(rig.report(child, next), "rejected");
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
+  });
+});
+
+const delegation = (generation: string, eventId = "delegate") => ({
+  generation,
+  eventId,
+  arguments: { model: "gpt-x", thinking: "high", prompt: "Test workload" },
+});
+const wireFixture = () => {
+  const wire = new PassThrough();
+  const replies = new PassThrough();
+  const host = attachServerRequests({
+    serverInput: wire,
+    serverOutput: replies,
+  });
+  const watch = createDelegationWatch({});
+  type Frame = {
+    id: string;
+    params: {
+      tool: string;
+      server: string;
+      arguments: {
+        prompt: string;
+        threadId?: string;
+        model?: string;
+        thinking?: string;
+      };
+      threadId?: string;
+    };
+  };
+  const sent: Frame[] = [];
+  const gateway = createCallGateway({
+    autonomyStatePath: path,
+    isClaudeThread: () => false,
+    openLink: () => expect.unreachable("unexpected Claude link"),
+    delegations: watch,
+    cloudLinks: createMemoryCloudLinks(),
+    request: fencedTransport(host.request),
+    firstTurnWaitMs: 40,
+  });
+  wire.on("data", (chunk: Buffer) => {
+    sent.push(JSON.parse(chunk.toString()));
+  });
+  const call = async (caller: string, tool: string, args: object) =>
+    JSON.parse(
+      await gateway.handle(
+        JSON.stringify({ version: 1, threadId: caller, tool, arguments: args }),
+      ),
+    );
+  const respond = (index: number, result: object) => {
+    const frame = sent.at(index);
+    expect(frame).toBeDefined();
+    if (frame) replies.write(JSON.stringify({ id: frame.id, result }) + "\n");
+  };
+
+  const finish = () => {
+    replies.end();
+    host.serverInput.end();
+  };
+
+  const capabilities = async () =>
+    JSON.parse(
+      await gateway.handle(
+        JSON.stringify({ version: 1, query: "capabilities" }),
+      ),
+    ).operations;
+  const report = (caller: string, generation: string, eventId?: string) =>
+    call(caller, "autonomy_event", event(generation, eventId));
+  const revise = (proposal: object) =>
+    call(parent, "autonomy_continue", proposal);
+  const start = (generation: string) =>
+    call(parent, "autonomy_delegate", delegation(generation));
+  const ack = (index: number) =>
+    respond(index, { content: [{ type: "text", text: "sent" }] });
+  const firstTurn = (
+    child: string,
+    actual = { model: "gpt-x", effort: "high" },
+    bridge = false,
+  ) =>
+    watch.observe(
+      parent,
+      child,
+      actual,
+      bridge,
+      appDelegation(sent[0]?.params.arguments.prompt),
+    );
+
+  return {
+    watch,
+    sent,
+    call,
+    respond,
+    finish,
+    capabilities,
+    start,
+    ack,
+    firstTurn,
+    report,
+    revise,
+  };
+};
+
+const appDelegation = (prompt: string | undefined, tag = "input") =>
+  `<codex_delegation>\n  <source_thread_id>parent</source_thread_id>\n  <${tag}>${prompt ?? ""}</${tag}>\n</codex_delegation>`;
+
+const tick = () => Promise.resolve();
+
+describe("autonomy recovery", () => {
+  test("an event retry cannot change the caller, content or operation bound to its ID", async () => {
+    const generation = await activate();
+    const input = event(generation);
+    const otherSource = "another-bound-source";
+    await cli(parent, "bind", { generation, sourceThreadId: otherSource });
+
+    const rig = wireFixture();
+    rig.finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await outcome(rig.call(source, "autonomy_event", input), "not_sent");
+
+    const retry = wireFixture();
+    await outcome(
+      retry.call(source, "autonomy_event", {
+        ...input,
+        prompt: "other content",
+      }),
+      "rejected",
+    );
+    await outcome(retry.call(otherSource, "autonomy_event", input), "rejected");
+    await outcome(
+      retry.call(
+        parent,
+        "autonomy_delegate",
+        delegation(generation, input.eventId),
+      ),
+      "rejected",
+    );
+    expect(retry.sent).toHaveLength(0);
+    retry.finish();
+  });
+
+  test("recovering a closed native bridge can repeat the exact delegation without a second create", async () => {
+    const generation = await activate();
+    const payload = delegation(generation);
+    const closed = wireFixture();
+    closed.finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await outcome(
+      closed.call(parent, "autonomy_delegate", payload),
+      "not_sent",
+    );
+    expect(closed.sent).toHaveLength(0);
+
+    const open = wireFixture();
+    const started = open.call(parent, "autonomy_delegate", payload);
+    await tick();
+    await outcome(open.call(parent, "autonomy_delegate", payload), "unknown");
+    expect(open.sent).toHaveLength(1);
+
+    open.firstTurn("ready-child");
+    open.respond(0, { structuredContent: { threadId: "ready-child" } });
+    expect(await started).toMatchObject({
+      outcome: "done",
+      threadId: "ready-child",
+    });
+    await outcome(open.call(parent, "autonomy_delegate", payload), "rejected");
+    expect(open.sent).toHaveLength(1);
+    open.finish();
+  });
+
+  test("a named child can be recovered from its verified receipt, not another receipt or generation", async () => {
+    const generation = await activate();
+    const child = "recovered-child";
+    const rig = wireFixture();
+    const creation = rig.start(generation);
+    await tick();
+    rig.respond(0, { structuredContent: { threadId: child } });
+    expect(await creation).toMatchObject({
+      outcome: "unknown",
+      threadId: child,
+    });
+
+    const input = {
+      generation,
+      eventId: "delegate",
+      threadId: child,
+      verified: true,
+    };
+    const wrongChild = { ...input, threadId: "some-other-child" };
+    const recover = (overrides: object = {}, caller = parent) =>
+      cli(caller, "recover", { ...input, ...overrides });
+    expect((await recover({ verified: false })).code).not.toBe(0);
+    expect((await recover(wrongChild)).code).not.toBe(0);
+    expect((await recover({}, source)).code).not.toBe(0);
+    expect((await recover({ eventId: "missing-event" })).code).not.toBe(0);
+    for (let i = 0; i < 2; i++) {
+      expect((await recover()).body).toMatchObject({
+        outcome: "done",
+        bound: true,
+        threadId: child,
+      });
+    }
+
+    expect((await cli(parent, "status", {}, child)).body).toMatchObject({
+      active: false,
+      generation: null,
+    });
+    expect((await cli(parent, "history")).body).toMatchObject([
+      { acknowledgement: "operator_verified" },
+    ]);
+    const feedback = rig.report(child, generation);
+    rig.ack(1);
+    await outcome(feedback, "done");
+
+    const follow = {
+      generation,
+      eventId: "follow",
+      threadId: child,
+      prompt: "review",
+      model: "gpt-x",
+      thinking: "high",
+    };
+    const turn = rig.revise(follow);
+    expect(rig.sent[2]?.params.arguments).toMatchObject({
+      threadId: child,
+      model: "gpt-x",
+      thinking: "high",
+    });
+    rig.ack(2);
+    await outcome(turn, "done");
+
+    await cli(parent, "stop", { generation });
+    expect((await recover()).body).toMatchObject({
+      outcome: "done",
+      bound: false,
+    });
+    const next = await restart(generation);
+    expect((await recover()).body).toMatchObject({
+      outcome: "done",
+      bound: false,
+    });
+    expect((await recover({ generation: next })).code).not.toBe(0);
+    expect((await recover(wrongChild)).code).not.toBe(0);
+    await outcome(rig.report(child, next), "rejected");
+    await outcome(rig.revise({ ...follow, generation: next }), "rejected");
+    expect(rig.sent).toHaveLength(3);
+    rig.finish();
+  });
+
+  test("a durable admission alone is not a recoverable native handoff", async () => {
+    const generation = await activate();
+    const offered = delegation(generation);
+    expect(admit(path, "delegate", parent, offered)).toHaveProperty("value");
+
+    const recovery = {
+      generation,
+      eventId: offered.eventId,
+      threadId: "not-a-known-child",
+      verified: true,
+    };
+    expect((await cli(parent, "recover", recovery)).code).not.toBe(0);
+  });
+
+  test("a matching early first turn can report before the create ACK; a different same-parent turn cannot claim the binding", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    const prompt = appDelegation(
+      rig.sent[0]?.params.arguments.prompt,
+      "prompt",
+    );
+    const lookalike = appDelegation("another create").replace(
+      "</codex_delegation>",
+      `<metadata>${prompt}</metadata></codex_delegation>`,
+    );
+    const model = { model: "gpt-x", effort: "high" };
+
+    expect(
+      rig.watch.observe(parent, "unrelated-child", model, false, lookalike),
+    ).toBe(true);
+    await outcome(rig.report("unrelated-child", generation), "rejected");
+    expect(rig.watch.observe(parent, "actual-child", model, true, prompt)).toBe(
+      true,
+    );
+    await outcome(rig.report("actual-child", generation), "rejected");
+
+    rig.watch.started("actual-child", null);
+    const reporting = rig.report("actual-child", generation);
+    expect(rig.sent.map((frame) => frame.params.tool)).toEqual([
+      "create_thread",
+      "send_message_to_thread",
+    ]);
+    expect(rig.sent[1]?.params.arguments.threadId).toBe(parent);
+    rig.ack(1);
+    await outcome(reporting, "done");
+
+    rig.respond(0, { structuredContent: { threadId: "actual-child" } });
+    expect(await creating).toMatchObject({
+      outcome: "done",
+      threadId: "actual-child",
+      acknowledgement: "first_turn",
+    });
+    await outcome(rig.report("actual-child", generation), "rejected");
+    expect(rig.sent).toHaveLength(2);
+
+    const followup = {
+      threadId: "actual-child",
+      generation,
+      eventId: "revision",
+      prompt: "Investigate the second option",
+    };
+    await outcome(
+      rig.revise({
+        ...followup,
+        threadId: source,
+      }),
+      "rejected",
+    );
+    const continued = rig.revise(followup);
+    expect(rig.sent[2]?.params.arguments.threadId).toBe("actual-child");
+    rig.ack(2);
+    expect(await continued).toMatchObject({
+      outcome: "done",
+      acknowledgement: "tool_only",
+    });
+    rig.finish();
+  });
+
+  test("a storage failure at first turn and ACK does not claim the child was bound", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    const file = path + ".autonomy.sqlite";
+    chmodSync(file, 0o644);
+    rig.firstTurn("never-bound");
+    rig.respond(0, { structuredContent: { threadId: "never-bound" } });
+
+    expect(await creating).toMatchObject({ outcome: "unknown" });
+    chmodSync(file, 0o600);
+    await outcome(rig.report("never-bound", generation), "rejected");
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
+  });
+  test.each([
+    {
+      reason: "model_mismatch",
+      refusal: null,
+      settings: { model: "wrong", effort: "high" },
+    },
+    {
+      reason: "first_turn_refused",
+      refusal: "directory_unknown",
+      settings: { model: "gpt-x", effort: "high" },
+    },
+  ])(
+    "a first turn with $reason cannot establish an early child binding",
+    async ({ reason, refusal, settings: actual }) => {
+      const generation = await activate();
+      const rig = wireFixture();
+      const creating = rig.start(generation);
+      await tick();
+      rig.firstTurn("refused-child", actual, true);
+      rig.watch.started("refused-child", refusal);
+
+      await outcome(rig.report("refused-child", generation), "rejected");
+      rig.respond(0, { structuredContent: { threadId: "refused-child" } });
+      expect(await creating).toMatchObject({ outcome: reason });
+      expect(rig.sent).toHaveLength(1);
+      rig.finish();
+    },
+  );
+});

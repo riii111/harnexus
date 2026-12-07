@@ -7,7 +7,7 @@ import {
 } from "../../infra/claude/models.ts";
 import type { readClaudeSubagents } from "../../infra/claude/session.ts";
 import { isObject } from "../../lib/object.ts";
-import { type DelegationWatch, delegationSource } from "../link/delegations.ts";
+import { type DelegationWatch, delegatedMessage } from "../link/delegations.ts";
 import type { LiveTurn } from "./history/history.view.ts";
 import {
   type createHistoryRequests,
@@ -226,16 +226,22 @@ export const createRouter = ({
 
   const noteDelegation = (params: Record<string, unknown>, claude: boolean) => {
     // The first turn/start of a thread made by create_thread is the only place its real id meets the thread that asked for it.
-    const source = delegationSource(params);
-    if (source === null || typeof params.threadId !== "string") return true;
+    const message = delegatedMessage(params);
+    if (
+      message?.tool !== "create_thread" ||
+      message.sourceThreadId === null ||
+      typeof params.threadId !== "string"
+    )
+      return true;
     return delegations.observe(
-      source,
+      message.sourceThreadId,
       params.threadId,
       {
         model: requestedModel(params) ?? null,
         effort: requestedEffort(params) ?? null,
       },
       claude,
+      message.text,
     );
   };
 

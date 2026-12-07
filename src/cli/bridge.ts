@@ -295,6 +295,7 @@ async function withClaude(relay: {
   const serverCalls = attachServerRequests(relay);
   let callSocketOpen = false;
   const { router, closeAll, callGateway } = connectClaudeThreads({
+    autonomyStatePath: statePath.value,
     store: store.value,
     sideChatStore: sideChatStore.isOk()
       ? sideChatStore.value

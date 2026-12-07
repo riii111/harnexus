@@ -104,3 +104,8 @@ harnexus feedback --since 2h
 ```
 
 Review the output before attaching it to a [bug report](https://github.com/riii111/harnexus/issues/new?template=bug-report.yml).
+
+### Optional autonomous thread calls
+
+[Thread autonomy](docs/thread-autonomy.md) allows a local thread to opt into
+generation-bound calls from selected sources. It adds no scheduler or notifier.

@@ -8,6 +8,7 @@ import type {
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
+import { autonomousCall, autonomousCreateCheck } from "./autonomous-calls.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -17,7 +18,7 @@ import {
   firstTurnRefusal,
   type TurnSettings,
 } from "./delegations.ts";
-import { failureKindOf } from "./results.ts";
+import { failureKindOf, toolResultTexts } from "./results.ts";
 
 // The answer names what is known about the call, so the caller can tell a call that never left from one whose effect is unknown and must not be repeated.
 type GatewayAnswer =
@@ -58,6 +59,7 @@ type Link = {
 
 // Serves the call socket's thread tools to local programs, sending a Claude thread's calls through its codex_link.
 export const createCallGateway = ({
+  autonomyStatePath,
   isClaudeThread,
   openLink,
   sessionLink = () => undefined,
@@ -68,6 +70,7 @@ export const createCallGateway = ({
   startCloud,
   firstTurnWaitMs = FIRST_TURN_WAIT_MS,
 }: {
+  autonomyStatePath?: string;
   isClaudeThread: (threadId: string) => boolean;
   // The chat a Cloud session is linked to, however it was linked.
   cloudOwner?: (cloudSessionId: string) => string | undefined;
@@ -126,7 +129,7 @@ export const createCallGateway = ({
       return {
         version: PROTOCOL_VERSION,
         outcome: "done",
-        operations: TOOLS_V1,
+        operations: autonomyStatePath === undefined ? BASE_V1 : TOOLS_V1,
       };
     const call = CALL_V1.safeParse(value);
     if (!call.success)
@@ -136,6 +139,39 @@ export const createCallGateway = ({
         message: `expected {"version":1,"query":"capabilities"} or {"version":1,"threadId","tool","arguments"} with tool one of ${TOOLS_V1.join(", ")}`,
       };
     const { threadId, tool, arguments: args } = call.data;
+
+    if (
+      tool === "autonomy_event" ||
+      tool === "autonomy_continue" ||
+      tool === "autonomy_delegate"
+    ) {
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+
+      const kind =
+        tool === "autonomy_event"
+          ? "event"
+          : tool === "autonomy_continue"
+            ? "continue"
+            : "delegate";
+
+      return {
+        version: PROTOCOL_VERSION,
+        ...(await autonomousCall(
+          autonomyStatePath,
+          kind,
+          threadId,
+          args,
+          async (action, input) =>
+            structured(await run(threadId, action, input)),
+        )),
+      };
+    }
+
     const answer =
       tool === "cloud_open"
         ? await openCloud(threadId, args)
@@ -215,7 +251,9 @@ export const createCallGateway = ({
     }
 
     // Registered before the call is sent, since the new thread's first turn can reach the bridge before the tool answer.
+    const correlation = autonomousCreateCheck();
     const created = delegations.expect(threadId, {
+      ...(correlation !== undefined && { correlation }),
       expected: {
         model: stringOrNull(args.model),
         effort: stringOrNull(args.thinking),
@@ -309,23 +347,12 @@ export const createCallGateway = ({
 const structured = (answer: { outcome: string; [key: string]: unknown }) => {
   if (answer.outcome !== "tool_error") return answer;
   const { result } = answer;
+  const texts = toolResultTexts(result);
   return {
     ...answer,
     outcome: isObject(result) ? failureKindOf(result) : "rejected",
-    message: textOf(result),
+    message: texts.length > 0 ? texts.join("\n") : "the call failed",
   };
-};
-
-const textOf = (result: unknown) => {
-  const content = isObject(result) ? result.content : undefined;
-  const texts = Array.isArray(content)
-    ? content.flatMap((item) =>
-        isObject(item) && item.type === "text" && typeof item.text === "string"
-          ? [item.text]
-          : [],
-      )
-    : [];
-  return texts.length > 0 ? texts.join("\n") : "the call failed";
 };
 
 const BUSY: GatewayAnswer = {
@@ -431,7 +458,13 @@ const CALL = z.strictObject({
 export const PROTOCOL_VERSION = 1;
 
 // cloud_open is offered only to callers that asked for the version first, so an older bridge refuses it before anything is sent.
-export const TOOLS_V1 = [...TOOLS, "cloud_open"] as const;
+const BASE_V1 = [...TOOLS, "cloud_open"] as const;
+export const TOOLS_V1 = [
+  ...BASE_V1,
+  "autonomy_event",
+  "autonomy_continue",
+  "autonomy_delegate",
+] as const;
 
 const QUERY_V1 = z.strictObject({
   version: z.literal(PROTOCOL_VERSION),

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { isClaudeModel } from "../../infra/claude/models.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
 import { isObject } from "../../lib/object.ts";
+import { autonomousCreateCheck } from "./autonomous-calls.ts";
 import {
   type AppToolCalls,
   CALL_TIMEOUT_MS,
@@ -88,10 +89,12 @@ export const createThreadTool = ({
       {
         queuedIn,
         beforeSend: () => {
+          const correlation = autonomousCreateCheck();
           watch.created = delegations.expect(
             callerThreadId,
             checked
               ? {
+                  ...(correlation !== undefined && { correlation }),
                   expected: {
                     model: model.value,
                     effort: args.thinking ?? null,

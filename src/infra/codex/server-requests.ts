@@ -33,7 +33,12 @@ export type ServerRequest = (
   method: string,
   params: unknown,
   // The signal ends the wait early, which leaves the request unanswered; with a thread id the time limit stands still while the app asks the user something for that thread.
-  options: { timeoutMs: number; signal?: AbortSignal; threadId?: string },
+  options: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    threadId?: string;
+    guardWrite?: (send: () => void) => boolean;
+  },
 ) => Promise<Result<unknown, ServerRequestError>>;
 
 // The bridge's own requests to the server, sent between the app's lines.
@@ -113,7 +118,7 @@ export const attachServerRequests = ({
   const request: ServerRequest = (
     method,
     params,
-    { timeoutMs, signal, threadId },
+    { timeoutMs, signal, threadId, guardWrite },
   ) => {
     sequence += 1;
     const id = `${ID_PREFIX}${sequence}`;
@@ -152,6 +157,13 @@ export const attachServerRequests = ({
 
       const sent = injector.inject(
         `${JSON.stringify({ id, method, params })}\n`,
+        guardWrite === undefined
+          ? undefined
+          : (write) => {
+              // A buffered line may reach its boundary after the call was stopped or timed out.
+              if (pending.has(id) && !guardWrite(write))
+                settle({ kind: "fenced" });
+            },
       );
       if (!sent) settle({ kind: "notSent" });
     });
@@ -182,6 +194,14 @@ const toResult = (
             typeof answer.error?.message === "string"
               ? answer.error.message
               : `the server rejected ${method}`,
+        }),
+      );
+    case "fenced":
+      return Result.err(
+        new ServerRequestNotSent({
+          method,
+          message:
+            "autonomous write refused before forwarding: inactive or unavailable authority",
         }),
       );
     case "notSent":
@@ -239,6 +259,7 @@ type Response =
 type Answer =
   | { kind: "result"; result: unknown }
   | { kind: "rejected"; error: { code?: unknown; message?: unknown } | null }
+  | { kind: "fenced" }
   | { kind: "notSent" }
   | { kind: "timeout" }
   | { kind: "aborted" }

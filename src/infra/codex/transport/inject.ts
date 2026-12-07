@@ -8,7 +8,7 @@ export const createLineInjector = (
 ) => {
   let atBoundary = true;
   let broken = false;
-  let pending: string[] = [];
+  let pending: (() => void)[] = [];
   const write = (
     data: Uint8Array | string,
     callback?: (error?: Error | null) => void,
@@ -21,7 +21,7 @@ export const createLineInjector = (
   };
 
   const flushPending = () => {
-    for (const line of pending) write(line);
+    for (const send of pending) send();
     pending = [];
   };
 
@@ -60,11 +60,16 @@ export const createLineInjector = (
   });
   return {
     stream,
-    inject: (line: string) => {
+    inject: (line: string, atWrite?: (send: () => void) => void) => {
       if (broken || target.writableEnded) return false;
       // The writer on the other side may split a message across writes, so an injected line waits for a line boundary.
-      if (atBoundary) write(line);
-      else pending.push(line);
+      const send = () => {
+        write(line);
+      };
+
+      const forward = atWrite === undefined ? send : () => atWrite(send);
+      if (atBoundary) forward();
+      else pending.push(forward);
       return true;
     },
   };
