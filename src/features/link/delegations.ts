@@ -63,23 +63,20 @@ export const createDelegationWatch = ({
   ) => {
     if (refusedThreads.has(threadId)) return false;
     const waiter = waiters.get(sourceThreadId);
-    // A normal create from the same parent can be in flight too. Only this
-    // attempt's marker may settle its autonomous watcher or admit its child.
-    if (
-      waiter?.correlation &&
-      waiter.named !== threadId &&
-      delegationMarker(delegationText) !== waiter.correlation.marker
-    )
-      return true;
-    if (waiter?.named === threadId) {
-      waiters.delete(sourceThreadId);
-      return settle(waiter, threadId, actual, bridgeRuns);
-    }
-
-    if (claimed.has(threadId)) return true;
+    const alreadySeen = claimed.has(threadId);
     claimed.add(threadId);
-    // A thread nobody waits for is ignored.
-    if (waiter === undefined || waiter.named !== null) return true;
+
+    // Even an unmatched child is seen: its replay must not settle a later
+    // ordinary create. A named child or this attempt's marker can still match.
+    if (waiter === undefined) return true;
+    const matches =
+      waiter.named !== null
+        ? waiter.named === threadId
+        : waiter.correlation
+          ? delegationMarker(delegationText) === waiter.correlation.marker
+          : !alreadySeen;
+    if (!matches) return true;
+
     waiters.delete(sourceThreadId);
     return settle(waiter, threadId, actual, bridgeRuns);
   };

@@ -270,6 +270,52 @@ describe("Codex threads", () => {
 });
 
 describe("turn/start of a thread created by create_thread", () => {
+  test("a turn rejected as a match for an autonomous create cannot later answer an ordinary create", async () => {
+    const watch = createDelegationWatch();
+    const { router } = setup([], { delegationWatch: watch });
+    const parent = "th-codex";
+    const activeMarker =
+      "[harnexus-delegation:22222222-2222-4222-8222-222222222222]";
+    const staleMarker =
+      "[harnexus-delegation:11111111-1111-4111-8111-111111111111]";
+    const accepted: string[] = [];
+    const turn = (id: number, threadId: string, message: string) =>
+      encode({
+        id,
+        method: "turn/start",
+        params: {
+          threadId,
+          model: "gpt-fixture",
+          input: [],
+          toolOutput: {
+            name: "create_thread",
+            namespace: "codex_app",
+            output: `<codex_delegation><source_thread_id>${parent}</source_thread_id><prompt>${message}\nwork</prompt></codex_delegation>`,
+          },
+        },
+      });
+    const autonomous = watch.expect(parent, {
+      correlation: {
+        marker: activeMarker,
+        accepted: (child) => accepted.push(child),
+      },
+    });
+
+    const late = turn(1, "old-child", staleMarker);
+    const right = turn(2, "autonomous-child", activeMarker);
+    expect(await router.fromApp(late)).toBe(late);
+    expect(await router.fromApp(right)).toBe(right);
+    expect((await autonomous?.wait(0))?.threadId).toBe("autonomous-child");
+    expect(accepted).toEqual(["autonomous-child"]);
+
+    const ordinary = watch.expect(parent);
+    const replay = turn(3, "old-child", staleMarker);
+    const current = turn(4, "ordinary-child", "ordinary assignment");
+    expect(await router.fromApp(replay)).toBe(replay);
+    expect(await router.fromApp(current)).toBe(current);
+    expect((await ordinary?.wait(0))?.threadId).toBe("ordinary-child");
+  });
+
   test("reports the thread that asked for it and still passes the line to the server", () => {
     const { router, calls } = setup();
     const line = encode({
