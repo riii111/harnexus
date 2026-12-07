@@ -1,34 +1,95 @@
 name: Dependabot SDK auto-merge
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
-    branches: [main]
+  workflow_run:
+    workflows: [CI, Dependency audit]
+    types: [completed]
+    branches: ["dependabot/bun/anthropic-ai/claude-agent-sdk-*"]
 
 permissions: {}
 
 jobs:
   enable-auto-merge:
     if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
+       github.event.workflow_run.path == '.github/workflows/dependency-audit.yml') &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    concurrency:
+      group: dependabot-sdk-merge-${{ github.event.workflow_run.head_sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: write
-      pull-requests: write
+      pull-requests: read
     steps:
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Enable auto-merge for SDK patch updates
-        if: >-
-          steps.metadata.outputs.dependency-names == '@anthropic-ai/claude-agent-sdk' &&
-          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+      # This job uses only the default-branch workflow and GitHub API data.
+      # Do not check out the PR, restore caches, or load upstream artifacts.
+      - name: Merge the verified SDK patch after both checks pass
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          skip() { echo "::notice::$1"; exit 0; }
+
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || skip 'No valid audit head SHA'
+          pr_number=$(jq -er --arg sha "$HEAD_SHA" '
+            .workflow_run.pull_requests
+            | select(length == 1)
+            | .[0]
+            | select(.base.ref == "main" and .head.sha == $sha)
+            | .number | select(type == "number" and . > 0 and floor == .)
+          ' "$GITHUB_EVENT_PATH") || skip 'No unambiguous audited PR targeting main'
+
+          repo="repos/$GITHUB_REPOSITORY"
+          pr=$(gh api "$repo/pulls/$pr_number")
+          base_sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" '
+            select(.state == "open" and .draft == false and .auto_merge == null
+              and .user.login == "dependabot[bot]" and .commits == 1 and .changed_files == 2
+              and .head.repo.full_name == $repo and .head.sha == $sha
+              and .base.repo.full_name == $repo and .base.ref == "main")
+            | .base.sha | select(type == "string" and test("^[0-9a-f]{40}$"))
+          ' <<< "$pr") || skip 'PR is no longer eligible or its head changed'
+
+          commit=$(gh api "$repo/commits/$HEAD_SHA")
+          jq -e --arg sha "$HEAD_SHA" '
+            .sha == $sha and .author.login == "dependabot[bot]"
+              and .commit.verification.verified == true
+              and ([.files[].filename] | sort) == ["bun.lock", "package.json"]
+          ' <<< "$commit" >/dev/null || skip 'Not a signed, manifest-and-lockfile-only Dependabot commit'
+
+          # Parse the two manifests as data; never install dependencies or run PR code here.
+          gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/package.json?ref=$base_sha" > "$RUNNER_TEMP/manifest-before.json"
+          gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/package.json?ref=$HEAD_SHA" > "$RUNNER_TEMP/manifest-after.json"
+          jq -en --arg sdk '@anthropic-ai/claude-agent-sdk' \
+            --slurpfile before "$RUNNER_TEMP/manifest-before.json" \
+            --slurpfile after "$RUNNER_TEMP/manifest-after.json" '
+            def semver:
+              capture("^(?<major>0|[1-9][0-9]{0,8})\\.(?<minor>0|[1-9][0-9]{0,8})\\.(?<patch>0|[1-9][0-9]{0,8})$");
+            ($before[0].dependencies[$sdk] | semver) as $old
+            | ($after[0].dependencies[$sdk] | semver) as $new
+            | $old.major == $new.major and $old.minor == $new.minor
+              and ($old.patch | tonumber) < ($new.patch | tonumber)
+              and $after[0] == ($before[0] | .dependencies[$sdk] = $after[0].dependencies[$sdk])
+          ' >/dev/null || skip 'Manifest change is not an SDK-only patch update'
+
+          # The audit is not a required branch check. Do not arm auto-merge on an
+          # open-ended PR: a later head could pass CI but fail its own audit.
+          for workflow in ci.yml dependency-audit.yml; do
+            runs=$(gh api --method GET "$repo/actions/workflows/$workflow/runs" \
+              -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=1)
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson pr "$pr_number" '
+              .workflow_runs[0]
+              | .event == "pull_request" and .conclusion == "success"
+                and .head_sha == $sha and .head_repository.full_name == $repo
+                and any(.pull_requests[]?; .number == $pr and .base.ref == "main" and .head.sha == $sha)
+            ' <<< "$runs" >/dev/null || skip "$workflow has not passed for this exact PR head"
+          done
+
+          # The REST merge endpoint checks the SHA atomically and still enforces repository rules.
+          result=$(gh api --method PUT "$repo/pulls/$pr_number/merge" -f sha="$HEAD_SHA" -f merge_method=squash)
+          jq -e '.merged == true' <<< "$result" >/dev/null
