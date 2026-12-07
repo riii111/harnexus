@@ -105,13 +105,7 @@ export const autonomousCall = async (
 
   const written = settle(path, work, result.outcome, childThreadId);
   return "value" in written
-    ? result.outcome === "done"
-      ? {
-          ...result,
-          acknowledgement: op === "delegate" ? "first_turn" : "tool_only",
-          ...written.value,
-        }
-      : result
+    ? { ...result, ...written.value }
     : {
         outcome: "unknown",
         message: "could not record delivery outcome; do not retry",
