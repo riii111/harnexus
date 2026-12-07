@@ -89,7 +89,8 @@ export const autonomousCall = async (
     op === "delegate"
       ? childThreadId !== undefined &&
         childThreadId !== "" &&
-        childThreadId !== work.parentThreadId
+        childThreadId !== work.parentThreadId &&
+        childThreadId !== callerThreadId
       : isObject(answer.result) &&
         (answer.result.isError === undefined ||
           answer.result.isError === false) &&
