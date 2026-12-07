@@ -458,6 +458,14 @@ describe("autonomy recovery", () => {
     await outcome(continuation, "done");
     await outcome(rig.call(worker, "autonomy_continue", follow), "rejected");
 
+    await outcome(
+      rig.report(reviewer, generation, "direct-result"),
+      "rejected",
+    );
+    const workerReport = rig.report(worker, generation, "worker-result");
+    rig.ack(4);
+    await outcome(workerReport, "done");
+
     const next = await restart(generation);
     await outcome(
       rig.call(reviewer, "autonomy_event", { ...report, eventId: "late" }),
@@ -471,7 +479,7 @@ describe("autonomy recovery", () => {
       }),
       "rejected",
     );
-    expect(rig.sent).toHaveLength(4);
+    expect(rig.sent).toHaveLength(5);
     rig.finish();
   });
 

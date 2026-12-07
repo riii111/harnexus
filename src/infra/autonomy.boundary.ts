@@ -476,7 +476,18 @@ export const admit = (
             "SELECT child FROM sources WHERE parent=? AND generation=? AND source=?",
           )
           .get(parentThreadId, generation, callerThreadId);
-        if (!bound) return rejected("source not bound to this generation");
+        if (
+          !bound ||
+          (bound.child === 1 &&
+            !delegatedBy(
+              db,
+              parentThreadId,
+              generation,
+              callerThreadId,
+              parentThreadId,
+            ))
+        )
+          return rejected("source not bound to this parent");
       } else if (
         targetThreadId === null ||
         !delegatedBy(
