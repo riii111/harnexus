@@ -58,9 +58,18 @@ export const createDelegationWatch = ({
     actual: TurnSettings = NOT_GIVEN,
     // The waiter stays open for the bridge's verdict, since the bridge can still refuse a Claude turn that passed the check.
     bridgeRuns = false,
+    delegationText?: string,
   ) => {
     if (refusedThreads.has(threadId)) return false;
     const waiter = waiters.get(sourceThreadId);
+    // A normal create from the same parent can be in flight too. Only this
+    // attempt's marker may settle its autonomous watcher or admit its child.
+    if (
+      waiter?.correlation &&
+      waiter.named !== threadId &&
+      delegationMarker(delegationText) !== waiter.correlation.marker
+    )
+      return true;
     if (waiter?.named === threadId) {
       waiters.delete(sourceThreadId);
       return settle(waiter, threadId, actual, bridgeRuns);
@@ -85,7 +94,10 @@ export const createDelegationWatch = ({
 
   const expect = (
     sourceThreadId: string,
-    { expected = NOT_GIVEN }: { expected?: TurnSettings } = {},
+    {
+      expected = NOT_GIVEN,
+      correlation,
+    }: { expected?: TurnSettings; correlation?: Correlation } = {},
   ) => {
     if (waiters.has(sourceThreadId)) return null;
     let resolve: (turn: FirstTurn | null) => void = () => {};
@@ -99,7 +111,10 @@ export const createDelegationWatch = ({
     const waiter: Waiter = {
       expected,
       named: null,
+      ...(correlation !== undefined && { correlation }),
       settle: (turn) => {
+        if (turn !== null && !turn.refused && turn.refusal === null)
+          correlation?.accepted(turn.threadId);
         settled = true;
         clearTimeout(disarm);
         resolve(turn);
@@ -212,7 +227,10 @@ export const firstTurnRefusal = (
     : { kind: "bridge", threadId: turn.threadId, reason: turn.refusal };
 };
 
+type Correlation = { marker: string; accepted: (threadId: string) => void };
+
 type Waiter = {
+  correlation?: Correlation;
   expected: TurnSettings;
   // The thread the app's answer named, whose first turn alone settles this waiter.
   named: string | null;
@@ -332,6 +350,11 @@ const outputTexts = (body: unknown) => {
 
   return texts;
 };
+
+const delegationMarker = (text: string | undefined) =>
+  /^\s*<codex_delegation>\s*<source_thread_id>\s*[^<\s]+\s*<\/source_thread_id>\s*<(?:input|prompt)>\s*(\[harnexus-delegation:[0-9a-f-]+\])(?:\r?\n|<\/)/.exec(
+    text ?? "",
+  )?.[1];
 
 // Thread reads can truncate the input; keep its available prefix for correlation.
 export const delegationFields = (text: string) => ({

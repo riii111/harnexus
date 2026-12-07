@@ -4,6 +4,7 @@ import {
   admit,
   beginWrite,
   type Dispatch,
+  recordFirstTurn,
   settle,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
@@ -11,6 +12,17 @@ import { isObject } from "../../lib/object.ts";
 
 type Admitted = Extract<ReturnType<typeof admit>, { value: unknown }>["value"];
 const pending = new AsyncLocalStorage<{ path: string; admitted: Admitted }>();
+
+export const autonomousCreateCheck = () => {
+  const work = pending.getStore();
+  if (work?.admitted.marker === undefined) return undefined;
+  return {
+    marker: work.admitted.marker,
+    accepted: (threadId: string) => {
+      recordFirstTurn(work.path, work.admitted, threadId);
+    },
+  };
+};
 
 // Recheck after all capability checks, queued writes and unloaded-caller
 // recovery. Manual calls run outside this async context and remain unchanged.
@@ -72,7 +84,9 @@ export const autonomousCall = async (
   // carries stronger evidence: the existing first-turn checker supplied its ID.
   const confirmed =
     op === "delegate"
-      ? typeof answer.threadId === "string" && answer.threadId.length > 0
+      ? typeof answer.threadId === "string" &&
+        answer.threadId.length > 0 &&
+        answer.threadId !== work.threadId
       : isObject(answer.result) &&
         (answer.result.isError === undefined ||
           answer.result.isError === false) &&
@@ -104,6 +118,7 @@ export const autonomousCall = async (
       ? {
           ...result,
           acknowledgement: op === "delegate" ? "first_turn" : "tool_only",
+          ...written.value,
         }
       : result
     : {

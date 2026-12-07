@@ -24,6 +24,17 @@ const delivery = z.strictObject({
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
 });
+const continuation = delivery.extend({
+  model: id.optional(),
+  thinking: id.optional(),
+});
+const recover = z.strictObject({
+  generation: id,
+  eventId: id,
+  threadId: id,
+  verified: z.literal(true),
+});
+
 const delegate = z.strictObject({
   generation: id,
   eventId: id,
@@ -38,7 +49,7 @@ type Signature = {
   caller: string;
   kind: Dispatch;
 };
-type Admission = Signature & { args: Record<string, unknown> };
+type Admission = Signature & { args: Record<string, unknown>; marker?: string };
 type ErrorAnswer = {
   outcome: "rejected" | "invalid" | "tool_error" | "unknown";
   message: string;
@@ -80,6 +91,11 @@ CREATE TABLE IF NOT EXISTS deliveries (
  parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL, caller TEXT NOT NULL,
  kind TEXT NOT NULL, digest TEXT NOT NULL, outcome TEXT NOT NULL, created INTEGER NOT NULL,
  PRIMARY KEY(parent, generation, eventId)
+);
+CREATE TABLE IF NOT EXISTS delegate_handoffs (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL, child TEXT,
+ PRIMARY KEY(parent, generation, eventId),
+ UNIQUE(parent, generation, child)
 );`;
 
 const withStore = <T>(
@@ -168,7 +184,7 @@ export const lifecycle = (
       return {
         value: db
           .query(
-            "SELECT generation,eventId,caller,kind,outcome,created, CASE WHEN outcome='done' THEN CASE WHEN kind='delegate' THEN 'first_turn' ELSE 'tool_only' END END AS acknowledgement FROM deliveries WHERE parent=? ORDER BY rowid DESC LIMIT 200",
+            "SELECT generation,eventId,caller,kind,outcome,created, CASE WHEN outcome='recovered' THEN 'operator_verified' WHEN outcome='done' THEN CASE WHEN kind='delegate' THEN 'first_turn' ELSE 'tool_only' END END AS acknowledgement FROM deliveries WHERE parent=? ORDER BY rowid DESC LIMIT 200",
           )
           .all(threadId),
       };
@@ -216,6 +232,7 @@ export const lifecycle = (
       return { value: { ...status(), active: false } };
     }
 
+    if (op === "recover") return recoverChild(db, threadId, row, data);
     if (op !== "bind") return invalid("unknown autonomy operation");
 
     const parsed = bind.safeParse(data);
@@ -240,6 +257,111 @@ export const lifecycle = (
     };
   });
 
+const keyOf = ({
+  threadId,
+  generation,
+  eventId,
+}: Pick<Signature, "threadId" | "generation" | "eventId">): [
+  string,
+  string,
+  string,
+] => [threadId, generation, eventId];
+
+const handoff = (db: Database, key: ReturnType<typeof keyOf>) =>
+  db
+    .query<{ child: string | null }, [string, string, string]>(
+      "SELECT child FROM delegate_handoffs WHERE parent=? AND generation=? AND eventId=?",
+    )
+    .get(...key);
+
+const otherDelegationOwns = (
+  db: Database,
+  [parent, generation, eventId]: ReturnType<typeof keyOf>,
+  child: string,
+) =>
+  db
+    .query(
+      "SELECT 1 FROM delegate_handoffs WHERE parent=? AND generation=? AND child=? AND eventId<>?",
+    )
+    .get(parent, generation, child, eventId) !== null;
+
+const rememberChild = (
+  db: Database,
+  key: ReturnType<typeof keyOf>,
+  child: string,
+) => {
+  if (otherDelegationOwns(db, key, child)) return false;
+  db.run(
+    "INSERT INTO delegate_handoffs VALUES (?,?,?,?) ON CONFLICT(parent,generation,eventId) DO UPDATE SET child=excluded.child WHERE child IS NULL",
+    [...key, child],
+  );
+  return handoff(db, key)?.child === child;
+};
+
+const bindChild = (
+  db: Database,
+  [parent, generation]: ReturnType<typeof keyOf>,
+  child: string,
+) =>
+  db.run("INSERT OR REPLACE INTO sources VALUES (?,?,?,1)", [
+    parent,
+    generation,
+    child,
+  ]);
+
+const recoverChild = (
+  db: Database,
+  parent: string,
+  row: Stored | null,
+  input: unknown,
+): Answer<unknown> => {
+  const parsed = recover.safeParse(input);
+  if (!parsed.success)
+    return invalid(
+      "recover needs the generation, eventId and exact child verified through the existing resolver",
+    );
+  const { generation, eventId, threadId: child } = parsed.data;
+  if (child === parent) return rejected("the parent cannot be its own child");
+
+  const key: [string, string, string] = [parent, generation, eventId];
+  const receipt = db
+    .query<
+      { outcome: string; kind: string; caller: string },
+      [string, string, string]
+    >(
+      "SELECT outcome,kind,caller FROM deliveries WHERE parent=? AND generation=? AND eventId=?",
+    )
+    .get(...key);
+  const delivered = handoff(db, key);
+  if (
+    !receipt ||
+    receipt.kind !== "delegate" ||
+    receipt.caller !== parent ||
+    !delivered ||
+    !["pending", "unknown", "done", "recovered"].includes(receipt.outcome)
+  )
+    return rejected(
+      "no recoverable delegate receipt for that parent, generation and event ID",
+    );
+  if (!rememberChild(db, key, child))
+    return rejected(
+      "verified child differs from the child recorded for that delegation",
+    );
+
+  const bound = row?.active === 1 && row.generation === generation;
+  if (bound) bindChild(db, key, child);
+  db.run(
+    "UPDATE deliveries SET outcome='recovered' WHERE parent=? AND generation=? AND eventId=? AND outcome IN ('pending','unknown')",
+    key,
+  );
+
+  return {
+    value: { outcome: "done", threadId: child, generation, eventId, bound },
+  };
+};
+
+// Only the transport-confirmed not_sent outcome can re-enter pending. All other
+// receipts keep their protection against resend, including across processes.
 // Committing the pending receipt is the instant a call becomes in flight.
 // A crash before acknowledging it is never an excuse to send the operation twice.
 export const admit = (
@@ -249,7 +371,11 @@ export const admit = (
   data: unknown,
 ): Answer<Admission> => {
   const input =
-    kind === "delegate" ? delegate.safeParse(data) : delivery.safeParse(data);
+    kind === "delegate"
+      ? delegate.safeParse(data)
+      : kind === "continue"
+        ? continuation.safeParse(data)
+        : delivery.safeParse(data);
   if (!id.safeParse(caller).success || !input.success)
     return invalid("invalid autonomous call or caller");
 
@@ -275,7 +401,7 @@ export const admit = (
         return rejected("source/child not bound to this generation");
     }
 
-    const key = [threadId, generation, eventId] as const;
+    const key = keyOf({ threadId, generation, eventId });
     const prior = db
       .query<
         { outcome: string; caller: string; digest: string; kind: string },
@@ -291,16 +417,19 @@ export const admit = (
         prior.digest !== hash
       )
         return rejected("event ID already used by another operation");
-      return prior.outcome === "pending" || prior.outcome === "unknown"
-        ? {
-            outcome: "unknown",
-            message: "previous delivery unknown; do not send again",
-          }
-        : rejected(
-            "event already recorded (" + prior.outcome + "); no second call",
-          );
+      if (prior.outcome !== "not_sent")
+        return prior.outcome === "pending" || prior.outcome === "unknown"
+          ? {
+              outcome: "unknown",
+              message: "previous delivery unknown; do not send again",
+            }
+          : rejected(
+              "event already recorded (" + prior.outcome + "); no second call",
+            );
     }
 
+    const marker =
+      kind === "delegate" ? `[harnexus-delegation:${randomUUID()}]` : undefined;
     const context = { threadId, generation, sourceThreadId: caller, eventId };
     const instruction =
       "Before acting, verify this exact threadId and generation are still active. Never substitute the current generation for a stale event.";
@@ -315,7 +444,7 @@ export const admit = (
         ? {
             ...body.arguments,
             ...(typeof body.arguments.prompt === "string" && {
-              prompt: assigned(body.arguments.prompt),
+              prompt: marker + "\n" + assigned(body.arguments.prompt),
             }),
           }
         : {
@@ -327,50 +456,113 @@ export const admit = (
                   "\n" +
                   JSON.stringify({ ...context, message: body.prompt })
                 : assigned(body.prompt),
+            ...("model" in body &&
+              body.model !== undefined && { model: body.model }),
+            ...("thinking" in body &&
+              body.thinking !== undefined && { thinking: body.thinking }),
           };
 
-    db.run("INSERT INTO deliveries VALUES (?,?,?,?,?,?,?,?)", [
-      ...key,
-      caller,
-      kind,
-      hash,
-      "pending",
-      Date.now(),
-    ]);
-    return { value: { threadId, generation, eventId, caller, kind, args } };
+    if (prior) {
+      db.run(
+        "DELETE FROM delegate_handoffs WHERE parent=? AND generation=? AND eventId=? AND child IS NULL",
+        key,
+      );
+      db.run(
+        "UPDATE deliveries SET outcome='pending',created=? WHERE parent=? AND generation=? AND eventId=?",
+        [Date.now(), ...key],
+      );
+    } else {
+      db.run("INSERT INTO deliveries VALUES (?,?,?,?,?,?,?,?)", [
+        ...key,
+        caller,
+        kind,
+        hash,
+        "pending",
+        Date.now(),
+      ]);
+    }
+
+    return {
+      value: {
+        threadId,
+        generation,
+        eventId,
+        caller,
+        kind,
+        args,
+        ...(marker !== undefined && { marker }),
+      },
+    };
   });
 };
+
+export const recordFirstTurn = (
+  statePath: string,
+  admission: Signature,
+  child: string,
+) =>
+  withStore(statePath, (db) => {
+    const { threadId, generation } = admission;
+    const key = keyOf(admission);
+    const row = registration(db, threadId);
+    if (
+      row?.active === 1 &&
+      row.generation === generation &&
+      handoff(db, key) &&
+      child !== threadId &&
+      rememberChild(db, key, child)
+    ) {
+      bindChild(db, key, child);
+      return { value: null };
+    }
+
+    return rejected("first turn is not part of an active delegation");
+  });
 
 export const settle = (
   statePath: string,
   admission: Signature,
   outcome: string,
   child?: string,
-): Answer<null> =>
+): Answer<{ bound?: boolean }> =>
   withStore(statePath, (db) => {
-    const { threadId, generation, eventId } = admission;
+    const { threadId, generation } = admission;
+    const key = keyOf(admission);
+    const recorded =
+      admission.kind === "delegate" ? handoff(db, key)?.child : null;
+    // Contradictory evidence never overwrites a known child or enables reuse.
+    if (
+      (admission.kind === "delegate" &&
+        child &&
+        ((recorded && recorded !== child) ||
+          otherDelegationOwns(db, key, child))) ||
+      (recorded && outcome === "not_sent")
+    ) {
+      db.run(
+        "UPDATE deliveries SET outcome='unknown' WHERE parent=? AND generation=? AND eventId=? AND outcome='pending'",
+        key,
+      );
+      return rejected("delegate outcome conflicts with the observed child");
+    }
+
     db.run(
       "UPDATE deliveries SET outcome=? WHERE parent=? AND generation=? AND eventId=? AND outcome='pending'",
-      [outcome, threadId, generation, eventId],
+      [outcome, ...key],
     );
 
     const row = registration(db, threadId);
-    if (
-      row?.active &&
-      row.generation === generation &&
-      admission.kind === "delegate" &&
-      outcome === "done" &&
-      child &&
-      child !== threadId
-    ) {
-      db.run("INSERT OR REPLACE INTO sources VALUES (?,?,?,1)", [
-        threadId,
-        generation,
-        child,
-      ]);
+    const bound =
+      row?.active === 1 && row.generation === generation && outcome === "done";
+    if (admission.kind === "delegate" && child && child !== threadId) {
+      if (!rememberChild(db, key, child))
+        return rejected("delegate child conflicts with the registered child");
+      if (bound) bindChild(db, key, child);
     }
 
-    return { value: null };
+    return {
+      value:
+        admission.kind === "delegate" && outcome === "done" ? { bound } : {},
+    };
   });
 
 // Hold the same short DB writer transaction used by stop only until the
@@ -382,7 +574,21 @@ export const beginWrite = <T>(
 ): Answer<T> =>
   withStore<T>(statePath, (db) => {
     const row = registration(db, admission.threadId);
-    return row?.active && row.generation === admission.generation
-      ? { value: send() }
-      : rejected("autonomy stopped before transport write");
+    if (!row?.active || row.generation !== admission.generation)
+      return rejected("autonomy stopped before transport write");
+
+    const key = keyOf(admission);
+    const receipt = db
+      .query<{ outcome: string }, [string, string, string]>(
+        "SELECT outcome FROM deliveries WHERE parent=? AND generation=? AND eventId=?",
+      )
+      .get(...key);
+    if (receipt?.outcome !== "pending")
+      return rejected("autonomous request no longer pending");
+    if (admission.kind === "delegate")
+      db.run(
+        "INSERT OR IGNORE INTO delegate_handoffs VALUES (?,?,?,NULL)",
+        key,
+      );
+    return { value: send() };
   });

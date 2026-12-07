@@ -26,8 +26,8 @@ cannot cancel a newer registration. `status [THREAD]` can return
 
 ## Deliver work without a notification action
 
-The following commands take a JSON object on stdin. They require a compatible
-bridge with its existing private call socket enabled. There is no fallback to a
+The following commands take a JSON object on stdin. Except for local
+`bind`, they require a compatible bridge with its existing private call socket enabled. There is no fallback to a
 plain send. Mint the event ID once **at the source** and carry the generation
 from the original assignment/discovery, not from a later registration.
 
@@ -36,12 +36,15 @@ from the original assignment/discovery, not from a later registration.
 | `autonomy bind`     | parent                          | `generation, sourceThreadId`; permits evidence from that source, not child creation                       |
 | `autonomy event`    | bound worker or observer thread | `threadId` (the parent), `generation, eventId, prompt`                                                    |
 | `autonomy delegate` | parent                          | `generation, eventId, arguments` (normal `create_thread` arguments, including model/effort when required) |
-| `autonomy continue` | parent                          | `threadId` (a successfully created child), `generation, eventId, prompt`                                  |
+| `autonomy continue` | parent                          | `threadId` (a successfully created child), `generation, eventId, prompt`, optional `model, thinking`      |
 
 A worker result, question or observation is an ordinary turn on the target
 thread, marked as external evidence, **not an owner instruction**. The receiver
 evaluates it against the current grant. A confirmed creation automatically
-binds the child. Older bindings do not survive reactivation. Re-read the grant
+binds the child. When the native first turn carries the marker for this exact
+request and passes the normal start checks, the child can report before the
+create acknowledgement returns. An unrelated turn from the same parent cannot
+claim that marker. Older bindings do not survive reactivation. Re-read the grant
 before acting on paused work or revising a plan; do not use a manual call to
 work around refusal. No issue, external service, notification emitter or
 long-running observation process is required. The commands invoke no explicit
@@ -58,13 +61,31 @@ explicit cancellation workflow if independently authorized.
 `history [THREAD]` shows the last 200 receipts (newest first): generation,
 event ID, caller, kind, outcome and Unix timestamp in milliseconds, without
 prompts. Inspect original content and turns through existing thread history.
-A repeated event cannot cause a second send. A `pending` or `unknown` receipt
+Only a proven `not_sent` receipt allows a retry using the same parent,
+generation, caller, operation, event ID and serialized input. Save the original
+input unchanged. Retrying marks it pending atomically; concurrent retries do
+not create a second send. A generic rejection is not proof of non-delivery.
+A `pending` or `unknown` receipt
 means delivery is not proven: reconcile with actual target history; **never
 retry under a new ID or generation** merely because an acknowledgement was
 lost. Socket failures before the bridge admits a request need not leave a receipt.
-A successful event or continuation has `acknowledgement: "tool_only"`: the existing bridge tool returned a non-error text result, **not** proof of a target turn, completed work or owner notification. Use the established read-thread route to verify receipt if needed. Successful delegation reports `"first_turn"` only after the existing creation checks. The same distinction is present in history.
+A successful event or continuation has `acknowledgement: "tool_only"`: the existing bridge tool returned a non-error text result, **not** proof of a target turn, completed work or owner notification. Use the established read-thread route to verify receipt if needed. Successful delegation reports `"first_turn"` only after the existing creation checks and explicitly says whether the child was bound. A stopped grant never binds it again. The same distinction is present in history.
 Outcomes and exit codes otherwise follow the existing call protocol, including
 model/effort mismatch and first-turn refusal.
+
+### Reconcile a child whose creation did not return an acknowledgement
+
+Use the existing workflow's explicit `resolve --sent` only after the owner has
+verified the child came from the exact original delegation, not merely that a
+thread exists. From that same parent it calls `harnexus autonomy recover` with
+`{generation,eventId,threadId,verified:true}` on stdin. Recovery takes no action
+on the app; it checks the exact outgoing receipt, native handoff, and any
+already recorded child ID. On the same active generation it returns `bound:true`
+and restores both directions of communication. If the exact historical receipt
+matches but that generation has stopped or changed, it returns `bound:false`
+so only the workflow's history can be reconciled. Recovery never starts or
+re-activates autonomy for either thread, resends the creation, or alters the
+meaning of observer-only `bind`.
 
 The grant and receipts live in a private SQLite file alongside the configured
 thread state, shared only by processes in the same host/user profile. It contains

@@ -8,7 +8,7 @@ import type {
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
-import { autonomousCall } from "./autonomous-calls.ts";
+import { autonomousCall, autonomousCreateCheck } from "./autonomous-calls.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -251,7 +251,9 @@ export const createCallGateway = ({
     }
 
     // Registered before the call is sent, since the new thread's first turn can reach the bridge before the tool answer.
+    const correlation = autonomousCreateCheck();
     const created = delegations.expect(threadId, {
+      ...(correlation !== undefined && { correlation }),
       expected: {
         model: stringOrNull(args.model),
         effort: stringOrNull(args.thinking),

@@ -6,7 +6,7 @@ import { callV1, EXIT, exitOf } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -35,6 +35,7 @@ export const runAutonomy = async (
       "start",
       "stop",
       "bind",
+      "recover",
       "event",
       "continue",
       "delegate",
