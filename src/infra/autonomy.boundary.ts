@@ -20,6 +20,7 @@ const stop = z.strictObject({ generation: id.nullable() });
 const bind = z.strictObject({ generation: id, sourceThreadId: id });
 const delivery = z.strictObject({
   threadId: id,
+  parentThreadId: id.optional(),
   generation: id,
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
@@ -29,6 +30,7 @@ const continuation = delivery.extend({
   thinking: id.optional(),
 });
 const recover = z.strictObject({
+  parentThreadId: id.optional(),
   generation: id,
   eventId: id,
   threadId: id,
@@ -36,6 +38,7 @@ const recover = z.strictObject({
 });
 
 const delegate = z.strictObject({
+  parentThreadId: id.optional(),
   generation: id,
   eventId: id,
   arguments: z.record(z.string(), z.unknown()),
@@ -244,7 +247,7 @@ export const lifecycle = (
       return { value: { ...status(), active: false } };
     }
 
-    if (op === "recover") return recoverChild(db, threadId, row, data);
+    if (op === "recover") return recoverChild(db, threadId, data);
     if (op !== "bind") return invalid("unknown autonomy operation");
 
     const parsed = bind.safeParse(data);
@@ -346,10 +349,25 @@ const bindChild = (
     [parent, generation, child],
   );
 
-const recoverChild = (
+const delegatedBy = (
   db: Database,
   parent: string,
-  row: Stored | null,
+  generation: string,
+  child: string,
+  caller: string,
+) =>
+  db
+    .query<{ found: number }, [string, string, string, string]>(`
+    SELECT 1 AS found FROM delegate_handoffs h
+    JOIN deliveries d USING (parent,generation,eventId)
+    JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
+    WHERE h.parent=? AND h.generation=? AND h.child=? AND d.caller=? AND s.child=1
+  `)
+    .get(parent, generation, child, caller) !== null;
+
+const recoverChild = (
+  db: Database,
+  caller: string,
   input: unknown,
 ): Answer<unknown> => {
   const parsed = recover.safeParse(input);
@@ -358,6 +376,8 @@ const recoverChild = (
       "recover needs the generation, eventId and exact child verified through the existing resolver",
     );
   const { generation, eventId, threadId: child } = parsed.data;
+  const parent = parsed.data.parentThreadId ?? caller;
+  const row = registration(db, parent);
   if (child === parent) return rejected("the parent cannot be its own child");
 
   const key: DeliveryKey = [parent, generation, eventId];
@@ -365,12 +385,19 @@ const recoverChild = (
   if (
     !receipt?.handedOff ||
     receipt.kind !== "delegate" ||
-    receipt.caller !== parent ||
     !["pending", "unknown", "done", "recovered"].includes(receipt.outcome)
   )
     return rejected(
       "no recoverable delegate receipt for that parent, generation and event ID",
     );
+  if (child === receipt.caller)
+    return rejected("the caller cannot be its own child");
+  if (
+    caller !== parent &&
+    (receipt.caller !== caller ||
+      !delegatedBy(db, parent, generation, caller, parent))
+  )
+    return rejected("caller cannot recover this delegation");
   if (!rememberChild(db, key, child, receipt.child))
     return rejected(
       "verified child differs from the child recorded for that delegation",
@@ -405,11 +432,10 @@ export const admit = (
   const body = input.data;
   const { generation, eventId } = body;
   const targetThreadId = "threadId" in body ? body.threadId : null;
-  const parentThreadId = kind === "event" ? targetThreadId : callerThreadId;
+  const parentThreadId =
+    body.parentThreadId ?? (kind === "event" ? targetThreadId : callerThreadId);
   if (parentThreadId === null)
     return invalid("an autonomy event needs a parent thread");
-  const boundSourceThreadId =
-    kind === "event" ? callerThreadId : targetThreadId;
   const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
 
   return withStore<Admission>(statePath, (db) => {
@@ -417,14 +443,61 @@ export const admit = (
     if (!isActiveGrant(db, key))
       return rejected("inactive or stale generation");
 
-    if (boundSourceThreadId !== null) {
-      const bound = db
-        .query<{ child: number }, [string, string, string]>(
-          "SELECT child FROM sources WHERE parent=? AND generation=? AND source=?",
+    if (
+      kind === "delegate" &&
+      callerThreadId !== parentThreadId &&
+      !delegatedBy(
+        db,
+        parentThreadId,
+        generation,
+        callerThreadId,
+        parentThreadId,
+      )
+    )
+      return rejected("caller is not a worker delegated by this parent");
+
+    if (
+      kind === "continue" &&
+      (targetThreadId === null ||
+        !delegatedBy(
+          db,
+          parentThreadId,
+          generation,
+          targetThreadId,
+          callerThreadId,
+        ))
+    )
+      return rejected("target is not a child delegated by this caller");
+
+    if (kind === "event") {
+      if (targetThreadId === parentThreadId) {
+        const bound = db
+          .query<{ child: number }, [string, string, string]>(
+            "SELECT child FROM sources WHERE parent=? AND generation=? AND source=?",
+          )
+          .get(parentThreadId, generation, callerThreadId);
+        if (!bound) return rejected("source not bound to this generation");
+      } else if (
+        targetThreadId === null ||
+        !delegatedBy(
+          db,
+          parentThreadId,
+          generation,
+          targetThreadId,
+          parentThreadId,
+        ) ||
+        !delegatedBy(
+          db,
+          parentThreadId,
+          generation,
+          callerThreadId,
+          targetThreadId,
         )
-        .get(parentThreadId, generation, boundSourceThreadId);
-      if (!bound || (kind === "continue" && !bound.child))
-        return rejected("source/child not bound to this generation");
+      ) {
+        return rejected(
+          "caller is not a reviewer delegated by the target worker",
+        );
+      }
     }
 
     const prior = readReceipt(db, key);
@@ -523,6 +596,7 @@ export const recordFirstTurn = (
     const receipt = readReceipt(db, key);
     if (
       childThreadId !== admission.parentThreadId &&
+      childThreadId !== receipt?.caller &&
       isActiveGrant(db, key) &&
       receipt?.handedOff &&
       rememberChild(db, key, childThreadId, receipt.child)
@@ -549,9 +623,12 @@ export const settle = (
   }>(statePath, (db) => {
     const key = keyOf(admission);
     const isDelegate = admission.kind === "delegate";
-    const knownChild = isDelegate ? readReceipt(db, key)?.child : null;
+    const receipt = isDelegate ? readReceipt(db, key) : null;
+    const knownChild = receipt?.child;
     const child =
-      isDelegate && childThreadId !== admission.parentThreadId
+      isDelegate &&
+      childThreadId !== admission.parentThreadId &&
+      childThreadId !== receipt?.caller
         ? childThreadId
         : undefined;
     // Contradictory evidence never overwrites the known child or enables reuse.

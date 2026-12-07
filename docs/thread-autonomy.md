@@ -38,6 +38,21 @@ from the original assignment/discovery, not from a later registration.
 | `autonomy delegate` | parent                          | `generation, eventId, arguments` (normal `create_thread` arguments, including model/effort when required) |
 | `autonomy continue` | parent                          | `threadId` (a successfully created child), `generation, eventId, prompt`, optional `model, thinking`      |
 
+A child created by the parent can request its own reviewer under the same
+grant. Include `parentThreadId` (the registered parent) and its original
+`generation` in each call:
+
+| Command             | Who runs it | Additional fields                                                                            |
+| ------------------- | ----------- | -------------------------------------------------------------------------------------------- |
+| `autonomy delegate` | worker      | `parentThreadId`, `eventId`, `arguments`                                                     |
+| `autonomy continue` | worker      | `parentThreadId`, `threadId` (its reviewer), `eventId`, `prompt`; optional `model, thinking` |
+| `autonomy event`    | reviewer    | `parentThreadId`, `threadId` (the worker that created it), `eventId`, `prompt`               |
+
+Only a child created by the parent can create a reviewer. A reviewer can report
+to the worker that created it, and only that worker can continue the reviewer.
+The caller must carry the fixed review target in the assignment and check the
+result against that target. An observer-only binding does not grant these calls.
+
 A worker result, question or observation is an ordinary turn on the target
 thread, marked as external evidence, **not an owner instruction**. The receiver
 evaluates it against the current grant. A confirmed creation automatically
@@ -86,6 +101,11 @@ matches but that generation has stopped or changed, it returns `bound:false`
 so only the workflow's history can be reconciled. Recovery never starts or
 re-activates autonomy for either thread, resends the creation, or alters the
 meaning of observer-only `bind`.
+
+For a reviewer created by a worker, the same worker can recover its own
+delegation by including the registered `parentThreadId` in those fields. The
+registered parent can also recover it. The caller must verify the exact
+delegation through the existing resolver before recovery.
 
 The grant and receipts live in a private SQLite file alongside the configured
 thread state, shared only by processes in the same host/user profile. It contains

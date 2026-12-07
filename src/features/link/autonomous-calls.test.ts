@@ -366,13 +366,15 @@ const wireFixture = () => {
     child: string,
     actual = { model: "gpt-x", effort: "high" },
     bridge = false,
+    caller = parent,
+    index = 0,
   ) =>
     watch.observe(
-      parent,
+      caller,
       child,
       actual,
       bridge,
-      appDelegation(sent[0]?.params.arguments.prompt),
+      appDelegation(sent[index]?.params.arguments.prompt, "input", caller),
     );
 
   return {
@@ -390,12 +392,146 @@ const wireFixture = () => {
   };
 };
 
-const appDelegation = (prompt: string | undefined, tag = "input") =>
-  `<codex_delegation>\n  <source_thread_id>parent</source_thread_id>\n  <${tag}>${prompt ?? ""}</${tag}>\n</codex_delegation>`;
+const appDelegation = (
+  prompt: string | undefined,
+  tag = "input",
+  caller = parent,
+) =>
+  `<codex_delegation>\n  <source_thread_id>${caller}</source_thread_id>\n  <${tag}>${prompt ?? ""}</${tag}>\n</codex_delegation>`;
 
 const tick = () => Promise.resolve();
 
 describe("autonomy recovery", () => {
+  test("a worker delegates and continues its reviewer, which can report only to that worker", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const worker = "created-worker";
+    const reviewer = "reviewer";
+    const workerCreation = rig.start(generation);
+    await tick();
+    rig.firstTurn(worker);
+    rig.respond(0, { structuredContent: { threadId: worker } });
+    expect(await workerCreation).toMatchObject({
+      outcome: "done",
+      bound: true,
+    });
+
+    const request = {
+      ...delegation(generation, "review"),
+      parentThreadId: parent,
+    };
+    await outcome(rig.call(source, "autonomy_delegate", request), "rejected");
+    const creation = rig.call(worker, "autonomy_delegate", request);
+    await tick();
+    await outcome(rig.call(worker, "autonomy_delegate", request), "unknown");
+    rig.firstTurn(reviewer, undefined, false, worker, 1);
+    const report = {
+      parentThreadId: parent,
+      threadId: worker,
+      generation,
+      eventId: "result",
+      prompt: "review result",
+    };
+    await outcome(
+      rig.call(reviewer, "autonomy_event", { ...report, threadId: source }),
+      "rejected",
+    );
+    const reporting = rig.call(reviewer, "autonomy_event", report);
+    expect(rig.sent[2]?.params.arguments.threadId).toBe(worker);
+    rig.ack(2);
+    await outcome(reporting, "done");
+    rig.respond(1, { structuredContent: { threadId: reviewer } });
+    expect(await creation).toMatchObject({ outcome: "done", bound: true });
+    await outcome(rig.call(worker, "autonomy_delegate", request), "rejected");
+
+    const follow = {
+      parentThreadId: parent,
+      threadId: reviewer,
+      generation,
+      eventId: "recheck",
+      prompt: "review again",
+    };
+    await outcome(rig.call(source, "autonomy_continue", follow), "rejected");
+    await outcome(rig.call(parent, "autonomy_continue", follow), "rejected");
+    const continuation = rig.call(worker, "autonomy_continue", follow);
+    rig.ack(3);
+    await outcome(continuation, "done");
+    await outcome(rig.call(worker, "autonomy_continue", follow), "rejected");
+
+    const next = await restart(generation);
+    await outcome(
+      rig.call(reviewer, "autonomy_event", { ...report, eventId: "late" }),
+      "rejected",
+    );
+    await outcome(
+      rig.call(worker, "autonomy_continue", {
+        ...follow,
+        generation: next,
+        eventId: "late",
+      }),
+      "rejected",
+    );
+    expect(rig.sent).toHaveLength(4);
+    rig.finish();
+  });
+
+  test("worker recovery is restricted to its exact delegation and cannot revive a stopped generation", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const worker = "created-worker";
+    const creation = rig.start(generation);
+    await tick();
+    rig.firstTurn(worker);
+    rig.respond(0, { structuredContent: { threadId: worker } });
+    await creation;
+    const request = {
+      ...delegation(generation, "review"),
+      parentThreadId: parent,
+    };
+    const pending = rig.call(worker, "autonomy_delegate", request);
+    await tick();
+    rig.respond(1, { structuredContent: { threadId: "reviewer" } });
+    expect(await pending).toMatchObject({
+      outcome: "unknown",
+      threadId: "reviewer",
+    });
+    const recovery = {
+      parentThreadId: parent,
+      generation,
+      eventId: "review",
+      threadId: "reviewer",
+      verified: true,
+    };
+    expect((await cli(source, "recover", recovery)).code).not.toBe(0);
+    expect(
+      (await cli(worker, "recover", { ...recovery, threadId: "wrong" })).code,
+    ).not.toBe(0);
+    expect((await cli(worker, "recover", recovery)).body).toMatchObject({
+      outcome: "done",
+      bound: true,
+    });
+    const report = {
+      parentThreadId: parent,
+      threadId: worker,
+      generation,
+      eventId: "result",
+      prompt: "review result",
+    };
+    const reporting = rig.call("reviewer", "autonomy_event", report);
+    rig.ack(2);
+    await outcome(reporting, "done");
+    await cli(parent, "stop", { generation });
+    expect((await cli(worker, "recover", recovery)).body).toMatchObject({
+      outcome: "done",
+      bound: false,
+    });
+    await outcome(
+      rig.call("reviewer", "autonomy_event", { ...report, eventId: "late" }),
+      "rejected",
+    );
+    rig.finish();
+  });
+
   test("an event retry cannot change the caller, content or operation bound to its ID", async () => {
     const generation = await activate();
     const input = event(generation);
