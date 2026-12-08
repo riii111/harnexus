@@ -822,15 +822,17 @@ const completedTurn = (
   status = "completed",
   turnId = "result-turn",
   extraItems: object[] = [],
+  assignment = {
+    type: "functionCallOutput",
+    id: "assignment",
+    name: "create_thread",
+  },
 ) => ({
   data: [
     {
       id: turnId,
       status,
-      items: [
-        { type: "functionCallOutput", id: "assignment", name: "create_thread" },
-        ...extraItems,
-      ],
+      items: [assignment, ...extraItems],
     },
   ],
 });
@@ -839,8 +841,9 @@ const receipt = (firstUnread: object | null) => ({
 });
 const setupCompletion = async ({
   reviewer = false,
-  manualInput = false,
+  beforeInput = undefined as object | undefined,
   legacyRetry = false,
+  manualOrigin = false,
 } = {}) => {
   const generation = await activate();
   const rig = wireFixture();
@@ -887,12 +890,24 @@ const setupCompletion = async ({
     method: "thread/turns/list",
     params: { threadId: sourceThreadId, limit: 1 },
   });
+  const launchPrompt = rig.sent[reviewer ? 1 : 0]?.params.arguments.prompt;
+  const assignment = {
+    type: "functionCallOutput",
+    id: "assignment",
+    name: manualOrigin ? "send_message_to_thread" : "create_thread",
+    output: appDelegation(
+      manualOrigin ? "Please follow up on yesterday's work" : launchPrompt,
+      "input",
+      receiver,
+    ),
+  };
   rig.respond(
     before,
     completedTurn(
       "inProgress",
       "result-turn",
-      manualInput ? [{ type: "userMessage", id: "owner-input" }] : [],
+      beforeInput ? [beforeInput] : [],
+      assignment,
     ),
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -907,7 +922,7 @@ const setupCompletion = async ({
     sourceThreadId,
     eventId: input.eventId,
   });
-  const eligible = !legacyRetry && !manualInput;
+  const eligible = !legacyRetry && !manualOrigin && beforeInput === undefined;
   expect(envelope.completedResult).toBe(eligible ? true : undefined);
 
   const accepted = {
@@ -978,7 +993,21 @@ describe("acknowledging autonomous child completions", () => {
   test.each([
     {
       name: "a result after earlier owner input",
-      options: { manualInput: true },
+      options: { beforeInput: { type: "userMessage", id: "owner-input" } },
+    },
+    {
+      name: "a result after another external input",
+      options: {
+        beforeInput: {
+          type: "functionCallOutput",
+          id: "second-input",
+          name: "automation_update",
+        },
+      },
+    },
+    {
+      name: "a normal manual message to a bound child",
+      options: { manualOrigin: true },
     },
     {
       name: "an exact retry of an older bridge not-sent event",
@@ -1049,6 +1078,17 @@ describe("acknowledging autonomous child completions", () => {
           type: "functionCallOutput",
           id: "new-input",
           name: "send_message_to_thread",
+        },
+      ]),
+    },
+    {
+      name: "another external input steered into the same turn",
+      state: receipt({ type: "turn", turnId: "result-turn" }),
+      turns: completedTurn("completed", "result-turn", [
+        {
+          type: "functionCallOutput",
+          id: "new-input",
+          name: "automation_update",
         },
       ]),
     },

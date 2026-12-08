@@ -101,8 +101,7 @@ After checking and accepting that result, its direct receiver can pass
 `harnexus autonomy acknowledge`. The bridge tries to clear the child's
 sidebar unread mark through the native app server's read-state revision.
 It clears only when the recorded turn finished successfully and is both the
-first unread and the latest turn, with the same delegated inputs and no direct
-Owner input. Manual unread marks, unrelated results, a stopped grant, and an
+first unread and the latest turn, with only its original delegated input. Manual unread marks, unrelated results, a stopped grant, and an
 unsupported app keep their marks.
 This applies to Codex turns the native app server can identify. A
 Claude history turn projected only by the bridge stays unread. This never

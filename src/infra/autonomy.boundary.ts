@@ -58,7 +58,16 @@ type Signature = {
   eventId: string;
   kind: Dispatch;
 };
-export type ResultTurn = { id: string; inputs: string[] };
+export type ResultTurn = { id: string; inputId: string };
+export type ResultSource = ResultTurn & {
+  origin: {
+    kind: Dispatch;
+    threadId: string;
+    generation: string;
+    sourceThreadId: string;
+    eventId: string;
+  };
+};
 type Admission = Signature & {
   args: Record<string, unknown>;
   marker?: string;
@@ -380,6 +389,31 @@ const delegatedBy = (
   `)
     .get(parent, generation, child, caller) !== null;
 
+const isManagedResultInput = (
+  db: Database,
+  origin: ResultSource["origin"],
+  parent: string,
+  generation: string,
+  child: string,
+) => {
+  if (origin.threadId !== parent || origin.generation !== generation)
+    return false;
+  const receipt = readReceipt(db, [parent, generation, origin.eventId]);
+  if (
+    receipt?.outcome !== "done" ||
+    receipt.caller !== origin.sourceThreadId ||
+    receipt.kind !== origin.kind
+  )
+    return false;
+
+  if (receipt.kind === "delegate") return receipt.child === child;
+  // Continuation goes from the direct supervisor to their child; a review
+  // result can go in the opposite direction and resume the receiving worker.
+  return receipt.kind === "continue"
+    ? delegatedBy(db, parent, generation, child, receipt.caller)
+    : delegatedBy(db, parent, generation, receipt.caller, child);
+};
+
 const recoverChild = (
   db: Database,
   caller: string,
@@ -439,7 +473,7 @@ export const admit = (
   kind: Dispatch,
   callerThreadId: string,
   data: unknown,
-  resultTurn?: ResultTurn,
+  resultTurn?: ResultSource,
 ): Answer<Admission> => {
   const input = callSchema[kind].safeParse(data);
   if (!id.safeParse(callerThreadId).success || !input.success)
@@ -552,7 +586,8 @@ export const admit = (
             );
     }
 
-    // Only directly delegated children qualify; a bound observer is evidence-only.
+    // Only a native turn from this active delegation qualifies; a manual
+    // message to a bound child is not itself an autonomous assignment.
     const acknowledgedTurn =
       resultTurn &&
       !prior &&
@@ -565,8 +600,15 @@ export const admit = (
         generation,
         callerThreadId,
         targetThreadId,
+      ) &&
+      isManagedResultInput(
+        db,
+        resultTurn.origin,
+        parentThreadId,
+        generation,
+        callerThreadId,
       )
-        ? resultTurn
+        ? { id: resultTurn.id, inputId: resultTurn.inputId }
         : undefined;
 
     const marker =

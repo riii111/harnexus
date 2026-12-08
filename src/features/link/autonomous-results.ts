@@ -1,10 +1,12 @@
 import { z } from "zod";
 
 import {
-  type ResultTurn,
+  type ResultSource,
   withAcknowledgedResult,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
+import { parseJson } from "../../lib/json.boundary.ts";
+import { delegatedMessage, delegationFields } from "./delegations.ts";
 
 const turns = z.object({
   data: z.array(
@@ -16,6 +18,7 @@ const turns = z.object({
           id: z.string(),
           type: z.string(),
           name: z.string().optional(),
+          output: z.unknown().optional(),
         }),
       ),
     }),
@@ -48,43 +51,68 @@ const latestTurn = async (request: ServerRequest, threadId: string) => {
   const latest = parsed.data.data.at(0);
   if (!latest) return undefined;
 
-  const inputs = latest.items
-    // Desktop represents delegated inputs as function call outputs. A new
-    // delegated message can join an active native turn without changing its id.
-    .filter(
-      (item) =>
-        item.type === "userMessage" ||
-        (item.type === "functionCallOutput" &&
-          (item.name === "create_thread" ||
-            item.name === "send_message_to_thread")),
-    )
-    .map((item) => item.id);
-  return {
-    id: latest.id,
-    status: latest.status,
-    inputs,
-    manualInput: latest.items.some((item) => item.type === "userMessage"),
-  };
+  // Desktop represents external inputs as function call outputs. More can
+  // join the same active native turn without changing its id.
+  const inputs = latest.items.filter(
+    (item) => item.type === "userMessage" || item.type === "functionCallOutput",
+  );
+  const input = inputs.length === 1 ? inputs[0] : undefined;
+  const inputId =
+    input?.type === "functionCallOutput" &&
+    (input.name === "create_thread" || input.name === "send_message_to_thread")
+      ? input.id
+      : undefined;
+  return { id: latest.id, status: latest.status, inputId, input };
 };
+
+const originContext = z.object({
+  threadId: z.string().min(1),
+  generation: z.string().min(1),
+  sourceThreadId: z.string().min(1),
+  eventId: z.string().min(1),
+});
 
 export const captureResultTurn = async (
   request: ServerRequest,
   source: string,
-): Promise<ResultTurn | undefined> => {
+): Promise<ResultSource | undefined> => {
   const latest = await latestTurn(request, source);
+  if (latest?.status !== "inProgress" || latest.inputId === undefined)
+    return undefined;
+
+  const message = delegatedMessage({ toolOutput: latest.input });
+  if (!message?.sourceThreadId) return undefined;
+
+  const { input } = delegationFields(message.text);
+  const [header = "", ...lines] = input.trim().split("\n");
+  const kind =
+    message.tool === "create_thread" &&
+    header.startsWith("[harnexus-delegation:")
+      ? "delegate"
+      : message.tool === "send_message_to_thread" &&
+          header.startsWith("Autonomous assignment within the existing grant,")
+        ? "continue"
+        : message.tool === "send_message_to_thread" &&
+            header.startsWith("Autonomy event.")
+          ? "event"
+          : undefined;
+  if (kind === undefined) return undefined;
+
+  const envelope = originContext.safeParse(
+    parseJson(lines.at(-1) ?? "").unwrapOr(null),
+  );
   if (
-    latest?.status !== "inProgress" ||
-    latest.manualInput ||
-    latest.inputs.length === 0
+    !envelope.success ||
+    envelope.data.sourceThreadId !== message.sourceThreadId
   )
     return undefined;
-  return { id: latest.id, inputs: latest.inputs };
-};
 
-const sameTurn = (actual: ResultTurn | undefined, expected: ResultTurn) =>
-  actual?.id === expected.id &&
-  actual.inputs.length === expected.inputs.length &&
-  actual.inputs.every((input, i) => input === expected.inputs[i]);
+  return {
+    id: latest.id,
+    inputId: latest.inputId,
+    origin: { kind, ...envelope.data },
+  };
+};
 
 const skipped = (reason: string) => ({
   outcome: "done" as const,
@@ -123,7 +151,7 @@ export const acknowledgeResult = async (
 
     const snapshot = readState.safeParse(state.value);
     const latest = await latestTurn(request, source);
-    if (!sameTurn(latest, turn))
+    if (latest?.id !== turn.id || latest.inputId !== turn.inputId)
       return skipped("another turn or input is present");
     if (!snapshot.success) return skipped("read state unavailable");
 
