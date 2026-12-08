@@ -99,28 +99,23 @@ completed work or owner notification. Read the thread to verify receipt. A
 successful delegation reports `"first_turn"` only after the creation checks and
 says whether the child was bound; a stopped grant never binds it.
 
-### Acknowledge a completed child result
+### Clear a delivered child turn
 
-A delegated worker or reviewer can add `completedResult: true` to its final
-`autonomy event`; interim questions and blockers go as ordinary events. When
-the bridge can identify the child's exact running turn, it adds the flag to the
-delivered envelope. A bridge without this support still delivers the event,
-without the flag.
+When a delegated worker or reviewer delivers an event to its direct receiver
+and that turn then completes, the bridge clears the child's sidebar unread
+mark. The receiver already holds the content, and a follow-up starts a new
+turn. This covers results and interim questions alike; no receiver action is
+needed. An event's `completedResult` field is accepted and ignored.
 
-After accepting that result, its direct receiver passes
-`{threadId,generation,sourceThreadId,eventId}` from the envelope to
-`harnexus autonomy acknowledge`, which tries to clear the child's sidebar
-unread mark. The mark is cleared only when the recorded turn finished
-successfully and is the latest turn, with only its original delegated input.
-Earlier unread turns are cleared with it when each is a completed result of the
-same delegation; otherwise nothing is cleared. Manual unread marks, unrelated
-results, a stopped grant and an unsupported app keep their marks.
+The mark stays when the turn delivered no event, took other input, failed or
+was interrupted, when the owner marked it unread, when an earlier unread turn
+did not come from the same delegation, or when the grant was stopped or
+replaced.
 
-- A bridge restart keeps the marks but no longer clears a result whose live
-  turn it does not know.
+- The bridge remembers the delivering turn in memory only. After a bridge
+  restart the marks of turns still running stay.
 - An older connection or a separately updated Desktop cache gives no ordering
   guarantee, and the bridge never writes the Desktop cache.
-- An unknown update outcome is not a reason to retry.
 
 ### Reconcile a child whose creation did not return an acknowledgement
 

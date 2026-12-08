@@ -99,7 +99,7 @@ describe("harnexus call", () => {
     expect(run.code).toBe(0);
   });
 
-  test("a completion remains deliverable through an older bridge", async () => {
+  test("an event with the retired completedResult flag is still delivered", async () => {
     const received = await fakeBridge((line) =>
       JSON.stringify(
         isQuery(line)

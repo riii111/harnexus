@@ -271,18 +271,18 @@ describe("connectClaudeThreads", () => {
 
   test.each([
     {
-      name: "clears an accepted projected result",
+      name: "clears a delivered projected turn",
       experimental: true,
       supported: true,
       manual: false,
       cleared: true,
     },
     {
-      name: "keeps an explicit manual unread",
+      name: "keeps a later explicit manual unread",
       experimental: true,
       supported: true,
       manual: true,
-      cleared: false,
+      cleared: true,
     },
     {
       name: "keeps the old-client route untouched",
@@ -303,7 +303,7 @@ describe("connectClaudeThreads", () => {
       experimental: true,
       supported: true,
       manual: false,
-      cleared: false,
+      cleared: true,
       backing: "read",
     },
     {
@@ -311,7 +311,7 @@ describe("connectClaudeThreads", () => {
       experimental: true,
       supported: true,
       manual: false,
-      cleared: false,
+      cleared: true,
       backing: "list",
     },
     {
@@ -341,6 +341,7 @@ describe("connectClaudeThreads", () => {
         call,
         calls,
         setBackingState,
+        backingReads,
         holdHistory,
       } = await orchestration(path);
       const fromApp = (frame: object) =>
@@ -381,12 +382,15 @@ describe("connectClaudeThreads", () => {
         if (!child) return expect.unreachable("child has no Claude session");
         await until(child.prompted);
 
-        const acknowledged = {
-          threadId: WORKER_A,
-          eventId: "final",
-          generation,
-          sourceThreadId: "child-1",
+        const nativeUnread = {
+          revision: "native-manual",
+          firstUnread: { type: "threadStart" },
         };
+        const nativeRead = {
+          revision: "native-marked-read",
+          firstUnread: null,
+        };
+        if (backing === "ack") setBackingState(nativeUnread);
         const report = {
           threadId: WORKER_A,
           eventId: "final",
@@ -398,11 +402,9 @@ describe("connectClaudeThreads", () => {
           outcome: "done",
           acknowledgement: "tool_only",
         });
-        expect(
-          String(calls.at(-1)?.arguments.prompt).includes(
-            '"completedResult":true',
-          ),
-        ).toBe(projects);
+        expect(String(calls.at(-1)?.arguments.prompt)).not.toContain(
+          "completedResult",
+        );
 
         child.emit(sdk(answer("answer-1", "Finished")));
         child.emit(sdk(success()));
@@ -418,19 +420,17 @@ describe("connectClaudeThreads", () => {
               m.method === "thread/readState/changed" &&
               m.params.threadId === "child-1",
           );
-        const nativeUnread = {
-          revision: "native-manual",
-          firstUnread: { type: "threadStart" },
-        };
-        const nativeRead = {
-          revision: "native-marked-read",
-          firstUnread: null,
-        };
         if (projects) {
-          const completion = snapshots().at(-1);
-          expect(completion.params.readState.firstUnread).toMatchObject({
+          expect(snapshots()[0].params.readState.firstUnread).toMatchObject({
             type: "turn",
           });
+          await until(() =>
+            cleared ? snapshots().length === 2 : backingReads() > 0,
+          );
+          const completion = snapshots().at(-1);
+          expect(completion.params.readState.firstUnread).toEqual(
+            cleared ? null : { type: "turn", turnId: expect.any(String) },
+          );
           await fromApp({
             id: -2,
             method: "thread/read",
@@ -443,8 +443,13 @@ describe("connectClaudeThreads", () => {
               readState: backing === "read" ? nativeUnread : null,
             },
           });
+          // A refused automatic read leaves the native state in charge.
           expect(read.result.readState).toEqual(
-            backing === "read" ? nativeUnread : completion.params.readState,
+            backing === "read"
+              ? nativeUnread
+              : backing === "ack"
+                ? null
+                : completion.params.readState,
           );
           if (manual) {
             const loading = holdHistory();
@@ -520,26 +525,11 @@ describe("connectClaudeThreads", () => {
                 ? nativeRead
                 : backing === "read"
                   ? nativeUnread
-                  : snapshots().at(-1).params.readState,
+                  : backing === "ack"
+                    ? undefined
+                    : snapshots().at(-1).params.readState,
           });
-        }
-
-        if (backing === "ack") setBackingState(nativeUnread);
-        const mark = await call(WORKER_A, "autonomy_acknowledge", acknowledged);
-        if (projects) {
-          expect(mark).toMatchObject({ markedRead: cleared });
-          if (backing !== undefined)
-            expect(
-              snapshots().at(-1).params.readState.firstUnread,
-            ).toMatchObject({ type: "turn" });
-          else if (cleared)
-            expect(snapshots().at(-1).params.readState.firstUnread).toBeNull();
-          else
-            expect(snapshots().at(-1).params.readState.firstUnread).toEqual({
-              type: "threadStart",
-            });
         } else {
-          expect(mark).toMatchObject({ outcome: "rejected" });
           expect(snapshots()).toHaveLength(0);
         }
 
@@ -578,15 +568,6 @@ describe("connectClaudeThreads", () => {
             );
             expect(JSON.parse(String(read))).toMatchObject({
               result: { readState: { firstUnread: { type: "threadStart" } } },
-            });
-            expect(
-              await restored.call(
-                WORKER_A,
-                "autonomy_acknowledge",
-                acknowledged,
-              ),
-            ).toMatchObject({
-              outcome: "rejected",
             });
           } finally {
             restored.threads.closeAll();
@@ -632,6 +613,7 @@ const orchestration = async (autonomyStatePath?: string) => {
   let sequence = 0;
   let child = 0;
   let backingState: object | undefined;
+  let backingReads = 0;
   let historyGate:
     | { promise: Promise<void>; release: () => void; awaited: boolean }
     | undefined;
@@ -654,13 +636,16 @@ const orchestration = async (autonomyStatePath?: string) => {
     },
     request: async (method, params, options) => {
       if (method === "model/list") return Result.ok(MODELS);
-      if (method === "thread/read")
+      if (method === "thread/read") {
+        backingReads++;
         return Result.ok({
           readState: backingState ?? {
             revision: `initial:${(params as { threadId: string }).threadId}`,
             firstUnread: null,
           },
         });
+      }
+
       if (method !== "mcpServer/tool/call") return Result.ok({});
       options.guardWrite?.(() => {});
       const entry = params as {
@@ -705,6 +690,7 @@ const orchestration = async (autonomyStatePath?: string) => {
     sessions,
     calls,
     sent,
+    backingReads: () => backingReads,
     setBackingState: (state: object) => {
       backingState = state;
     },

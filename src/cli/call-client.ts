@@ -88,14 +88,9 @@ export const callV1 = async (
       message: `the bridge does not offer ${call.tool}`,
     };
 
-  // A newer CLI can send a completion through an older bridge as an ordinary
-  // event. The optional badge cleanup must not interfere with receipt.
+  // Bridges before completion support refuse the retired completedResult flag.
   const args = { ...call.arguments };
-  if (
-    call.tool === "autonomy_event" &&
-    !offered.operations.includes("autonomy_acknowledge")
-  )
-    delete args.completedResult;
+  if (call.tool === "autonomy_event") delete args.completedResult;
 
   const answer = await requestLine(
     path,

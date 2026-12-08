@@ -1,6 +1,7 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
+import type { ResultOrigin } from "../../infra/autonomy.boundary.ts";
 import type { CloudLinkReservations } from "../../infra/cloud-links.ts";
 import type {
   ServerRequest,
@@ -10,7 +11,7 @@ import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
 import { autonomousCall, autonomousCreateCheck } from "./autonomous-calls.ts";
-import { acknowledgeResult, captureResultTurn } from "./autonomous-results.ts";
+import { markDeliveredTurnRead } from "./autonomous-results.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -94,6 +95,8 @@ export const createCallGateway = ({
   const creates = createSerialQueue();
   // Kept per thread, so an unknown write stops later writes from the same thread.
   const links = new Map<string, Link>();
+  // The event a thread delivered in its running turn; a bridge restart drops it and keeps the unread mark.
+  const delivered = new Map<string, ResultOrigin>();
 
   const resultRequest: ServerRequest = (method, params, options) => {
     const projected = projectedReadState?.query(method, params);
@@ -153,7 +156,6 @@ export const createCallGateway = ({
     const { threadId, tool, arguments: args } = call.data;
 
     if (
-      tool === "autonomy_acknowledge" ||
       tool === "autonomy_event" ||
       tool === "autonomy_continue" ||
       tool === "autonomy_delegate"
@@ -163,43 +165,6 @@ export const createCallGateway = ({
           version: PROTOCOL_VERSION,
           outcome: "not_sent",
           message: "autonomy unavailable on this bridge",
-        };
-
-      if (tool === "autonomy_acknowledge")
-        return {
-          version: PROTOCOL_VERSION,
-          ...(await acknowledgeResult(
-            resultRequest,
-            autonomyStatePath,
-            threadId,
-            args,
-            async (source, revision, turn, firstUnreadTurnId) => {
-              if (!projectedReadState?.owns(source)) return undefined;
-              // A native unread may have been recorded while Harnexus was
-              // closed. The projected receipt must never overwrite it.
-              const backing = await request(
-                "thread/read",
-                { threadId: source },
-                { timeoutMs: 1_000 },
-              );
-              if (
-                backing.isErr() ||
-                !projectedReadState.isBackingRead(source, backing.value)
-              )
-                return false;
-
-              return (
-                projectedReadState.acknowledge(
-                  source,
-                  threadId,
-                  args,
-                  revision,
-                  turn,
-                  firstUnreadTurnId,
-                ) ?? false
-              );
-            },
-          )),
         };
 
       const kind =
@@ -218,11 +183,7 @@ export const createCallGateway = ({
           args,
           async (action, input) =>
             structured(await run(threadId, action, input)),
-          kind === "event" &&
-            args.completedResult === true &&
-            (!isClaudeThread(threadId) || projectedReadState?.owns(threadId))
-            ? await captureResultTurn(resultRequest, threadId)
-            : undefined,
+          (event) => delivered.set(threadId, event),
         )),
       };
     }
@@ -393,8 +354,61 @@ export const createCallGateway = ({
     },
   });
 
+  // A new turn forgets the event, so only the delivering turn is cleared.
+  const turnChanged = (method: string, params: unknown) => {
+    if (
+      (method !== "turn/started" && method !== "turn/completed") ||
+      !isObject(params) ||
+      typeof params.threadId !== "string"
+    )
+      return;
+    const source = params.threadId;
+    const event = delivered.get(source);
+    if (event === undefined || autonomyStatePath === undefined) return;
+    delivered.delete(source);
+    const turn = params.turn;
+    if (
+      method !== "turn/completed" ||
+      !isObject(turn) ||
+      turn.status !== "completed" ||
+      typeof turn.id !== "string"
+    )
+      return;
+
+    return markDeliveredTurnRead(
+      resultRequest,
+      autonomyStatePath,
+      event,
+      turn.id,
+      async (revision, firstUnreadTurnId, expected) => {
+        if (!projectedReadState?.owns(source)) return undefined;
+        // A native unread may have been recorded while Harnexus was closed, so the projected receipt never overwrites it.
+        const backing = await request(
+          "thread/read",
+          { threadId: source },
+          { timeoutMs: 1_000 },
+        );
+        if (
+          backing.isErr() ||
+          !projectedReadState.isBackingRead(source, backing.value)
+        )
+          return false;
+
+        return (
+          projectedReadState.markDeliveredRead(
+            event,
+            expected,
+            revision,
+            firstUnreadTurnId,
+          ) ?? false
+        );
+      },
+    );
+  };
+
   return {
     handle: async (line: string) => JSON.stringify(await handle(line)),
+    turnChanged,
   };
 };
 
@@ -517,7 +531,6 @@ const BASE_V1 = [...TOOLS, "cloud_open"] as const;
 export const TOOLS_V1 = [
   ...BASE_V1,
   "autonomy_event",
-  "autonomy_acknowledge",
   "autonomy_continue",
   "autonomy_delegate",
 ] as const;

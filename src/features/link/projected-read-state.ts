@@ -1,11 +1,12 @@
 import { z } from "zod";
 
 import {
-  acknowledgeProjectedState,
+  type ResultOrigin,
   type ResultTurn,
   enrollProjectedReadState,
   finishProjectedTurn,
   listProjectedStates,
+  markProjectedResultRead,
   markProjectedState,
   readProjectedState,
   suspendProjectedReadState,
@@ -254,14 +255,13 @@ export const createProjectedReadState = ({
         };
   };
 
-  const acknowledge = (
-    source: string,
-    receiver: string,
-    data: unknown,
-    revision: string,
+  const markDeliveredRead = (
+    event: ResultOrigin,
     expected: ResultTurn,
+    revision: string,
     firstUnreadTurnId: string,
   ) => {
+    const source = event.sourceThreadId;
     if (!state(source)) return unavailable.has(source) ? false : undefined;
     const current = latest(source);
     if (
@@ -272,10 +272,9 @@ export const createProjectedReadState = ({
     )
       return false;
 
-    const result = acknowledgeProjectedState(
+    const result = markProjectedResultRead(
       path,
-      receiver,
-      data,
+      event,
       revision,
       firstUnreadTurnId,
     );
@@ -343,7 +342,7 @@ export const createProjectedReadState = ({
     prepare,
     observeTurn,
     query,
-    acknowledge,
+    markDeliveredRead,
     update,
     seeNativeReadState,
     owns: (id: string) => state(id) !== null,

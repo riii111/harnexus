@@ -111,6 +111,7 @@ type RouterThreads = Pick<
 
 type RouterDeps = {
   projectedReadState?: ProjectedReadState;
+  turnChanged?: (method: string, params: unknown) => unknown;
   turns: Turns;
   threads: RouterThreads;
   log: (event: RouteEvent) => void;
@@ -158,6 +159,7 @@ export const createRouter = ({
   revert,
   sideChats,
   projectedReadState,
+  turnChanged,
 }: RouterDeps) => {
   const pending = new Map<AppRequest["id"], Pending>();
   const compatibility = createCompatibility(log);
@@ -686,13 +688,18 @@ export const createRouter = ({
       pending.size === 0 &&
       !line.includes(SETTINGS_UPDATED) &&
       (projectedReadState === undefined ||
-        !line.includes("thread/readState/changed"))
+        !line.includes("thread/readState/changed")) &&
+      (turnChanged === undefined ||
+        (!line.includes('"turn/started"') &&
+          !line.includes('"turn/completed"')))
     )
       return line;
     const message = parseMessage(line);
     if (message === null) return line;
     if (message.method === "thread/readState/changed")
       projectedReadState?.seeNativeReadState(message.params);
+    if (typeof message.method === "string")
+      void turnChanged?.(message.method, message.params);
     if (message.method === SETTINGS_UPDATED) {
       return responses.rewriteSettingsUpdated(message) ?? line;
     }

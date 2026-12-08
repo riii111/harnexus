@@ -330,6 +330,8 @@ export const connectClaudeThreads = ({
       }
 
       projectedReadState?.observeTurn(message, historyId);
+      if (isObject(message) && typeof message.method === "string")
+        void callGateway.turnChanged(message.method, message.params);
       send(message);
     },
     log,
@@ -387,7 +389,10 @@ export const connectClaudeThreads = ({
     claudeModels,
     effortRule,
     subagents: subagentRequests,
-    ...(projectedReadState !== undefined && { projectedReadState }),
+    ...(projectedReadState !== undefined && {
+      projectedReadState,
+      turnChanged: callGateway.turnChanged,
+    }),
     revert: createRevertRequests({
       store,
       threads,

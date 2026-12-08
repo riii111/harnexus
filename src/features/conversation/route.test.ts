@@ -2136,6 +2136,37 @@ describe("a Claude thread with a running turn", () => {
   });
 });
 
+describe("turn changes from the server", () => {
+  test("hands a Codex thread's turn start and completion to the autonomy gateway unchanged", async () => {
+    const seen: [string, unknown][] = [];
+    const { router } = setup([], {
+      turnChanged: (method, params) => seen.push([method, params]),
+    });
+    const started = encode({
+      method: "turn/started",
+      params: {
+        threadId: "th-codex",
+        turn: { id: "t1", status: "inProgress" },
+      },
+    });
+    const completed = encode({
+      method: "turn/completed",
+      params: { threadId: "th-codex", turn: { id: "t1", status: "completed" } },
+    });
+
+    expect(await router.fromServer(started)).toEqual(started);
+    expect(await router.fromServer(completed)).toEqual(completed);
+    expect(seen.map(([method]) => method)).toEqual([
+      "turn/started",
+      "turn/completed",
+    ]);
+    expect(seen[1]?.[1]).toEqual({
+      threadId: "th-codex",
+      turn: { id: "t1", status: "completed" },
+    });
+  });
+});
+
 const idleThread = (id: number) =>
   encode({
     id,
@@ -2693,8 +2724,10 @@ const setup = (
     injected = [],
     mainThread = CODEX_MAIN_TURNS,
     cloudThreads = [],
+    turnChanged,
   }: {
     cloudThreads?: string[];
+    turnChanged?: (method: string, params: unknown) => unknown;
     records?: Record<string, SessionMessage[] | "unreadable">;
     injected?: Injected[];
     mainThread?: object[] | "unreadable";
@@ -2777,6 +2810,7 @@ const setup = (
     send: (message) => sent.push(message),
   });
   const router = createRouter({
+    ...(turnChanged !== undefined && { turnChanged }),
     turns: {
       adoptFork: (threadId, thread, sourceId) => {
         calls.push(["adoptFork", threadId, thread, sourceId]);
