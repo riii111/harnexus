@@ -829,7 +829,7 @@ describe("autonomy recovery", () => {
 const completedTurn = (
   status = "completed",
   turnId = "result-turn",
-  extraItems: object[] = [],
+  extraItems: readonly object[] = [],
   assignment: object = {
     type: "functionCallOutput",
     id: "assignment",

@@ -174,22 +174,18 @@ export const createCallGateway = ({
             ? "continue"
             : "delegate";
 
-      const answer = await autonomousCall(
-        autonomyStatePath,
-        kind,
-        threadId,
-        args,
-        async (action, input) => structured(await run(threadId, action, input)),
-      );
-      if (kind === "event" && answer.outcome === "done")
-        delivered.set(threadId, {
+      return {
+        version: PROTOCOL_VERSION,
+        ...(await autonomousCall(
+          autonomyStatePath,
           kind,
-          threadId: String(args.parentThreadId ?? args.threadId),
-          generation: String(args.generation),
-          sourceThreadId: threadId,
-          eventId: String(args.eventId),
-        });
-      return { version: PROTOCOL_VERSION, ...answer };
+          threadId,
+          args,
+          async (action, input) =>
+            structured(await run(threadId, action, input)),
+          (event) => delivered.set(threadId, event),
+        )),
+      };
     }
 
     const answer =

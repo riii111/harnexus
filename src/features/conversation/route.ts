@@ -689,7 +689,9 @@ export const createRouter = ({
       !line.includes(SETTINGS_UPDATED) &&
       (projectedReadState === undefined ||
         !line.includes("thread/readState/changed")) &&
-      (turnChanged === undefined || !line.includes('"turn/'))
+      (turnChanged === undefined ||
+        (!line.includes('"turn/started"') &&
+          !line.includes('"turn/completed"')))
     )
       return line;
     const message = parseMessage(line);
