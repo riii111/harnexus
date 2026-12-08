@@ -6,7 +6,7 @@ import { callV1, EXIT, exitOf } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|acknowledge|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -37,7 +37,6 @@ export const runAutonomy = async (
       "bind",
       "recover",
       "event",
-      "acknowledge",
       "continue",
       "delegate",
     ].includes(op)
@@ -56,12 +55,7 @@ export const runAutonomy = async (
   if (!isObject(input))
     return failed("invalid", "expected one JSON object on stdin");
 
-  if (
-    op === "event" ||
-    op === "acknowledge" ||
-    op === "continue" ||
-    op === "delegate"
-  ) {
+  if (op === "event" || op === "continue" || op === "delegate") {
     const answer = await callV1(deps.env, {
       threadId: thread,
       tool: "autonomy_" + op,
