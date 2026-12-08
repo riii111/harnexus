@@ -287,6 +287,19 @@ export const lifecycle = (
     };
   });
 
+// The active registrations whose current generation bound this source.
+export const parentsOf = (statePath: string, source: string) =>
+  withStore(statePath, (db) => ({
+    value: db
+      .query<Stored, [string]>(
+        `SELECT r.* FROM registrations r JOIN sources s
+        ON s.parent=r.threadId AND s.generation=r.generation
+        WHERE r.active=1 AND s.source=? AND s.child=0 ORDER BY r.threadId`,
+      )
+      .all(source)
+      .map(describe),
+  }));
+
 type DeliveryKey = [parent: string, generation: string, eventId: string];
 type Receipt = {
   caller: string;

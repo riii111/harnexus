@@ -14,7 +14,7 @@ import {
   readObserverSetting,
   requestObserver,
   serveObserverInbox,
-  writeObserverSetting,
+  updateObserverSetting,
 } from "./observer-inbox.boundary.ts";
 
 let stateDir: string;
@@ -48,16 +48,28 @@ const serve = async (
 describe("observer setting", () => {
   test("is off until it is switched on, and off again once switched off", async () => {
     const initial = await readObserverSetting(stateDir);
-    await writeObserverSetting(stateDir, true);
+    await switchTo(true);
     const enabled = await readObserverSetting(stateDir);
-    await writeObserverSetting(stateDir, false);
+    await switchTo(false);
     const disabled = await readObserverSetting(stateDir);
 
     expect([initial, enabled, disabled].map((read) => read.unwrap())).toEqual([
-      { enabled: false },
-      { enabled: true },
-      { enabled: false },
+      { enabled: false, observers: [] },
+      { enabled: true, observers: [] },
+      { enabled: false, observers: [] },
     ]);
+  });
+
+  test("keeps the registered observers when the inbox is switched off", async () => {
+    await updateObserverSetting(stateDir, () => ({
+      enabled: true,
+      observers: ["dot"],
+    }));
+    await switchTo(false);
+
+    const read = await readObserverSetting(stateDir);
+
+    expect(read.unwrap()).toEqual({ enabled: false, observers: ["dot"] });
   });
 
   test("is off when its file is not a setting", async () => {
@@ -65,9 +77,12 @@ describe("observer setting", () => {
 
     const read = await readObserverSetting(stateDir);
 
-    expect(read.unwrap()).toEqual({ enabled: false });
+    expect(read.unwrap()).toEqual({ enabled: false, observers: [] });
   });
 });
+
+const switchTo = (enabled: boolean) =>
+  updateObserverSetting(stateDir, (setting) => ({ ...setting, enabled }));
 
 describe("observer inbox", () => {
   test("answers a request with the handler's line", async () => {

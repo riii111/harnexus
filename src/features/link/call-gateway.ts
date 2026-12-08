@@ -406,9 +406,27 @@ export const createCallGateway = ({
     );
   };
 
+  // An observer is no delegated child, so its event is not remembered for clearing an unread mark.
+  const deliverObserved = async (
+    source: string,
+    senderThreadId: string,
+    event: Record<string, unknown>,
+  ) =>
+    autonomyStatePath === undefined
+      ? { outcome: "not_sent", message: "autonomy unavailable on this bridge" }
+      : autonomousCall(
+          autonomyStatePath,
+          "event",
+          source,
+          event,
+          async (action, input) =>
+            structured(await run(senderThreadId, action, input)),
+        );
+
   return {
     handle: async (line: string) => JSON.stringify(await handle(line)),
     turnChanged,
+    deliverObserved,
   };
 };
 
