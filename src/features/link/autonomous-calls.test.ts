@@ -844,6 +844,8 @@ const setupCompletion = async ({
   beforeInput = undefined as object | undefined,
   legacyRetry = false,
   manualOrigin = false,
+  continued = false,
+  deferred = false,
 } = {}) => {
   const generation = await activate();
   const rig = wireFixture();
@@ -880,6 +882,31 @@ const setupCompletion = async ({
     );
   }
 
+  const launchPrompt = rig.sent[reviewer ? 1 : 0]?.params.arguments.prompt;
+  const olderAssignment = {
+    type: "functionCallOutput",
+    id: "initial-assignment",
+    name: "create_thread",
+    output: appDelegation(
+      launchPrompt,
+      reviewer ? "prompt" : "input",
+      receiver,
+    ),
+  };
+  if (continued) {
+    const next = rig.sent.length;
+    const continueWork = rig.call(receiver, "autonomy_continue", {
+      generation,
+      eventId: "continue-work",
+      threadId: sourceThreadId,
+      prompt: "Continue after review",
+      ...(reviewer && { parentThreadId: parent }),
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.ack(next);
+    expect(await continueWork).toMatchObject({ outcome: "done" });
+  }
+
   const before = rig.sent.length;
   const sending = rig.call(sourceThreadId, "autonomy_event", {
     ...input,
@@ -890,13 +917,17 @@ const setupCompletion = async ({
     method: "thread/turns/list",
     params: { threadId: sourceThreadId, limit: 1 },
   });
-  const launchPrompt = rig.sent[reviewer ? 1 : 0]?.params.arguments.prompt;
   const assignment = {
     type: "functionCallOutput",
     id: "assignment",
-    name: manualOrigin ? "send_message_to_thread" : "create_thread",
+    name:
+      manualOrigin || continued ? "send_message_to_thread" : "create_thread",
     output: appDelegation(
-      manualOrigin ? "Please follow up on yesterday's work" : launchPrompt,
+      manualOrigin
+        ? "Please follow up on yesterday's work"
+        : continued
+          ? rig.sent[before - 1]?.params.arguments.prompt
+          : launchPrompt,
       reviewer ? "prompt" : "input",
       receiver,
     ),
@@ -924,6 +955,9 @@ const setupCompletion = async ({
   });
   const eligible = !legacyRetry && !manualOrigin && beforeInput === undefined;
   expect(envelope.completedResult).toBe(eligible ? true : undefined);
+  expect(
+    forwarded?.params.arguments.prompt.includes("before stopping the grant"),
+  ).toBe(eligible);
 
   const accepted = {
     threadId: parent,
@@ -931,18 +965,25 @@ const setupCompletion = async ({
     sourceThreadId,
     eventId: input.eventId,
   };
-  await outcome(
-    rig.call(receiver, "autonomy_acknowledge", accepted),
-    "rejected",
-  );
-  rig.ack(before + 1);
-  expect(await sending).toMatchObject({
-    outcome: "done",
-    acknowledgement: "tool_only",
-  });
-  // A receipt on the send path does not touch unread state.
-  expect(rig.sent).toHaveLength(before + 2);
-  return { rig, accepted, receiver, before: before + 2 };
+  const settleDelivery = async () => {
+    rig.ack(before + 1);
+    expect(await sending).toMatchObject({
+      outcome: "done",
+      acknowledgement: "tool_only",
+    });
+    // A receipt on the send path does not touch unread state.
+    expect(rig.sent).toHaveLength(before + 2);
+  };
+
+  if (!deferred) await settleDelivery();
+  return {
+    rig,
+    accepted,
+    receiver,
+    before: before + 2,
+    olderAssignment,
+    settleDelivery,
+  };
 };
 
 describe("acknowledging autonomous child completions", () => {
@@ -1027,6 +1068,34 @@ describe("acknowledging autonomous child completions", () => {
     },
   );
 
+  test.each([
+    { active: true, end: "acknowledging after delivery" },
+    { active: false, end: "refusing after stop" },
+  ])("early acceptance waits before $end", async ({ active }) => {
+    const { rig, accepted, receiver, before, settleDelivery } =
+      await setupCompletion({ deferred: true });
+    const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+    await Bun.sleep(30);
+    expect(rig.sent).toHaveLength(before);
+    if (!active) await cli(parent, "stop", { generation: accepted.generation });
+    await settleDelivery();
+    if (active) {
+      await Bun.sleep(280);
+      expect(rig.sent.at(before)?.method).toBe("thread/read");
+      rig.respond(before, receipt({ type: "turn", turnId: "result-turn" }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      rig.respond(before + 1, completedTurn());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      rig.respond(before + 2, receipt(null));
+      expect(await call).toMatchObject({ outcome: "done", markedRead: true });
+    } else {
+      await outcome(call, "rejected");
+      expect(rig.sent).toHaveLength(before);
+    }
+
+    rig.finish();
+  });
+
   test("an already accepted result can wait for its own terminal turn", async () => {
     const { rig, accepted, receiver, before } = await setupCompletion();
     const call = rig.call(receiver, "autonomy_acknowledge", accepted);
@@ -1047,14 +1116,65 @@ describe("acknowledging autonomous child completions", () => {
   });
 
   test.each([
+    { prefix: "managed" },
+    { prefix: "manual" },
+    { prefix: "mixed generations" },
+    { prefix: "unavailable" },
+  ])(
+    "acknowledging a later result handles an unread suffix with $prefix history",
+    async ({ prefix }) => {
+      const { rig, accepted, receiver, before, olderAssignment } =
+        await setupCompletion({ continued: true });
+      const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+      rig.respond(before, receipt({ type: "turn", turnId: "older" }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(rig.sent.at(before + 1)).toMatchObject({
+        method: "thread/turns/list",
+        params: { limit: 16 },
+      });
+      const olderInputs =
+        prefix === "manual"
+          ? [{ type: "userMessage", id: "owner-question" }]
+          : [];
+      const foreign = {
+        ...olderAssignment,
+        id: "foreign-assignment",
+        output: olderAssignment.output.replace(
+          accepted.generation,
+          "another-generation",
+        ),
+      };
+      rig.respond(before + 1, {
+        data: [
+          ...completedTurn().data,
+          ...(prefix === "mixed generations"
+            ? completedTurn("completed", "middle", [], foreign).data
+            : []),
+          ...(prefix === "unavailable"
+            ? []
+            : completedTurn("completed", "older", olderInputs, olderAssignment)
+                .data),
+        ],
+      });
+      if (prefix === "managed") {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(rig.sent.at(before + 2)?.method).toBe("thread/readState/update");
+        rig.respond(before + 2, receipt(null));
+      }
+
+      expect(await call).toMatchObject({
+        outcome: "done",
+        markedRead: prefix === "managed",
+      });
+      expect(rig.sent).toHaveLength(before + (prefix === "managed" ? 3 : 2));
+      rig.finish();
+    },
+  );
+
+  test.each([
     {
       name: "explicitly unread",
       state: receipt({ type: "threadStart" }),
-      turns: completedTurn(),
-    },
-    {
-      name: "older unread",
-      state: receipt({ type: "turn", turnId: "older" }),
       turns: completedTurn(),
     },
     {
@@ -1098,9 +1218,10 @@ describe("acknowledging autonomous child completions", () => {
     const call = rig.call(receiver, "autonomy_acknowledge", accepted);
     rig.respond(before, state);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    rig.respond(before + 1, turns);
+    const checksTurn = rig.sent.at(before + 1)?.method === "thread/turns/list";
+    if (checksTurn) rig.respond(before + 1, turns);
     expect(await call).toMatchObject({ outcome: "done", markedRead: false });
-    expect(rig.sent).toHaveLength(before + 2);
+    expect(rig.sent).toHaveLength(before + (checksTurn ? 2 : 1));
     rig.finish();
   });
 

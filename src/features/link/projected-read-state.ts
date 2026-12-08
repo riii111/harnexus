@@ -12,7 +12,7 @@ import {
 } from "../../infra/autonomy.boundary.ts";
 import { codexVersion } from "../../infra/codex/protocol/versions.ts";
 import { isObject } from "../../lib/object.ts";
-import { readResultOrigin } from "./autonomous-results.ts";
+import { readResultOrigin, unreadTurnLimit } from "./autonomous-results.ts";
 
 const mark = z.object({
   threadId: z.string(),
@@ -41,7 +41,8 @@ export const createProjectedReadState = ({
 }) => {
   let requested = false;
   let enabled = false;
-  const live = new Map<string, Turn>();
+  const live = new Map<string, Turn[]>();
+  const latest = (threadId: string) => live.get(threadId)?.[0];
   const starting = new Set<string>();
   const unavailable = new Set<string>();
 
@@ -184,17 +185,23 @@ export const createProjectedReadState = ({
     const { threadId, turn, item, turnId } = message.params;
     if (typeof threadId !== "string") return;
     if (message.method === "turn/started") {
+      const current = state(threadId);
       if (
         !isObject(turn) ||
         typeof turn.id !== "string" ||
-        !(starting.has(threadId) || state(threadId))
+        !(starting.has(threadId) || current)
       )
         return;
-      live.set(threadId, { id: turn.id, status: "inProgress", items: [] });
+      const history =
+        current?.firstUnread?.type === "turn" ? live.get(threadId) : undefined;
+      live.set(threadId, [
+        { id: turn.id, status: "inProgress", items: [] },
+        ...(history ?? []).slice(0, unreadTurnLimit - 1),
+      ]);
       return;
     }
 
-    const current = live.get(threadId);
+    const current = latest(threadId);
     if (!current || current.status !== "inProgress") return;
     if (
       message.method === "item/completed" &&
@@ -239,7 +246,12 @@ export const createProjectedReadState = ({
     if (!saved) return undefined;
     return method === "thread/read"
       ? { readState: saved }
-      : { data: [live.get(params.threadId)].filter(Boolean) };
+      : {
+          data: (live.get(params.threadId) ?? []).slice(
+            0,
+            Number(params.limit),
+          ),
+        };
   };
 
   const acknowledge = (
@@ -248,9 +260,10 @@ export const createProjectedReadState = ({
     data: unknown,
     revision: string,
     expected: ResultTurn,
+    firstUnreadTurnId: string,
   ) => {
     if (!state(source)) return unavailable.has(source) ? false : undefined;
-    const current = live.get(source);
+    const current = latest(source);
     if (
       current?.id !== expected.id ||
       current.status !== "completed" ||
@@ -259,7 +272,13 @@ export const createProjectedReadState = ({
     )
       return false;
 
-    const result = acknowledgeProjectedState(path, receiver, data, revision);
+    const result = acknowledgeProjectedState(
+      path,
+      receiver,
+      data,
+      revision,
+      firstUnreadTurnId,
+    );
     if (!("value" in result) || !result.value) return false;
     publish(source, result.value);
     return true;

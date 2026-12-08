@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  completionDeliveryPending,
   type ResultSource,
   type ResultTurn,
   withAcknowledgedResult,
@@ -38,32 +39,31 @@ const readState = z.object({
 });
 const rpcTimeout = { timeoutMs: 1_000 };
 
-const latestTurn = async (request: ServerRequest, threadId: string) => {
+export const unreadTurnLimit = 16;
+
+const listTurns = async (
+  request: ServerRequest,
+  threadId: string,
+  limit: number,
+) => {
   const response = await request(
     "thread/turns/list",
-    { threadId, limit: 1, sortDirection: "desc", itemsView: "full" },
+    { threadId, limit, sortDirection: "desc", itemsView: "full" },
     rpcTimeout,
   );
-  if (response.isErr()) return undefined;
+  if (response.isErr()) return [];
 
   const parsed = turns.safeParse(response.value);
-  if (!parsed.success) return undefined;
+  return parsed.success ? parsed.data.data : [];
+};
 
-  const latest = parsed.data.data.at(0);
-  if (!latest) return undefined;
-
-  // Desktop represents external inputs as function call outputs. More can
-  // join the same active native turn without changing its id.
-  const inputs = latest.items.filter(
+const turnInput = (turn: z.infer<typeof turns>["data"][number]) => {
+  // Desktop can steer external inputs into an active turn without changing its id.
+  const inputs = turn.items.filter(
     (item) => item.type === "userMessage" || item.type === "functionCallOutput",
   );
   const input = inputs.length === 1 ? inputs[0] : undefined;
-  const inputId =
-    input?.type === "functionCallOutput" &&
-    (input.name === "create_thread" || input.name === "send_message_to_thread")
-      ? input.id
-      : undefined;
-  return { id: latest.id, status: latest.status, inputId, input };
+  return input?.type === "functionCallOutput" ? input : undefined;
 };
 
 const originContext = z.object({
@@ -112,12 +112,12 @@ export const captureResultTurn = async (
   request: ServerRequest,
   source: string,
 ): Promise<ResultSource | undefined> => {
-  const latest = await latestTurn(request, source);
-  if (latest?.status !== "inProgress" || latest.inputId === undefined)
-    return undefined;
+  const [latest] = await listTurns(request, source, 1);
+  if (latest?.status !== "inProgress") return undefined;
 
-  const origin = readResultOrigin(latest.input);
-  return origin && { id: latest.id, inputId: latest.inputId, origin };
+  const input = turnInput(latest);
+  const origin = readResultOrigin(input);
+  return input && origin && { id: latest.id, inputId: input.id, origin };
 };
 
 const skipped = (reason: string) => ({
@@ -135,23 +135,31 @@ export const acknowledgeResult = async (
     source: string,
     revision: string,
     turn: ResultTurn,
+    firstUnreadTurnId: string,
   ) => boolean | undefined | Promise<boolean | undefined>,
 ) => {
-  const accepted = withAcknowledgedResult(
-    path,
-    receiver,
-    data,
-    (source, turn) => ({
+  const deadline = Date.now() + 8_000;
+  const findCompletion = () =>
+    withAcknowledgedResult(path, receiver, data, (source, turn) => ({
       source,
       turn,
-    }),
-  );
+    }));
+  let accepted = findCompletion();
+
+  // The receiver can handle the result before the tool receipt settles or
+  // the child finishes its turn. Wait only for this exact receipt and turn.
+  while (
+    !("value" in accepted) &&
+    accepted.message === completionDeliveryPending
+  ) {
+    if (Date.now() >= deadline) return skipped(completionDeliveryPending);
+    await Bun.sleep(250);
+    accepted = findCompletion();
+  }
+
   if (!("value" in accepted)) return accepted;
 
   const { source, turn } = accepted.value;
-  // The receiver can accept before the sender's terminal message. Wait only
-  // for this exact turn, and never refresh a CAS after issuing the update.
-  const deadline = Date.now() + 8_000;
   for (;;) {
     const state = await request(
       "thread/read",
@@ -161,14 +169,22 @@ export const acknowledgeResult = async (
     if (state.isErr()) return skipped("read state unavailable");
 
     const snapshot = readState.safeParse(state.value);
-    const latest = await latestTurn(request, source);
-    if (latest?.id !== turn.id || latest.inputId !== turn.inputId)
-      return skipped("another turn or input is present");
     if (!snapshot.success) return skipped("read state unavailable");
 
     const { firstUnread, revision } = snapshot.data.readState;
     if (firstUnread?.type === "threadStart")
       return skipped("the thread was explicitly marked unread");
+
+    const needsHistory =
+      firstUnread?.type === "turn" && firstUnread.turnId !== turn.id;
+    const history = await listTurns(
+      request,
+      source,
+      needsHistory ? unreadTurnLimit : 1,
+    );
+    const [latest] = history;
+    if (latest?.id !== turn.id || turnInput(latest)?.id !== turn.inputId)
+      return skipped("another turn or input is present");
     if (latest?.status === "inProgress") {
       if (Date.now() >= deadline)
         return skipped("result turn did not complete within the wait");
@@ -176,12 +192,42 @@ export const acknowledgeResult = async (
       continue;
     }
 
-    // The native update clears the whole unread position, not a particular
-    // turn. Require this completed turn to be both earliest unread and latest.
-    if (latest?.status !== "completed" || firstUnread?.turnId !== turn.id)
-      return skipped("the result is not the only unread turn");
+    if (latest.status !== "completed" || firstUnread?.type !== "turn")
+      return skipped("no completed unread result");
 
-    const projected = await markProjected?.(source, revision, turn);
+    // Read-state updates clear the entire unread suffix. Prove any earlier
+    // unread turns belong to this one delegation before clearing the result.
+    const older: ResultSource["origin"][] = [];
+    if (needsHistory) {
+      const first = history.findIndex(
+        (entry) => entry.id === firstUnread.turnId,
+      );
+      if (first < 1) return skipped("the full unread history is unavailable");
+
+      for (const entry of history.slice(1, first + 1)) {
+        const origin = readResultOrigin(turnInput(entry));
+        if (entry.status !== "completed" || !origin)
+          return skipped("an earlier unread turn is not a managed completion");
+        older.push(origin);
+      }
+
+      const checked = withAcknowledgedResult(
+        path,
+        receiver,
+        data,
+        () => true,
+        older,
+      );
+      if (!("value" in checked))
+        return skipped("an earlier unread turn is not from this delegation");
+    }
+
+    const projected = await markProjected?.(
+      source,
+      revision,
+      turn,
+      firstUnread.turnId,
+    );
     if (projected !== undefined)
       return projected
         ? { outcome: "done" as const, markedRead: true }

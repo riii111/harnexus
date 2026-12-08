@@ -173,7 +173,7 @@ export const createCallGateway = ({
             autonomyStatePath,
             threadId,
             args,
-            async (source, revision, turn) => {
+            async (source, revision, turn, firstUnreadTurnId) => {
               if (!projectedReadState?.owns(source)) return undefined;
               // A native unread may have been recorded while Harnexus was
               // closed. The projected receipt must never overwrite it.
@@ -195,6 +195,7 @@ export const createCallGateway = ({
                   args,
                   revision,
                   turn,
+                  firstUnreadTurnId,
                 ) ?? false
               );
             },
