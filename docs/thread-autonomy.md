@@ -191,7 +191,8 @@ any other source:
 printf '%s\n' '{"generation":"<current>","sourceThreadId":"observer:dot"}' | harnexus autonomy bind
 ```
 
-The binding lasts for that generation only; after a restart, bind again.
+The binding lasts for that generation only; after a stop and a new start, bind
+the new generation again.
 
 ### Discover parents and deliver
 
