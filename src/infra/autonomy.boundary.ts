@@ -25,6 +25,12 @@ const delivery = z.strictObject({
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
 });
+const completion = delivery.extend({
+  completedResult: z.literal(true).optional(),
+});
+const acknowledgment = delivery
+  .pick({ threadId: true, generation: true, eventId: true })
+  .extend({ sourceThreadId: id });
 const continuation = delivery.extend({
   model: id.optional(),
   thinking: id.optional(),
@@ -44,7 +50,7 @@ const delegate = z.strictObject({
   arguments: z.record(z.string(), z.unknown()),
 });
 
-const callSchema = { event: delivery, delegate, continue: continuation };
+const callSchema = { event: completion, delegate, continue: continuation };
 export type Dispatch = keyof typeof callSchema;
 type Signature = {
   parentThreadId: string;
@@ -52,7 +58,20 @@ type Signature = {
   eventId: string;
   kind: Dispatch;
 };
-type Admission = Signature & { args: Record<string, unknown>; marker?: string };
+export type ResultTurn = { id: string; inputId: string };
+export type ResultSource = ResultTurn & {
+  origin: {
+    kind: Dispatch;
+    threadId: string;
+    generation: string;
+    sourceThreadId: string;
+    eventId: string;
+  };
+};
+type Admission = Signature & {
+  args: Record<string, unknown>;
+  marker?: string;
+};
 type ErrorAnswer = {
   outcome: "rejected" | "invalid" | "tool_error" | "unknown";
   message: string;
@@ -99,6 +118,15 @@ CREATE TABLE IF NOT EXISTS delegate_handoffs (
  parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL, child TEXT,
  PRIMARY KEY(parent, generation, eventId),
  UNIQUE(parent, generation, child)
+);
+CREATE TABLE IF NOT EXISTS completed_results (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ recipient TEXT NOT NULL, turn TEXT NOT NULL,
+ PRIMARY KEY(parent, generation, eventId)
+);
+CREATE TABLE IF NOT EXISTS projected_read_state (
+ threadId TEXT PRIMARY KEY, revision TEXT NOT NULL, firstUnread TEXT,
+ suspended INTEGER NOT NULL DEFAULT 0
 );`;
 
 const withStore = <T>(
@@ -365,6 +393,31 @@ const delegatedBy = (
   `)
     .get(parent, generation, child, caller) !== null;
 
+const isManagedResultInput = (
+  db: Database,
+  origin: ResultSource["origin"],
+  parent: string,
+  generation: string,
+  child: string,
+) => {
+  if (origin.threadId !== parent || origin.generation !== generation)
+    return false;
+  const receipt = readReceipt(db, [parent, generation, origin.eventId]);
+  if (
+    receipt?.outcome !== "done" ||
+    receipt.caller !== origin.sourceThreadId ||
+    receipt.kind !== origin.kind
+  )
+    return false;
+
+  if (receipt.kind === "delegate") return receipt.child === child;
+  // Continuation goes from the direct supervisor to their child; a review
+  // result can go in the opposite direction and resume the receiving worker.
+  return receipt.kind === "continue"
+    ? delegatedBy(db, parent, generation, child, receipt.caller)
+    : delegatedBy(db, parent, generation, receipt.caller, child);
+};
+
 const recoverChild = (
   db: Database,
   caller: string,
@@ -424,6 +477,7 @@ export const admit = (
   kind: Dispatch,
   callerThreadId: string,
   data: unknown,
+  resultTurn?: ResultSource,
 ): Answer<Admission> => {
   const input = callSchema[kind].safeParse(data);
   if (!id.safeParse(callerThreadId).success || !input.success)
@@ -436,7 +490,13 @@ export const admit = (
     body.parentThreadId ?? (kind === "event" ? targetThreadId : callerThreadId);
   if (parentThreadId === null)
     return invalid("an autonomy event needs a parent thread");
-  const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  // Badge cleanup is optional and a new CLI can strip it for an older bridge.
+  // Keep the original event identity across versions and exact not-sent retries.
+  const deliveryBody = { ...body };
+  if ("completedResult" in deliveryBody) delete deliveryBody.completedResult;
+  const hash = createHash("sha256")
+    .update(JSON.stringify(deliveryBody))
+    .digest("hex");
 
   return withStore<Admission>(statePath, (db) => {
     const key: DeliveryKey = [parentThreadId, generation, eventId];
@@ -530,6 +590,31 @@ export const admit = (
             );
     }
 
+    // Only a native turn from this active delegation qualifies; a manual
+    // message to a bound child is not itself an autonomous assignment.
+    const acknowledgedTurn =
+      resultTurn &&
+      !prior &&
+      "completedResult" in body &&
+      body.completedResult === true &&
+      targetThreadId !== null &&
+      delegatedBy(
+        db,
+        parentThreadId,
+        generation,
+        callerThreadId,
+        targetThreadId,
+      ) &&
+      isManagedResultInput(
+        db,
+        resultTurn.origin,
+        parentThreadId,
+        generation,
+        callerThreadId,
+      )
+        ? { id: resultTurn.id, inputId: resultTurn.inputId }
+        : undefined;
+
     const marker =
       kind === "delegate" ? `[harnexus-delegation:${randomUUID()}]` : undefined;
     const context = {
@@ -537,6 +622,7 @@ export const admit = (
       generation,
       sourceThreadId: callerThreadId,
       eventId,
+      ...(acknowledgedTurn && { completedResult: true }),
     };
     const instruction =
       "Before acting, verify this exact threadId and generation are still active. Never substitute the current generation for a stale event.";
@@ -566,6 +652,10 @@ export const admit = (
 
     if (prior) {
       db.run(
+        "DELETE FROM completed_results WHERE parent=? AND generation=? AND eventId=?",
+        key,
+      );
+      db.run(
         "DELETE FROM delegate_handoffs WHERE parent=? AND generation=? AND eventId=? AND child IS NULL",
         key,
       );
@@ -581,6 +671,16 @@ export const admit = (
         hash,
         "pending",
         Date.now(),
+      ]);
+    }
+
+    // A not-sent retry can run in a different source turn. Only the original
+    // delivery can carry a cleanup reference.
+    if (acknowledgedTurn) {
+      db.run("INSERT INTO completed_results VALUES (?,?,?,?,?)", [
+        ...key,
+        targetThreadId,
+        JSON.stringify(acknowledgedTurn),
       ]);
     }
 
@@ -679,4 +779,202 @@ export const beginWrite = <T>(
         key,
       );
     return { value: send() };
+  });
+
+// A receiver's acknowledgement is separate from the delivery tool's reply.
+// Reuse the grant/recipient check at the actual transport write boundary.
+export const withAcknowledgedResult = <T>(
+  statePath: string,
+  caller: string,
+  data: unknown,
+  handle: (source: string, turn: ResultTurn, db: Database) => T,
+): Answer<T> => {
+  const checked = acknowledgment.safeParse(data);
+  if (!checked.success)
+    return invalid(
+      "acknowledge needs threadId, generation, eventId and sourceThreadId",
+    );
+  const { threadId, generation, eventId, sourceThreadId } = checked.data;
+  const key: DeliveryKey = [threadId, generation, eventId];
+
+  return withStore(statePath, (db) => {
+    if (!isActiveGrant(db, key))
+      return rejected("inactive or stale generation");
+    const row = db
+      .query<{ turn: string }, [...DeliveryKey, string, string]>(`
+      SELECT r.turn FROM completed_results r JOIN deliveries d
+        USING (parent,generation,eventId)
+      WHERE r.parent=? AND r.generation=? AND r.eventId=?
+        AND r.recipient=? AND d.caller=? AND d.kind='event' AND d.outcome='done'
+    `)
+      .get(...key, caller, sourceThreadId);
+    if (!row)
+      return rejected(
+        "no delivered completion from this child to this receiver",
+      );
+    return {
+      value: handle(sourceThreadId, JSON.parse(row.turn) as ResultTurn, db),
+    };
+  });
+};
+
+type FirstUnread =
+  | { type: "turn"; turnId: string; historyId?: string }
+  | { type: "threadStart" }
+  | null;
+type ProjectedReceipt = { revision: string; firstUnread: FirstUnread };
+
+const projectedReceipt = (
+  db: Database,
+  threadId: string,
+): ProjectedReceipt | null => {
+  const row = db
+    .query<{ revision: string; firstUnread: string | null }, [string]>(
+      "SELECT revision,firstUnread FROM projected_read_state WHERE threadId=? AND suspended=0",
+    )
+    .get(threadId);
+  return (
+    row && {
+      revision: row.revision,
+      firstUnread: JSON.parse(row.firstUnread ?? "null") as FirstUnread,
+    }
+  );
+};
+
+export const enrollProjectedReadState = (
+  path: string,
+  child: string,
+  origin: ResultSource["origin"],
+) =>
+  withStore(path, (db) => {
+    const key: DeliveryKey = [
+      origin.threadId,
+      origin.generation,
+      origin.eventId,
+    ];
+    const receipt = readReceipt(db, key);
+    // Fresh projected children are known on the forwarded initial create,
+    // which may arrive before the app answers that create.
+    if (
+      origin.kind !== "delegate" ||
+      !isActiveGrant(db, key) ||
+      receipt?.kind !== "delegate" ||
+      !receipt.handedOff ||
+      receipt.caller !== origin.sourceThreadId ||
+      receipt.child !== child
+    )
+      return rejected("not a freshly bound projected child");
+    db.run(
+      "INSERT OR IGNORE INTO projected_read_state (threadId,revision,firstUnread) VALUES (?,?,NULL)",
+      [child, randomUUID()],
+    );
+    return { value: null };
+  });
+
+export const suspendProjectedReadState = (path: string, threadId: string) =>
+  withStore(path, (db) => {
+    db.run("UPDATE projected_read_state SET suspended=1 WHERE threadId=?", [
+      threadId,
+    ]);
+    return { value: null };
+  });
+
+export const readProjectedState = (path: string, threadId: string) =>
+  withStore(path, (db) => ({ value: projectedReceipt(db, threadId) }));
+
+export const listProjectedStates = (
+  path: string,
+  threadIds: readonly string[],
+) =>
+  withStore(path, (db) => ({
+    value: threadIds.flatMap((threadId) => {
+      const receipt = projectedReceipt(db, threadId);
+      return receipt ? [{ threadId, receipt }] : [];
+    }),
+  }));
+
+const writeProjectedState = (
+  db: Database,
+  threadId: string,
+  firstUnread: FirstUnread,
+) => {
+  const revision = randomUUID();
+  db.run(
+    "UPDATE projected_read_state SET revision=?,firstUnread=? WHERE threadId=?",
+    [revision, JSON.stringify(firstUnread), threadId],
+  );
+  return { revision, firstUnread };
+};
+
+export const finishProjectedTurn = (
+  path: string,
+  threadId: string,
+  turnId: string,
+  historyId?: string,
+) =>
+  withStore(path, (db) => {
+    const state = projectedReceipt(db, threadId);
+    return {
+      value:
+        state &&
+        writeProjectedState(
+          db,
+          threadId,
+          state.firstUnread ??
+            (historyId
+              ? { type: "turn", turnId, historyId }
+              : // The display id is not known after reload; keep unread without
+                // inventing a visible history position or enabling auto-clear.
+                { type: "threadStart" }),
+        ),
+    };
+  });
+
+const updateProjectedState = (
+  db: Database,
+  threadId: string,
+  revision: string,
+  firstUnread: FirstUnread,
+) => {
+  const state = projectedReceipt(db, threadId);
+  return {
+    value: {
+      state,
+      updated:
+        state?.revision === revision
+          ? writeProjectedState(db, threadId, firstUnread)
+          : null,
+    },
+  };
+};
+
+export const markProjectedState = (
+  path: string,
+  threadId: string,
+  revision: string,
+  unread: boolean,
+) =>
+  withStore(path, (db) =>
+    updateProjectedState(
+      db,
+      threadId,
+      revision,
+      unread ? { type: "threadStart" } : null,
+    ),
+  );
+
+export const acknowledgeProjectedState = (
+  path: string,
+  receiver: string,
+  data: unknown,
+  revision: string,
+) =>
+  withAcknowledgedResult(path, receiver, data, (threadId, turn, db) => {
+    const state = projectedReceipt(db, threadId);
+    if (
+      state?.firstUnread?.type !== "turn" ||
+      state.firstUnread.turnId !== turn.id
+    )
+      return null;
+    return updateProjectedState(db, threadId, revision, null).value.updated;
   });

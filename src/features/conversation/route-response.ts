@@ -1,5 +1,6 @@
 import type { EffortRule, ModelCatalog } from "../../infra/claude/models.ts";
 import { isObject } from "../../lib/object.ts";
+import type { ProjectedReadState } from "../link/projected-read-state.ts";
 import {
   type HistoryTurn,
   type LiveTurn,
@@ -47,6 +48,7 @@ export type Pending =
       history: ReturnType<History["load"]> | null;
     }
   | { kind: "childList"; params: Record<string, unknown> }
+  | { kind: "threadList" }
   | { kind: "threadEnd"; threadId: string; ended: ThreadEnd }
   | { kind: "threadRestore"; threadId: string };
 
@@ -64,6 +66,7 @@ export type ResponseEvent =
     };
 
 type Deps = {
+  projectedReadState?: ProjectedReadState;
   turns: {
     adoptFork: (
       threadId: string,
@@ -110,6 +113,7 @@ export const createServerResponses = ({
   claudeModels,
   effortRule,
   rememberCwd,
+  projectedReadState,
   log,
 }: Deps) => {
   const rewrite = (
@@ -126,13 +130,23 @@ export const createServerResponses = ({
     switch (request.kind) {
       case "initialize":
         compatibility.noteInitialized(result);
+        projectedReadState?.initialized(result);
         return line;
       case "modelList":
         return rewriteModelList(line, message, result);
+      case "threadList": {
+        const updated = withProjectedList(result);
+        return updated === result
+          ? line
+          : encode({ ...message, result: updated });
+      }
+
       case "childList":
         return encode({
           ...message,
-          result: subagents.withChildren(result, request.params),
+          result: withProjectedList(
+            subagents.withChildren(result, request.params),
+          ),
         });
       // A response that opens a Claude thread waits for its history, which holds back the server's later lines until it is read.
       case "threadRead":
@@ -147,6 +161,21 @@ export const createServerResponses = ({
         turns.restoreThread(request.threadId);
         return line;
     }
+  };
+
+  const withProjectedList = (result: Record<string, unknown>) => {
+    if (!projectedReadState || !Array.isArray(result.data)) return result;
+    const ids = (result.data as unknown[]).flatMap((item) =>
+      isObject(item) && typeof item.id === "string" ? [item.id] : [],
+    );
+    const nativeStates = isObject(result.readStates) ? result.readStates : {};
+    const states = projectedReadState.statesForApp(ids, nativeStates);
+    return Object.keys(states).length === 0
+      ? result
+      : {
+          ...result,
+          readStates: { ...nativeStates, ...states },
+        };
   };
 
   const rewriteModelList = (
@@ -169,10 +198,19 @@ export const createServerResponses = ({
     result: Record<string, unknown>,
     request: Extract<Pending, { kind: "threadRead" }>,
   ) => {
+    const currentResult = () => {
+      const readState = projectedReadState?.stateForApp(
+        request.threadId,
+        result.readState,
+      );
+      return readState ? { ...result, readState } : result;
+    };
+
     if (request.history === null) {
       const live = turns.liveTurnOf(request.threadId) !== null;
-      return live
-        ? encode({ ...message, result: withLiveStatus(result, live) })
+      const shown = currentResult();
+      return live || shown !== result
+        ? encode({ ...message, result: withLiveStatus(shown, live) })
         : line;
     }
 
@@ -183,13 +221,20 @@ export const createServerResponses = ({
         threadId: request.threadId,
         label: threadIdOf(result),
         message,
-        unreadable: () => line,
+        unreadable: () => {
+          const shown = currentResult();
+          return shown === result
+            ? line
+            : encode({ ...message, result: shown });
+        },
       },
       (shown) => ({
         excludeTurns: false,
         initialPage: false,
         picked: false,
-        result: withTurns(result, shown),
+        // The direct notification stream can update read state while we load
+        // saved history; read the receipt immediately before serializing.
+        result: withTurns(currentResult(), shown),
       }),
     );
   };

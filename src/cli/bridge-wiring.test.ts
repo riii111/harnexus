@@ -11,8 +11,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Result } from "better-result";
 
+import {
+  answer,
+  sdk,
+  success,
+} from "../features/conversation/testing/harness.ts";
 import { createCodexLink } from "../features/link/codex-link.ts";
 import { createDelegationWatch } from "../features/link/delegations.ts";
+import { lifecycle } from "../infra/autonomy.boundary.ts";
 import { createModelCatalog, effortRule } from "../infra/claude/models.ts";
 import {
   type ClaudeSessionSettings,
@@ -263,6 +269,335 @@ describe("connectClaudeThreads", () => {
     });
   });
 
+  test.each([
+    {
+      name: "clears an accepted projected result",
+      experimental: true,
+      supported: true,
+      manual: false,
+      cleared: true,
+    },
+    {
+      name: "keeps an explicit manual unread",
+      experimental: true,
+      supported: true,
+      manual: true,
+      cleared: false,
+    },
+    {
+      name: "keeps the old-client route untouched",
+      experimental: false,
+      supported: true,
+      manual: false,
+      cleared: false,
+    },
+    {
+      name: "keeps an older backend untouched despite experimentalApi",
+      experimental: true,
+      supported: false,
+      manual: false,
+      cleared: false,
+    },
+    {
+      name: "keeps native manual unread on a read after reopening",
+      experimental: true,
+      supported: true,
+      manual: false,
+      cleared: false,
+      backing: "read",
+    },
+    {
+      name: "keeps native manual read on a list after reopening",
+      experimental: true,
+      supported: true,
+      manual: false,
+      cleared: false,
+      backing: "list",
+    },
+    {
+      name: "checks native authority again before automatic read",
+      experimental: true,
+      supported: true,
+      manual: false,
+      cleared: false,
+      backing: "ack",
+    },
+  ])(
+    "$name through the same sidebar protocol",
+    async ({ experimental, supported, manual, cleared, backing }) => {
+      const projects = experimental && supported;
+      const path = join(dir, "isolated.json");
+      const begun = lifecycle(path, "start", WORKER_A, {
+        purpose: "Fixture",
+        scope: "Read only",
+        repositories: [],
+      });
+      if (!("value" in begun)) return expect.unreachable("no grant");
+      const { generation } = begun.value as { generation: string };
+      const {
+        threads,
+        sent,
+        sessions,
+        call,
+        calls,
+        setBackingState,
+        holdHistory,
+      } = await orchestration(path);
+      const fromApp = (frame: object) =>
+        threads.router.fromApp(Buffer.from(JSON.stringify(frame) + "\n"));
+      const fromServer = async (frame: object) =>
+        JSON.parse(
+          String(
+            await threads.router.fromServer(
+              Buffer.from(JSON.stringify(frame) + "\n"),
+            ),
+          ),
+        );
+
+      try {
+        await fromApp({
+          id: -1,
+          method: "initialize",
+          params: { capabilities: { experimentalApi: experimental } },
+        });
+        await fromServer({
+          id: -1,
+          result: {
+            userAgent: supported
+              ? "Codex Desktop/0.174.0-alpha.17"
+              : "Codex Desktop/0.162.0-alpha.17.2",
+          },
+        });
+        expect(
+          await call(WORKER_A, "autonomy_delegate", {
+            generation,
+            eventId: "launch",
+            arguments: { prompt: "work", target: TARGET, model: MODEL },
+          }),
+        ).toMatchObject({ outcome: "done", threadId: "child-1", bound: true });
+
+        await until(() => sessions.has("child-1"));
+        const child = sessions.get("child-1");
+        if (!child) return expect.unreachable("child has no Claude session");
+        await until(child.prompted);
+
+        const acknowledged = {
+          threadId: WORKER_A,
+          eventId: "final",
+          generation,
+          sourceThreadId: "child-1",
+        };
+        const report = {
+          threadId: WORKER_A,
+          eventId: "final",
+          generation,
+          prompt: "Final finding",
+          completedResult: true,
+        };
+        expect(await call("child-1", "autonomy_event", report)).toMatchObject({
+          outcome: "done",
+          acknowledgement: "tool_only",
+        });
+        expect(
+          String(calls.at(-1)?.arguments.prompt).includes(
+            '"completedResult":true',
+          ),
+        ).toBe(projects);
+
+        child.emit(sdk(answer("answer-1", "Finished")));
+        child.emit(sdk(success()));
+        await until(() =>
+          sent.some(
+            (m) =>
+              m.method === "turn/completed" && m.params.threadId === "child-1",
+          ),
+        );
+        const snapshots = () =>
+          sent.filter(
+            (m) =>
+              m.method === "thread/readState/changed" &&
+              m.params.threadId === "child-1",
+          );
+        const nativeUnread = {
+          revision: "native-manual",
+          firstUnread: { type: "threadStart" },
+        };
+        const nativeRead = {
+          revision: "native-marked-read",
+          firstUnread: null,
+        };
+        if (projects) {
+          const completion = snapshots().at(-1);
+          expect(completion.params.readState.firstUnread).toMatchObject({
+            type: "turn",
+          });
+          await fromApp({
+            id: -2,
+            method: "thread/read",
+            params: { threadId: "child-1" },
+          });
+          const read = await fromServer({
+            id: -2,
+            result: {
+              thread: { id: "child-1" },
+              readState: backing === "read" ? nativeUnread : null,
+            },
+          });
+          expect(read.result.readState).toEqual(
+            backing === "read" ? nativeUnread : completion.params.readState,
+          );
+          if (manual) {
+            const loading = holdHistory();
+            await fromApp({
+              id: -6,
+              method: "thread/read",
+              params: { threadId: "child-1", includeTurns: true },
+            });
+            const olderRead = fromServer({
+              id: -6,
+              result: { thread: { id: "child-1" }, readState: null },
+            });
+            await until(loading.waiting);
+            expect(
+              await fromApp({
+                id: -3,
+                method: "thread/readState/update",
+                params: {
+                  threadId: "child-1",
+                  operation: { type: "unread" },
+                  expectedRevision: read.result.readState.revision,
+                },
+              }),
+            ).toBeNull();
+            expect(snapshots().at(-1).params.readState.firstUnread).toEqual({
+              type: "threadStart",
+            });
+            loading.release();
+            expect((await olderRead).result.readState).toEqual(
+              snapshots().at(-1).params.readState,
+            );
+            await fromApp({
+              id: -5,
+              method: "thread/readState/update",
+              params: {
+                threadId: "child-1",
+                operation: { type: "read" },
+                expectedRevision: read.result.readState.revision,
+              },
+            });
+            expect(sent.at(-1)).toMatchObject({
+              id: -5,
+              error: {
+                code: -32600,
+                data: {
+                  reason: "readStateConflict",
+                  readState: { firstUnread: { type: "threadStart" } },
+                },
+              },
+            });
+          }
+
+          await fromApp({ id: -4, method: "thread/list", params: {} });
+          const other = {
+            revision: "native-version",
+            firstUnread: { type: "turn", turnId: "native-turn" },
+          };
+          const listed = await fromServer({
+            id: -4,
+            result: {
+              data: [{ id: "child-1" }, { id: "other" }],
+              readStates: {
+                other,
+                ...(backing === "list" && { "child-1": nativeRead }),
+                ...(backing === "read" && { "child-1": nativeUnread }),
+              },
+            },
+          });
+          expect(listed.result.readStates).toEqual({
+            other,
+            "child-1":
+              backing === "list"
+                ? nativeRead
+                : backing === "read"
+                  ? nativeUnread
+                  : snapshots().at(-1).params.readState,
+          });
+        }
+
+        if (backing === "ack") setBackingState(nativeUnread);
+        const mark = await call(WORKER_A, "autonomy_acknowledge", acknowledged);
+        if (projects) {
+          expect(mark).toMatchObject({ markedRead: cleared });
+          if (backing !== undefined)
+            expect(
+              snapshots().at(-1).params.readState.firstUnread,
+            ).toMatchObject({ type: "turn" });
+          else if (cleared)
+            expect(snapshots().at(-1).params.readState.firstUnread).toBeNull();
+          else
+            expect(snapshots().at(-1).params.readState.firstUnread).toEqual({
+              type: "threadStart",
+            });
+        } else {
+          expect(mark).toMatchObject({ outcome: "rejected" });
+          expect(snapshots()).toHaveLength(0);
+        }
+
+        if (manual) {
+          lifecycle(path, "stop", WORKER_A, { generation });
+          threads.closeAll();
+          const restored = await orchestration(path);
+          try {
+            const frame = (message: object) =>
+              Buffer.from(JSON.stringify(message) + "\n");
+            await restored.threads.router.fromApp(
+              frame({
+                id: -1,
+                method: "initialize",
+                params: { capabilities: { experimentalApi: true } },
+              }),
+            );
+            await restored.threads.router.fromServer(
+              frame({
+                id: -1,
+                result: { userAgent: "Codex Desktop/0.174.0-alpha.17" },
+              }),
+            );
+            await restored.threads.router.fromApp(
+              frame({
+                id: -2,
+                method: "thread/read",
+                params: { threadId: "child-1" },
+              }),
+            );
+            const read = await restored.threads.router.fromServer(
+              frame({
+                id: -2,
+                result: { thread: { id: "child-1" }, readState: null },
+              }),
+            );
+            expect(JSON.parse(String(read))).toMatchObject({
+              result: { readState: { firstUnread: { type: "threadStart" } } },
+            });
+            expect(
+              await restored.call(
+                WORKER_A,
+                "autonomy_acknowledge",
+                acknowledged,
+              ),
+            ).toMatchObject({
+              outcome: "rejected",
+            });
+          } finally {
+            restored.threads.closeAll();
+          }
+        }
+      } finally {
+        threads.closeAll();
+      }
+    },
+  );
+
   test("asks the server to rename a thread after the conversation picked with /resume", async () => {
     const requests: { method: string; params: unknown }[] = [];
     const sent: Sent[] = [];
@@ -288,7 +623,7 @@ describe("connectClaudeThreads", () => {
   });
 });
 
-const orchestration = async () => {
+const orchestration = async (autonomyStatePath?: string) => {
   const opened = await openThreadStore(join(dir, "orchestration.json"));
   if (opened.isErr()) return expect.unreachable(opened.error.message);
   const store = opened.value;
@@ -296,17 +631,38 @@ const orchestration = async () => {
   const calls: { tool: string; arguments: Record<string, unknown> }[] = [];
   let sequence = 0;
   let child = 0;
+  let backingState: object | undefined;
+  let historyGate:
+    | { promise: Promise<void>; release: () => void; awaited: boolean }
+    | undefined;
   const sent: Sent[] = [];
   const threads = connect(store, sent, {
+    ...(autonomyStatePath !== undefined && { autonomyStatePath }),
+    readSession: async () => {
+      if (historyGate) {
+        historyGate.awaited = true;
+        await historyGate.promise;
+      }
+
+      return Result.ok([]);
+    },
     listConversations: async () => Result.ok([]),
     startSession: async (settings) => {
       const claude = fakeClaude(SUBSCRIPTION);
       sessions.set(settings.threadId, claude);
       return startClaudeSession(settings, claude.runtime);
     },
-    request: async (method, params) => {
+    request: async (method, params, options) => {
       if (method === "model/list") return Result.ok(MODELS);
+      if (method === "thread/read")
+        return Result.ok({
+          readState: backingState ?? {
+            revision: `initial:${(params as { threadId: string }).threadId}`,
+            firstUnread: null,
+          },
+        });
       if (method !== "mcpServer/tool/call") return Result.ok({});
+      options.guardWrite?.(() => {});
       const entry = params as {
         threadId: string;
         tool: string;
@@ -349,6 +705,15 @@ const orchestration = async () => {
     sessions,
     calls,
     sent,
+    setBackingState: (state: object) => {
+      backingState = state;
+    },
+    holdHistory: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate = { promise, release: resolve, awaited: false };
+      historyGate = gate;
+      return { waiting: () => gate.awaited, release: gate.release };
+    },
     start: () =>
       threads.router.fromApp(
         Buffer.from(`${JSON.stringify(turnOf(++sequence, "coordinate"))}\n`),
@@ -360,7 +725,12 @@ const orchestration = async () => {
     ) =>
       JSON.parse(
         await threads.callGateway.handle(
-          JSON.stringify({ threadId, tool, arguments: args }),
+          JSON.stringify({
+            ...(autonomyStatePath !== undefined && { version: 1 }),
+            threadId,
+            tool,
+            arguments: args,
+          }),
         ),
       ),
   };
@@ -469,7 +839,11 @@ type ThreadsDeps = Parameters<typeof connectClaudeThreads>[0];
 const connect = (
   store: ThreadsDeps["store"],
   sent: Sent[],
-  deps: Pick<ThreadsDeps, "request" | "startSession" | "listConversations">,
+  deps: Pick<
+    ThreadsDeps,
+    "request" | "startSession" | "listConversations" | "autonomyStatePath"
+  > &
+    Partial<Pick<ThreadsDeps, "readSession">>,
 ) => {
   const catalog = createModelCatalog();
   return connectClaudeThreads({

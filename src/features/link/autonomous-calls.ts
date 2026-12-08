@@ -5,6 +5,7 @@ import {
   beginWrite,
   type Dispatch,
   recordFirstTurn,
+  type ResultSource,
   settle,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
@@ -64,8 +65,9 @@ export const autonomousCall = async (
     tool: "create_thread" | "send_message_to_thread",
     args: Record<string, unknown>,
   ) => Promise<CallResult>,
+  resultTurn?: ResultSource,
 ): Promise<CallResult> => {
-  const admitted = admit(path, op, callerThreadId, data);
+  const admitted = admit(path, op, callerThreadId, data, resultTurn);
   if (!("value" in admitted)) return admitted;
 
   const work = admitted.value;

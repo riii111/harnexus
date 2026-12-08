@@ -19,6 +19,7 @@ import { externalHistoryRecords } from "../features/conversation/external/histor
 import { createExternalRuntime } from "../features/conversation/external/runtime.ts";
 import {
   buildHistory,
+  historyTurnId,
   replayHistory,
 } from "../features/conversation/history/history.view.ts";
 import { createHistoryRequests } from "../features/conversation/history/request.ts";
@@ -37,6 +38,7 @@ import { fencedTransport } from "../features/link/autonomous-calls.ts";
 import { createCallGateway } from "../features/link/call-gateway.ts";
 import { createCodexLink } from "../features/link/codex-link.ts";
 import { createDelegationWatch } from "../features/link/delegations.ts";
+import { createProjectedReadState } from "../features/link/projected-read-state.ts";
 import type { CloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { startCloudSession } from "../infra/claude/cloud-new.boundary.ts";
 import {
@@ -58,6 +60,7 @@ import {
 import type { ThreadStore } from "../infra/thread-store.ts";
 import type { AdapterSettings } from "../lib/connection-settings.boundary.ts";
 import { resizeImage } from "../lib/image.boundary.ts";
+import { isObject } from "../lib/object.ts";
 
 type Runtime = Parameters<typeof createClaudeRuntime>[0];
 
@@ -137,6 +140,14 @@ export const connectClaudeThreads = ({
       cronRecord,
     });
   const threads = createThreadValues(store, log, effortRule);
+  const projectedReadState =
+    autonomyStatePath === undefined
+      ? undefined
+      : createProjectedReadState({
+          path: autonomyStatePath,
+          send,
+          isProjected: threads.isClaudeThread,
+        });
   const appThreads = createThreadRequests(request);
   const subagents = createSubagents({ send });
   const subagentRestore = createSubagentRestore({
@@ -191,6 +202,7 @@ export const connectClaudeThreads = ({
   });
   const callGateway = createCallGateway({
     ...(autonomyStatePath !== undefined && { autonomyStatePath }),
+    ...(projectedReadState !== undefined && { projectedReadState }),
     isClaudeThread: threads.isSavedClaudeThread,
     openLink,
     sessionLink: (threadId) => sessionLinks.get(threadId),
@@ -299,7 +311,27 @@ export const connectClaudeThreads = ({
     threads,
     runtime: createExternalRuntime(runtime, conversations),
     materializeThread: (threadId) => appThreads.inject(threadId, [THREAD_NOTE]),
-    send,
+    send: (message) => {
+      let historyId: string | undefined;
+      if (
+        isObject(message) &&
+        message.method === "turn/completed" &&
+        isObject(message.params)
+      ) {
+        const { threadId, turn } = message.params;
+        if (
+          typeof threadId === "string" &&
+          isObject(turn) &&
+          typeof turn.id === "string"
+        ) {
+          const record = runtime.recordOf(threadId, turn.id);
+          if (record) historyId = historyTurnId(record);
+        }
+      }
+
+      projectedReadState?.observeTurn(message, historyId);
+      send(message);
+    },
     log,
   });
   const history = createHistoryRequests({
@@ -355,6 +387,7 @@ export const connectClaudeThreads = ({
     claudeModels,
     effortRule,
     subagents: subagentRequests,
+    ...(projectedReadState !== undefined && { projectedReadState }),
     revert: createRevertRequests({
       store,
       threads,
