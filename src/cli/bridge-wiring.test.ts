@@ -334,8 +334,15 @@ describe("connectClaudeThreads", () => {
       });
       if (!("value" in begun)) return expect.unreachable("no grant");
       const { generation } = begun.value as { generation: string };
-      const { threads, sent, sessions, call, calls, setBackingState } =
-        await orchestration(path);
+      const {
+        threads,
+        sent,
+        sessions,
+        call,
+        calls,
+        setBackingState,
+        holdHistory,
+      } = await orchestration(path);
       const fromApp = (frame: object) =>
         threads.router.fromApp(Buffer.from(JSON.stringify(frame) + "\n"));
       const fromServer = async (frame: object) =>
@@ -440,6 +447,17 @@ describe("connectClaudeThreads", () => {
             backing === "read" ? nativeUnread : completion.params.readState,
           );
           if (manual) {
+            const loading = holdHistory();
+            await fromApp({
+              id: -6,
+              method: "thread/read",
+              params: { threadId: "child-1", includeTurns: true },
+            });
+            const olderRead = fromServer({
+              id: -6,
+              result: { thread: { id: "child-1" }, readState: null },
+            });
+            await until(loading.waiting);
             expect(
               await fromApp({
                 id: -3,
@@ -454,6 +472,10 @@ describe("connectClaudeThreads", () => {
             expect(snapshots().at(-1).params.readState.firstUnread).toEqual({
               type: "threadStart",
             });
+            loading.release();
+            expect((await olderRead).result.readState).toEqual(
+              snapshots().at(-1).params.readState,
+            );
             await fromApp({
               id: -5,
               method: "thread/readState/update",
@@ -610,9 +632,20 @@ const orchestration = async (autonomyStatePath?: string) => {
   let sequence = 0;
   let child = 0;
   let backingState: object | undefined;
+  let historyGate:
+    | { promise: Promise<void>; release: () => void; awaited: boolean }
+    | undefined;
   const sent: Sent[] = [];
   const threads = connect(store, sent, {
     ...(autonomyStatePath !== undefined && { autonomyStatePath }),
+    readSession: async () => {
+      if (historyGate) {
+        historyGate.awaited = true;
+        await historyGate.promise;
+      }
+
+      return Result.ok([]);
+    },
     listConversations: async () => Result.ok([]),
     startSession: async (settings) => {
       const claude = fakeClaude(SUBSCRIPTION);
@@ -674,6 +707,12 @@ const orchestration = async (autonomyStatePath?: string) => {
     sent,
     setBackingState: (state: object) => {
       backingState = state;
+    },
+    holdHistory: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const gate = { promise, release: resolve, awaited: false };
+      historyGate = gate;
+      return { waiting: () => gate.awaited, release: gate.release };
     },
     start: () =>
       threads.router.fromApp(
@@ -803,7 +842,8 @@ const connect = (
   deps: Pick<
     ThreadsDeps,
     "request" | "startSession" | "listConversations" | "autonomyStatePath"
-  >,
+  > &
+    Partial<Pick<ThreadsDeps, "readSession">>,
 ) => {
   const catalog = createModelCatalog();
   return connectClaudeThreads({

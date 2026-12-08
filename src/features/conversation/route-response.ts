@@ -198,15 +198,19 @@ export const createServerResponses = ({
     result: Record<string, unknown>,
     request: Extract<Pending, { kind: "threadRead" }>,
   ) => {
-    const readState = projectedReadState?.stateForApp(
-      request.threadId,
-      result.readState,
-    );
-    const shownResult = readState ? { ...result, readState } : result;
+    const currentResult = () => {
+      const readState = projectedReadState?.stateForApp(
+        request.threadId,
+        result.readState,
+      );
+      return readState ? { ...result, readState } : result;
+    };
+
     if (request.history === null) {
       const live = turns.liveTurnOf(request.threadId) !== null;
-      return live || readState
-        ? encode({ ...message, result: withLiveStatus(shownResult, live) })
+      const shown = currentResult();
+      return live || shown !== result
+        ? encode({ ...message, result: withLiveStatus(shown, live) })
         : line;
     }
 
@@ -217,13 +221,20 @@ export const createServerResponses = ({
         threadId: request.threadId,
         label: threadIdOf(result),
         message,
-        unreadable: () => line,
+        unreadable: () => {
+          const shown = currentResult();
+          return shown === result
+            ? line
+            : encode({ ...message, result: shown });
+        },
       },
       (shown) => ({
         excludeTurns: false,
         initialPage: false,
         picked: false,
-        result: withTurns(shownResult, shown),
+        // The direct notification stream can update read state while we load
+        // saved history; read the receipt immediately before serializing.
+        result: withTurns(currentResult(), shown),
       }),
     );
   };
