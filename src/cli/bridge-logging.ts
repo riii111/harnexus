@@ -29,6 +29,7 @@ import {
   type ObservationEvent,
   serializeObservationEvent,
 } from "../infra/codex/transport/observe.ts";
+import type { serveObserverInbox } from "../infra/observer-inbox.boundary.ts";
 import type { openThreadStore } from "../infra/thread-store.ts";
 import {
   type loadCallSocketPath,
@@ -63,6 +64,8 @@ type LogEvent =
   | { event: "bridge_signaled"; signal: Signal }
   | { event: "call_socket_listening" }
   | { event: "call_socket_unavailable"; reason: CallSocketFailure }
+  | { event: "observer_inbox_listening" }
+  | { event: "observer_inbox_unavailable"; reason: ObserverInboxFailure }
   | ObservationEvent
   | ClaudeLogEvent
   | CloudLogEvent
@@ -70,6 +73,10 @@ type LogEvent =
   | { event: "external_state_unavailable" }
   | { event: "side_chat_state_unavailable" }
   | RouteEvent;
+
+type ObserverInboxFailure = InferErr<
+  Awaited<ReturnType<typeof serveObserverInbox>>
+>["_tag"];
 
 type CallSocketFailure =
   | InferErr<ReturnType<typeof loadStatePath>>["_tag"]
@@ -165,6 +172,7 @@ const serializeLogEvent = (entry: LogEvent) => {
     case "compatibility_report_failed":
     case "server_closed":
     case "call_socket_listening":
+    case "observer_inbox_listening":
       return { event: entry.event };
     case "bridge_startup_failed":
     case "bridge_failed":
@@ -180,6 +188,7 @@ const serializeLogEvent = (entry: LogEvent) => {
     case "claude_models_unavailable":
     case "connection_settings_unavailable":
     case "call_socket_unavailable":
+    case "observer_inbox_unavailable":
       return { event: entry.event, reason: entry.reason };
     case "claude_models_loaded":
       return { event: entry.event, count: entry.count };

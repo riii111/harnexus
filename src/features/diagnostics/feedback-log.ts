@@ -79,6 +79,8 @@ const STARTUP_EVENTS = new Set([
   "claude_unavailable",
   "call_socket_listening",
   "call_socket_unavailable",
+  "observer_inbox_listening",
+  "observer_inbox_unavailable",
   "log_file_unavailable",
 ]);
 
