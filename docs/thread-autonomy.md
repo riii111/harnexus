@@ -100,9 +100,15 @@ After checking and accepting that result, its direct receiver can pass
 `{threadId,generation,sourceThreadId,eventId}` from the envelope to
 `harnexus autonomy acknowledge`. The bridge tries to clear the child's
 sidebar unread mark through the native app server's read-state revision.
-It clears only when the recorded turn finished successfully and is both the
-first unread and the latest turn, with only its original delegated input. Manual unread marks, unrelated results, a stopped grant, and an
-unsupported app keep their marks.
+Acknowledge before stopping the grant, and only after deciding that the
+result has been handled. If the result delivery or child's turn is still
+finishing, the bridge waits briefly before trying to clear the unread mark.
+The recorded result must be the latest successfully
+completed turn and have only its original delegated input. An earlier unread
+turn may be cleared with it only when the bridge can verify the whole unread
+suffix belongs to this delegation (for example, waiting for review before
+finishing). It inspects at most 16 turns; missing history, manual input or
+unread marks, unrelated turns, and unsupported apps leave the badge in place.
 Native turns use the app server's receipt. For newly delegated threads
 whose turns Harnexus projects, the bridge supplies the same read-state
 protocol on compatible Desktop connections and saves its receipt with the
