@@ -609,7 +609,7 @@ const orchestration = async (autonomyStatePath?: string) => {
   const calls: { tool: string; arguments: Record<string, unknown> }[] = [];
   let sequence = 0;
   let child = 0;
-  let backingState: object = { revision: "initial", firstUnread: null };
+  let backingState: object | undefined;
   const sent: Sent[] = [];
   const threads = connect(store, sent, {
     ...(autonomyStatePath !== undefined && { autonomyStatePath }),
@@ -622,7 +622,12 @@ const orchestration = async (autonomyStatePath?: string) => {
     request: async (method, params, options) => {
       if (method === "model/list") return Result.ok(MODELS);
       if (method === "thread/read")
-        return Result.ok({ readState: backingState });
+        return Result.ok({
+          readState: backingState ?? {
+            revision: `initial:${(params as { threadId: string }).threadId}`,
+            firstUnread: null,
+          },
+        });
       if (method !== "mcpServer/tool/call") return Result.ok({});
       options.guardWrite?.(() => {});
       const entry = params as {

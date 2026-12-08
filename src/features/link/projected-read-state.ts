@@ -106,7 +106,7 @@ export const createProjectedReadState = ({
     return "value" in result
       ? Object.fromEntries(
           result.value.flatMap(({ threadId, receipt }) => {
-            if (hasNativeAuthority(native[threadId])) {
+            if (hasNativeAuthority(threadId, native[threadId])) {
               suspend(threadId);
               return [];
             }
@@ -125,17 +125,17 @@ export const createProjectedReadState = ({
   // The backing app-server remains at its fresh initial receipt while turns
   // are projected. A non-initial revision means another writer acted, even
   // when that action was explicitly marking a formerly native thread read.
-  const initialNativeReceipt = (readState: unknown) =>
+  const initialNativeReceipt = (threadId: string, readState: unknown) =>
     isObject(readState) &&
-    readState.revision === "initial" &&
+    readState.revision === `initial:${threadId}` &&
     readState.firstUnread === null;
-  const hasNativeAuthority = (readState: unknown) =>
-    isObject(readState) && !initialNativeReceipt(readState);
+  const hasNativeAuthority = (threadId: string, readState: unknown) =>
+    isObject(readState) && !initialNativeReceipt(threadId, readState);
 
   const stateForApp = (threadId: string, native: unknown) => {
     const saved = state(threadId);
     if (!saved) return null;
-    if (hasNativeAuthority(native)) {
+    if (hasNativeAuthority(threadId, native)) {
       suspend(threadId);
       return null;
     }
@@ -145,12 +145,12 @@ export const createProjectedReadState = ({
 
   const isBackingRead = (threadId: string, result: unknown) => {
     if (!isObject(result) || !Object.hasOwn(result, "readState")) return false;
-    if (hasNativeAuthority(result.readState)) {
+    if (hasNativeAuthority(threadId, result.readState)) {
       suspend(threadId);
       return false;
     }
 
-    return initialNativeReceipt(result.readState);
+    return initialNativeReceipt(threadId, result.readState);
   };
 
   const publish = (
