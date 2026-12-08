@@ -352,9 +352,14 @@ const delegationMarker = (text: string | undefined) =>
   )?.[1];
 
 // Thread reads can truncate the input; keep its available prefix for correlation.
-export const delegationFields = (text: string) => ({
+export const delegationFields = (
+  text: string,
+  tag: "input" | "prompt" = "input",
+) => ({
   source: sourceThread(text, false) ?? "",
-  input: unescapeXml(/<input>([\s\S]*?)(?:<\/input>|$)/.exec(text)?.[1] ?? ""),
+  input: unescapeXml(
+    new RegExp(`<${tag}>([\\s\\S]*?)(?:</${tag}>|$)`).exec(text)?.[1] ?? "",
+  ),
 });
 
 const sourceThread = (text: string, strict: boolean) => {

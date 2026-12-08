@@ -83,7 +83,9 @@ export const captureResultTurn = async (
   const message = delegatedMessage({ toolOutput: latest.input });
   if (!message?.sourceThreadId) return undefined;
 
-  const { input } = delegationFields(message.text);
+  const input =
+    delegationFields(message.text).input ||
+    delegationFields(message.text, "prompt").input;
   const [header = "", ...lines] = input.trim().split("\n");
   const kind =
     message.tool === "create_thread" &&

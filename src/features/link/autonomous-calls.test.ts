@@ -897,7 +897,7 @@ const setupCompletion = async ({
     name: manualOrigin ? "send_message_to_thread" : "create_thread",
     output: appDelegation(
       manualOrigin ? "Please follow up on yesterday's work" : launchPrompt,
-      "input",
+      reviewer ? "prompt" : "input",
       receiver,
     ),
   };
