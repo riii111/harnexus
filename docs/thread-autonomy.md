@@ -163,16 +163,9 @@ harnexus observer probe    # run from the observer itself
 harnexus observer disable  # a running bridge refuses requests at once
 ```
 
-The bridge keeps the inbox as a private folder under its temporary folder and
-names it in a file beside the thread state. A request is a file left there, so
-an observer needs to read the state folder and write the temporary folder, and
-no socket or network access. A sandbox that allows no write at all cannot use
-it. `enable` and `disable` write the state folder, which such a sandbox
-normally refuses, so an observer cannot switch the inbox on for itself.
-
-The inbox shares no operation with the call socket: it cannot create a thread
-or send a message, and it does not open the socket. It currently answers only
-the query `probe` sends, which changes nothing and wakes no thread. `probe`
-exits 0 when a running bridge answered. Otherwise its JSON names the failed
-`step` (`beacon`: no bridge has opened an inbox; `write`: the request could not
-be left; `answer`: no bridge answered in time) and the error `code`.
+An observer needs to read the state folder and write the temporary folder; a
+sandbox that allows no write cannot use the inbox. It creates no thread and
+sends no message. `probe` exits 0 when a running bridge answered. Otherwise its
+JSON names the failed `step` (`beacon`: no bridge has opened an inbox; `write`:
+the request could not be left; `answer`: no bridge answered in time) and the
+error `code`.
