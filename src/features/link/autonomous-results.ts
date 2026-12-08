@@ -11,7 +11,13 @@ const turns = z.object({
     z.object({
       id: z.string().min(1),
       status: z.string(),
-      items: z.array(z.object({ id: z.string(), type: z.string() })),
+      items: z.array(
+        z.object({
+          id: z.string(),
+          type: z.string(),
+          name: z.string().optional(),
+        }),
+      ),
     }),
   ),
 });
@@ -43,9 +49,22 @@ const latestTurn = async (request: ServerRequest, threadId: string) => {
   if (!latest) return undefined;
 
   const inputs = latest.items
-    .filter((item) => item.type === "userMessage")
+    // Desktop represents delegated inputs as function call outputs. A new
+    // delegated message can join an active native turn without changing its id.
+    .filter(
+      (item) =>
+        item.type === "userMessage" ||
+        (item.type === "functionCallOutput" &&
+          (item.name === "create_thread" ||
+            item.name === "send_message_to_thread")),
+    )
     .map((item) => item.id);
-  return { id: latest.id, status: latest.status, inputs };
+  return {
+    id: latest.id,
+    status: latest.status,
+    inputs,
+    manualInput: latest.items.some((item) => item.type === "userMessage"),
+  };
 };
 
 export const captureResultTurn = async (
@@ -53,7 +72,12 @@ export const captureResultTurn = async (
   source: string,
 ): Promise<ResultTurn | undefined> => {
   const latest = await latestTurn(request, source);
-  if (latest?.status !== "inProgress") return undefined;
+  if (
+    latest?.status !== "inProgress" ||
+    latest.manualInput ||
+    latest.inputs.length === 0
+  )
+    return undefined;
   return { id: latest.id, inputs: latest.inputs };
 };
 

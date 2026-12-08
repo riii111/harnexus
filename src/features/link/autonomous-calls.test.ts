@@ -821,20 +821,27 @@ describe("autonomy recovery", () => {
 const completedTurn = (
   status = "completed",
   turnId = "result-turn",
-  inputs = ["assignment"],
+  extraItems: object[] = [],
 ) => ({
   data: [
     {
       id: turnId,
       status,
-      items: inputs.map((id) => ({ type: "userMessage", id })),
+      items: [
+        { type: "functionCallOutput", id: "assignment", name: "create_thread" },
+        ...extraItems,
+      ],
     },
   ],
 });
 const receipt = (firstUnread: object | null) => ({
   readState: { firstUnread, revision: "read-revision" },
 });
-const setupCompletion = async (reviewer = false) => {
+const setupCompletion = async ({
+  reviewer = false,
+  manualInput = false,
+  legacyRetry = false,
+} = {}) => {
   const generation = await activate();
   const rig = wireFixture();
   const worker = "delegated-worker";
@@ -859,6 +866,17 @@ const setupCompletion = async (reviewer = false) => {
   const sourceThreadId = reviewer ? review : worker;
   const receiver = reviewer ? worker : parent;
   const input = event(generation, "completed-report");
+  if (legacyRetry) {
+    // An older CLI/bridge never put completedResult into the original receipt.
+    const closed = wireFixture();
+    closed.finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await outcome(
+      closed.call(sourceThreadId, "autonomy_event", input),
+      "not_sent",
+    );
+  }
+
   const before = rig.sent.length;
   const sending = rig.call(sourceThreadId, "autonomy_event", {
     ...input,
@@ -869,19 +887,28 @@ const setupCompletion = async (reviewer = false) => {
     method: "thread/turns/list",
     params: { threadId: sourceThreadId, limit: 1 },
   });
-  rig.respond(before, completedTurn("inProgress"));
+  rig.respond(
+    before,
+    completedTurn(
+      "inProgress",
+      "result-turn",
+      manualInput ? [{ type: "userMessage", id: "owner-input" }] : [],
+    ),
+  );
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   const forwarded = rig.sent.at(before + 1);
   expect(forwarded?.params.arguments.threadId).toBe(receiver);
   const message = forwarded?.params.arguments.prompt.split("\n").at(-1) ?? "";
-  expect(JSON.parse(message)).toMatchObject({
+  const envelope = JSON.parse(message);
+  expect(envelope).toMatchObject({
     threadId: parent,
     generation,
     sourceThreadId,
     eventId: input.eventId,
-    completedResult: true,
   });
+  const eligible = !legacyRetry && !manualInput;
+  expect(envelope.completedResult).toBe(eligible ? true : undefined);
 
   const accepted = {
     threadId: parent,
@@ -910,8 +937,9 @@ describe("acknowledging autonomous child completions", () => {
   ])(
     "the direct receiver acknowledges the exact terminal $role result",
     async ({ reviewer }) => {
-      const { rig, accepted, receiver, before } =
-        await setupCompletion(reviewer);
+      const { rig, accepted, receiver, before } = await setupCompletion({
+        reviewer,
+      });
       await outcome(
         rig.call("unrelated", "autonomy_acknowledge", accepted),
         "rejected",
@@ -943,6 +971,29 @@ describe("acknowledging autonomous child completions", () => {
       });
       rig.respond(before + 2, receipt(null));
       expect(await call).toMatchObject({ outcome: "done", markedRead: true });
+      rig.finish();
+    },
+  );
+
+  test.each([
+    {
+      name: "a result after earlier owner input",
+      options: { manualInput: true },
+    },
+    {
+      name: "an exact retry of an older bridge not-sent event",
+      options: { legacyRetry: true },
+    },
+  ])(
+    "still delivers $name without claiming it can be auto-read",
+    async ({ options }) => {
+      const { rig, accepted, receiver, before } =
+        await setupCompletion(options);
+      await outcome(
+        rig.call(receiver, "autonomy_acknowledge", accepted),
+        "rejected",
+      );
+      expect(rig.sent).toHaveLength(before);
       rig.finish();
     },
   );
@@ -986,8 +1037,19 @@ describe("acknowledging autonomous child completions", () => {
       name: "owner input added to the same turn",
       state: receipt({ type: "turn", turnId: "result-turn" }),
       turns: completedTurn("completed", "result-turn", [
-        "assignment",
-        "owner-input",
+        { type: "userMessage", id: "owner-input" },
+      ]),
+    },
+    {
+      name: "delegated input steered into the same turn",
+      state: receipt({ type: "turn", turnId: "result-turn" }),
+      turns: completedTurn("completed", "result-turn", [
+        { type: "agentMessage", id: "result" },
+        {
+          type: "functionCallOutput",
+          id: "new-input",
+          name: "send_message_to_thread",
+        },
       ]),
     },
     { name: "an unsupported older server", state: {}, turns: completedTurn() },

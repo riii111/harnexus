@@ -452,7 +452,13 @@ export const admit = (
     body.parentThreadId ?? (kind === "event" ? targetThreadId : callerThreadId);
   if (parentThreadId === null)
     return invalid("an autonomy event needs a parent thread");
-  const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  // Badge cleanup is optional and a new CLI can strip it for an older bridge.
+  // Keep the original event identity across versions and exact not-sent retries.
+  const deliveryBody = { ...body };
+  if ("completedResult" in deliveryBody) delete deliveryBody.completedResult;
+  const hash = createHash("sha256")
+    .update(JSON.stringify(deliveryBody))
+    .digest("hex");
 
   return withStore<Admission>(statePath, (db) => {
     const key: DeliveryKey = [parentThreadId, generation, eventId];
