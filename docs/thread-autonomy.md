@@ -111,9 +111,10 @@ After accepting that result, its direct receiver passes
 `{threadId,generation,sourceThreadId,eventId}` from the envelope to
 `harnexus autonomy acknowledge`, which tries to clear the child's sidebar
 unread mark. The mark is cleared only when the recorded turn finished
-successfully and is both the first unread and the latest turn, with only its
-original delegated input. Manual unread marks, unrelated results, a stopped
-grant and an unsupported app keep their marks.
+successfully and is the latest turn, with only its original delegated input.
+Earlier unread turns are cleared with it when each is a completed result of the
+same delegation; otherwise nothing is cleared. Manual unread marks, unrelated
+results, a stopped grant and an unsupported app keep their marks.
 
 - A bridge restart keeps the marks but no longer clears a result whose live
   turn it does not know.
