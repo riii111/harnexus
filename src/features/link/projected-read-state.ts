@@ -108,7 +108,7 @@ export const createProjectedReadState = ({
     return "value" in result
       ? Object.fromEntries(
           result.value.flatMap(({ threadId, receipt }) =>
-            nativeTookOver(threadId, native[threadId])
+            suspendIfNative(threadId, native[threadId])
               ? []
               : [[threadId, forApp(receipt)]],
           ),
@@ -128,7 +128,7 @@ export const createProjectedReadState = ({
     isObject(readState) &&
     readState.revision === `initial:${threadId}` &&
     readState.firstUnread === null;
-  const nativeTookOver = (threadId: string, readState: unknown) => {
+  const suspendIfNative = (threadId: string, readState: unknown) => {
     if (!isObject(readState) || initialNativeReceipt(threadId, readState))
       return false;
     suspend(threadId);
@@ -137,14 +137,14 @@ export const createProjectedReadState = ({
 
   const stateForApp = (threadId: string, native: unknown) => {
     const saved = state(threadId);
-    if (!saved || nativeTookOver(threadId, native)) return null;
+    if (!saved || suspendIfNative(threadId, native)) return null;
     return forApp(saved);
   };
 
   const isBackingRead = (threadId: string, result: unknown) => {
     if (!isObject(result) || !Object.hasOwn(result, "readState")) return false;
     return (
-      !nativeTookOver(threadId, result.readState) &&
+      !suspendIfNative(threadId, result.readState) &&
       initialNativeReceipt(threadId, result.readState)
     );
   };

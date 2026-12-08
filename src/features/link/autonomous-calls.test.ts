@@ -1148,6 +1148,15 @@ describe("reading delivered autonomous child turns", () => {
     rig.finish();
   });
 
+  test("a failed read keeps the unread mark", async () => {
+    const { rig, before, complete } = await setupCompletion();
+    const marking = complete();
+    rig.reject(before, "thread not loaded");
+    expect(await marking).toBe(false);
+    expect(rig.sent).toHaveLength(before + 1);
+    rig.finish();
+  });
+
   test("the native revision conflict never causes a retry", async () => {
     const { rig, before, assignment, complete } = await setupCompletion();
     const marking = complete();
