@@ -86,13 +86,16 @@ export const autonomousCall = async (
   // A tool ACK needs valid text, but only the gateway's checked create outcome
   // can confirm a first turn. A raw create tool response can name a provisional child.
   const childThreadId =
-    typeof answer.threadId === "string" ? answer.threadId : undefined;
+    op === "delegate" &&
+    typeof answer.threadId === "string" &&
+    answer.threadId !== "" &&
+    answer.threadId !== work.parentThreadId &&
+    answer.threadId !== callerThreadId
+      ? answer.threadId
+      : undefined;
   const confirmed =
     op === "delegate"
-      ? childThreadId !== undefined &&
-        childThreadId !== "" &&
-        childThreadId !== work.parentThreadId &&
-        childThreadId !== callerThreadId
+      ? childThreadId !== undefined
       : isObject(answer.result) &&
         (answer.result.isError === undefined ||
           answer.result.isError === false) &&

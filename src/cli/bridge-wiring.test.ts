@@ -339,7 +339,6 @@ describe("connectClaudeThreads", () => {
         sent,
         sessions,
         call,
-        calls,
         setBackingState,
         backingReads,
         holdHistory,
@@ -396,15 +395,11 @@ describe("connectClaudeThreads", () => {
           eventId: "final",
           generation,
           prompt: "Final finding",
-          completedResult: true,
         };
         expect(await call("child-1", "autonomy_event", report)).toMatchObject({
           outcome: "done",
           acknowledgement: "tool_only",
         });
-        expect(String(calls.at(-1)?.arguments.prompt)).not.toContain(
-          "completedResult",
-        );
 
         child.emit(sdk(answer("answer-1", "Finished")));
         child.emit(sdk(success()));

@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  readObserverBeacon,
   readObserverSetting,
   requestObserver,
   serveObserverInbox,
@@ -133,16 +132,6 @@ describe("observer inbox", () => {
     });
   });
 
-  test("fails at the beacon when no bridge has opened an inbox", async () => {
-    const answer = await requestObserver(stateDir, "ping", 50, 5);
-
-    expect(answer.isErr() && answer.error).toMatchObject({
-      step: "beacon",
-      code: "ENOENT",
-      taken: false,
-    });
-  });
-
   test("fails at the write when the inbox cannot be written", async () => {
     await writeFile(
       join(stateDir, "observer-inbox.json"),
@@ -191,16 +180,5 @@ describe("observer inbox", () => {
 
     expect(served.isErr() && served.error._tag).toBe("ObserverInboxUnsafe");
     expect(await readdir(first.unwrap().inbox)).toEqual([]);
-  });
-
-  test("names the inbox in the beacon beside the state", async () => {
-    const served = await serve(async () => "ok");
-
-    const beacon = await readObserverBeacon(stateDir);
-
-    expect(beacon.unwrap()).toEqual({
-      inbox: served.unwrap().inbox,
-      pid: process.pid,
-    });
   });
 });

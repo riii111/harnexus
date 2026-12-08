@@ -88,13 +88,9 @@ export const callV1 = async (
       message: `the bridge does not offer ${call.tool}`,
     };
 
-  // Bridges before completion support refuse the retired completedResult flag.
-  const args = { ...call.arguments };
-  if (call.tool === "autonomy_event") delete args.completedResult;
-
   const answer = await requestLine(
     path,
-    JSON.stringify({ version: PROTOCOL_VERSION, ...call, arguments: args }),
+    JSON.stringify({ version: PROTOCOL_VERSION, ...call }),
     ANSWER_TIMEOUT_MS,
   );
   // A socket that could not be connected to never received the call; any other failure came after it was written.

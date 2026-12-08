@@ -114,7 +114,7 @@ export const markDeliveredTurnRead = async (
     revision: string,
     firstUnreadTurnId: string,
     turn: ResultTurn,
-  ) => boolean | undefined | Promise<boolean | undefined>,
+  ) => Promise<boolean | undefined>,
 ) => {
   const source = event.sourceThreadId;
   const state = await request("thread/read", { threadId: source }, rpcTimeout);

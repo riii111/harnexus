@@ -99,35 +99,6 @@ describe("harnexus call", () => {
     expect(run.code).toBe(0);
   });
 
-  test("an event with the retired completedResult flag is still delivered", async () => {
-    const received = await fakeBridge((line) =>
-      JSON.stringify(
-        isQuery(line)
-          ? { version: 1, outcome: "done", operations: ["autonomy_event"] }
-          : { version: 1, outcome: "done" },
-      ),
-    );
-    const event = {
-      threadId: "parent",
-      generation: "grant",
-      eventId: "result",
-      prompt: "done",
-    };
-    const run = await harnexus(["autonomy", "event"], {
-      stdin: JSON.stringify({ ...event, completedResult: true }),
-    });
-    expect(run.code).toBe(0);
-    expect(received).toEqual([
-      { version: 1, query: "capabilities" },
-      {
-        version: 1,
-        tool: "autonomy_event",
-        threadId: CALLER,
-        arguments: event,
-      },
-    ]);
-  });
-
   test("stops before sending when an older bridge answers the query as invalid", async () => {
     const received = await fakeBridge(() =>
       JSON.stringify({
