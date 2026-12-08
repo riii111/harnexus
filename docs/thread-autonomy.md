@@ -149,3 +149,30 @@ code already running as that OS user**. It does not authenticate an external
 observer claiming to be a thread. If an external observer cannot read fresh
 status and use a bound same-host source, don't wake the thread or substitute
 a guessed ID. Ordinary manual use of the existing bridge is unchanged.
+
+## Observer inbox
+
+A scheduled or sandboxed observer usually cannot connect to the call socket.
+The observer inbox is a separate entry for it, off by default and switched on
+once per state folder:
+
+```sh
+harnexus observer enable   # kept for later starts; quit the app and reopen it
+harnexus observer status   # {enabled, inbox}
+harnexus observer probe    # run from the observer itself
+harnexus observer disable  # a running bridge refuses requests at once
+```
+
+The bridge keeps the inbox as a private folder under its temporary folder and
+names it in a file beside the thread state. A request is a file left there, so
+an observer needs to read the state folder and write the temporary folder, and
+no socket or network access. A sandbox that allows no write at all cannot use
+it. `enable` and `disable` write the state folder, which such a sandbox
+normally refuses, so an observer cannot switch the inbox on for itself.
+
+The inbox shares no operation with the call socket: it cannot create a thread
+or send a message, and it does not open the socket. It currently answers only
+the query `probe` sends, which changes nothing and wakes no thread. `probe`
+exits 0 when a running bridge answered. Otherwise its JSON names the failed
+`step` (`beacon`: no bridge has opened an inbox; `write`: the request could not
+be left; `answer`: no bridge answered in time) and the error `code`.

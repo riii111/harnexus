@@ -5,6 +5,7 @@ import type { Readable, Writable } from "node:stream";
 
 import { readBridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
+import { createObserverGateway } from "../features/link/observer-gateway.ts";
 import { createCloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { cloudCli, sweepCloudLogs } from "../infra/claude/cloud.ts";
 import {
@@ -45,6 +46,10 @@ import {
   readExternalConversations,
   updateExternalConversations,
 } from "../infra/external-conversations.ts";
+import {
+  readObserverSetting,
+  serveObserverInbox,
+} from "../infra/observer-inbox.boundary.ts";
 import {
   openSideChatStore,
   sideChatsPath,
@@ -374,6 +379,7 @@ async function withClaude(relay: {
   void openCallSocket(callGateway.handle).then((open) => {
     callSocketOpen = open;
   });
+  void openObserverInbox(dirname(statePath.value));
   const appRewriter = createLineRewriter(router.fromApp);
   const serverRewriter = createLineRewriter(router.fromServer);
   process.stdin.on("error", (error) => appRewriter.destroy(error));
@@ -414,4 +420,22 @@ async function openCallSocket(handle: (line: string) => Promise<string>) {
 
   logger.log({ event: "call_socket_listening" });
   return true;
+}
+
+async function openObserverInbox(stateDir: string) {
+  const isEnabled = async () =>
+    (await readObserverSetting(stateDir)).map((setting) => setting.enabled);
+  if (!(await isEnabled()).unwrapOr(false)) return;
+  const served = await serveObserverInbox(
+    stateDir,
+    createObserverGateway({
+      isEnabled: async () => (await isEnabled()).unwrapOr(false),
+    }).handle,
+  );
+  // A failure only leaves the inbox closed; the app and its threads work as before.
+  logger.log(
+    served.isErr()
+      ? { event: "observer_inbox_unavailable", reason: served.error._tag }
+      : { event: "observer_inbox_listening" },
+  );
 }
