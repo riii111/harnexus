@@ -190,6 +190,7 @@ describe("observer inbox", () => {
     const served = await serve(async () => "ok");
 
     expect(served.isErr() && served.error._tag).toBe("ObserverInboxUnsafe");
+    expect(await readdir(first.unwrap().inbox)).toEqual([]);
   });
 
   test("names the inbox in the beacon beside the state", async () => {

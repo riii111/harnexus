@@ -195,28 +195,23 @@ const inboxName = (stateDir: string) =>
 
 const prepareInbox = (inbox: string) =>
   Result.gen(async function* () {
-    yield* Result.await(
-      Result.tryPromise({
-        try: async () => {
-          for (const path of [
-            inbox,
-            join(inbox, REQUESTS),
-            join(inbox, ANSWERS),
-          ])
-            await mkdir(path, { mode: OWNER_ONLY_DIRECTORY }).catch((cause) => {
-              if (!(isObject(cause) && cause.code === "EEXIST")) throw cause;
-            });
-        },
-        catch: (cause) =>
-          new ObserverInboxFailed({
-            path: inbox,
-            cause,
-            message: `cannot prepare ${inbox}`,
-          }),
-      }),
-    );
-    // The temporary folder can be shared with other users, so a folder another user made first, or a link to one, is refused.
+    // Each folder is checked before anything is made inside it, so nothing is written into a folder that is then refused.
     for (const path of [inbox, join(inbox, REQUESTS), join(inbox, ANSWERS)]) {
+      yield* Result.await(
+        Result.tryPromise({
+          try: () =>
+            mkdir(path, { mode: OWNER_ONLY_DIRECTORY }).catch((cause) => {
+              if (!(isObject(cause) && cause.code === "EEXIST")) throw cause;
+            }),
+          catch: (cause) =>
+            new ObserverInboxFailed({
+              path,
+              cause,
+              message: `cannot prepare ${path}`,
+            }),
+        }),
+      );
+      // The temporary folder can be shared with other users, so a folder another user made first, or a link to one, is refused.
       const found = await lstat(path).catch(() => null);
       if (
         found === null ||

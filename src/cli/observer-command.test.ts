@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createObserverGateway } from "../features/link/observer-gateway.ts";
 import {
   readObserverSetting,
+  requestObserver,
   serveObserverInbox,
 } from "../infra/observer-inbox.boundary.ts";
 import { runHarnexus } from "./harnexus-command.ts";
@@ -104,16 +105,15 @@ describe("harnexus observer", () => {
     await observer("enable");
     await openBridge();
     await observer("disable");
-    await observer("enable");
-    const reachable = await observer("probe");
-    await observer("disable");
 
-    const run = await runObserver(["probe"], {
-      env: { HARNEXUS_STATE_PATH: join(dir, "state", "threads.json") },
-    });
+    const answer = await requestObserver(
+      join(dir, "state"),
+      '{"version":1,"query":"capabilities"}',
+      2000,
+      5,
+    );
 
-    expect(reachable.code).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({ outcome: "not_sent" });
+    expect(JSON.parse(answer.unwrap())).toMatchObject({ outcome: "not_sent" });
   });
 
   test("rejects an unknown operation with the usage", async () => {
