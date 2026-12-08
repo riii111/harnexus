@@ -306,6 +306,7 @@ const wireFixture = () => {
   const watch = createDelegationWatch({});
   type Frame = {
     id: string;
+    method: string;
     params: {
       tool: string;
       server: string;
@@ -341,6 +342,16 @@ const wireFixture = () => {
     const frame = sent.at(index);
     expect(frame).toBeDefined();
     if (frame) replies.write(JSON.stringify({ id: frame.id, result }) + "\n");
+  };
+
+  const reject = (index: number, message: string) => {
+    const frame = sent.at(index);
+    expect(frame).toBeDefined();
+    if (frame)
+      replies.write(
+        JSON.stringify({ id: frame.id, error: { code: -32600, message } }) +
+          "\n",
+      );
   };
 
   const finish = () => {
@@ -382,6 +393,7 @@ const wireFixture = () => {
     sent,
     call,
     respond,
+    reject,
     finish,
     capabilities,
     start,
@@ -804,4 +816,214 @@ describe("autonomy recovery", () => {
       rig.finish();
     },
   );
+});
+
+const completedTurn = (
+  status = "completed",
+  turnId = "result-turn",
+  inputs = ["assignment"],
+) => ({
+  data: [
+    {
+      id: turnId,
+      status,
+      items: inputs.map((id) => ({ type: "userMessage", id })),
+    },
+  ],
+});
+const receipt = (firstUnread: object | null) => ({
+  readState: { firstUnread, revision: "read-revision" },
+});
+const setupCompletion = async (reviewer = false) => {
+  const generation = await activate();
+  const rig = wireFixture();
+  const worker = "delegated-worker";
+  const review = "delegated-reviewer";
+
+  const start = rig.start(generation);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  rig.firstTurn(worker);
+  rig.respond(0, { structuredContent: { threadId: worker } });
+  expect(await start).toMatchObject({ outcome: "done", bound: true });
+  if (reviewer) {
+    const create = rig.call(worker, "autonomy_delegate", {
+      ...delegation(generation, "review"),
+      parentThreadId: parent,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.firstTurn(review, undefined, false, worker, 1);
+    rig.respond(1, { structuredContent: { threadId: review } });
+    expect(await create).toMatchObject({ outcome: "done", bound: true });
+  }
+
+  const sourceThreadId = reviewer ? review : worker;
+  const receiver = reviewer ? worker : parent;
+  const input = event(generation, "completed-report");
+  const before = rig.sent.length;
+  const sending = rig.call(sourceThreadId, "autonomy_event", {
+    ...input,
+    ...(reviewer && { parentThreadId: parent, threadId: worker }),
+    completedResult: true,
+  });
+  expect(rig.sent.at(before)).toMatchObject({
+    method: "thread/turns/list",
+    params: { threadId: sourceThreadId, limit: 1 },
+  });
+  rig.respond(before, completedTurn("inProgress"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const forwarded = rig.sent.at(before + 1);
+  expect(forwarded?.params.arguments.threadId).toBe(receiver);
+  const message = forwarded?.params.arguments.prompt.split("\n").at(-1) ?? "";
+  expect(JSON.parse(message)).toMatchObject({
+    threadId: parent,
+    generation,
+    sourceThreadId,
+    eventId: input.eventId,
+    completedResult: true,
+  });
+
+  const accepted = {
+    threadId: parent,
+    generation,
+    sourceThreadId,
+    eventId: input.eventId,
+  };
+  await outcome(
+    rig.call(receiver, "autonomy_acknowledge", accepted),
+    "rejected",
+  );
+  rig.ack(before + 1);
+  expect(await sending).toMatchObject({
+    outcome: "done",
+    acknowledgement: "tool_only",
+  });
+  // A receipt on the send path does not touch unread state.
+  expect(rig.sent).toHaveLength(before + 2);
+  return { rig, accepted, receiver, before: before + 2 };
+};
+
+describe("acknowledging autonomous child completions", () => {
+  test.each([
+    { role: "worker", reviewer: false },
+    { role: "reviewer", reviewer: true },
+  ])(
+    "the direct receiver acknowledges the exact terminal $role result",
+    async ({ reviewer }) => {
+      const { rig, accepted, receiver, before } =
+        await setupCompletion(reviewer);
+      await outcome(
+        rig.call("unrelated", "autonomy_acknowledge", accepted),
+        "rejected",
+      );
+      const wrongSource = { ...accepted, sourceThreadId: "other-child" };
+      await outcome(
+        rig.call(receiver, "autonomy_acknowledge", wrongSource),
+        "rejected",
+      );
+      expect(rig.sent).toHaveLength(before);
+
+      const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+      const sourceId = accepted.sourceThreadId;
+      expect(rig.sent.at(before)).toMatchObject({
+        method: "thread/read",
+        params: { threadId: sourceId },
+      });
+      rig.respond(before, receipt({ type: "turn", turnId: "result-turn" }));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      rig.respond(before + 1, completedTurn());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(rig.sent.at(before + 2)).toMatchObject({
+        method: "thread/readState/update",
+        params: {
+          threadId: sourceId,
+          expectedRevision: "read-revision",
+          operation: { type: "read" },
+        },
+      });
+      rig.respond(before + 2, receipt(null));
+      expect(await call).toMatchObject({ outcome: "done", markedRead: true });
+      rig.finish();
+    },
+  );
+
+  test("an already accepted result can wait for its own terminal turn", async () => {
+    const { rig, accepted, receiver, before } = await setupCompletion();
+    const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+    rig.respond(before, receipt(null));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.respond(before + 1, completedTurn("inProgress"));
+    await Bun.sleep(300);
+    expect(rig.sent.at(before + 2)?.method).toBe("thread/read");
+
+    rig.respond(before + 2, receipt({ type: "turn", turnId: "result-turn" }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.respond(before + 3, completedTurn());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rig.sent.at(before + 4)?.method).toBe("thread/readState/update");
+    rig.respond(before + 4, receipt(null));
+    expect(await call).toMatchObject({ outcome: "done", markedRead: true });
+    rig.finish();
+  });
+
+  test.each([
+    {
+      name: "explicitly unread",
+      state: receipt({ type: "threadStart" }),
+      turns: completedTurn(),
+    },
+    {
+      name: "older unread",
+      state: receipt({ type: "turn", turnId: "older" }),
+      turns: completedTurn(),
+    },
+    {
+      name: "a newer turn",
+      state: receipt({ type: "turn", turnId: "result-turn" }),
+      turns: completedTurn("completed", "later"),
+    },
+    {
+      name: "owner input added to the same turn",
+      state: receipt({ type: "turn", turnId: "result-turn" }),
+      turns: completedTurn("completed", "result-turn", [
+        "assignment",
+        "owner-input",
+      ]),
+    },
+    { name: "an unsupported older server", state: {}, turns: completedTurn() },
+  ])("keeps unread state with $name", async ({ state, turns }) => {
+    const { rig, accepted, receiver, before } = await setupCompletion();
+    const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+    rig.respond(before, state);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.respond(before + 1, turns);
+    expect(await call).toMatchObject({ outcome: "done", markedRead: false });
+    expect(rig.sent).toHaveLength(before + 2);
+    rig.finish();
+  });
+
+  test("the native revision conflict never causes a retry", async () => {
+    const { rig, accepted, receiver, before } = await setupCompletion();
+    const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+    rig.respond(before, receipt({ type: "turn", turnId: "result-turn" }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.respond(before + 1, completedTurn());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    rig.reject(before + 2, "readStateConflict");
+    expect(await call).toMatchObject({ outcome: "done", markedRead: false });
+    expect(rig.sent).toHaveLength(before + 3);
+    rig.finish();
+  });
+
+  test("stopping the grant before the native write preserves unread", async () => {
+    const { rig, accepted, receiver, before } = await setupCompletion();
+    const call = rig.call(receiver, "autonomy_acknowledge", accepted);
+    rig.respond(before, receipt({ type: "turn", turnId: "result-turn" }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await cli(parent, "stop", { generation: accepted.generation });
+    rig.respond(before + 1, completedTurn());
+    expect(await call).toMatchObject({ outcome: "done", markedRead: false });
+    expect(rig.sent).toHaveLength(before + 2);
+    rig.finish();
+  });
 });

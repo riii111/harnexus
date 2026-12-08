@@ -9,6 +9,7 @@ import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
 import { autonomousCall, autonomousCreateCheck } from "./autonomous-calls.ts";
+import { acknowledgeResult, captureResultTurn } from "./autonomous-results.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -141,6 +142,7 @@ export const createCallGateway = ({
     const { threadId, tool, arguments: args } = call.data;
 
     if (
+      tool === "autonomy_acknowledge" ||
       tool === "autonomy_event" ||
       tool === "autonomy_continue" ||
       tool === "autonomy_delegate"
@@ -150,6 +152,17 @@ export const createCallGateway = ({
           version: PROTOCOL_VERSION,
           outcome: "not_sent",
           message: "autonomy unavailable on this bridge",
+        };
+
+      if (tool === "autonomy_acknowledge")
+        return {
+          version: PROTOCOL_VERSION,
+          ...(await acknowledgeResult(
+            request,
+            autonomyStatePath,
+            threadId,
+            args,
+          )),
         };
 
       const kind =
@@ -168,6 +181,12 @@ export const createCallGateway = ({
           args,
           async (action, input) =>
             structured(await run(threadId, action, input)),
+          // Claude projected turns live only in the app-facing history.
+          kind === "event" &&
+            args.completedResult === true &&
+            !isClaudeThread(threadId)
+            ? await captureResultTurn(request, threadId)
+            : undefined,
         )),
       };
     }
@@ -462,6 +481,7 @@ const BASE_V1 = [...TOOLS, "cloud_open"] as const;
 export const TOOLS_V1 = [
   ...BASE_V1,
   "autonomy_event",
+  "autonomy_acknowledge",
   "autonomy_continue",
   "autonomy_delegate",
 ] as const;

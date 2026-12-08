@@ -88,9 +88,18 @@ export const callV1 = async (
       message: `the bridge does not offer ${call.tool}`,
     };
 
+  // A newer CLI can send a completion through an older bridge as an ordinary
+  // event. The optional badge cleanup must not interfere with receipt.
+  const args = { ...call.arguments };
+  if (
+    call.tool === "autonomy_event" &&
+    !offered.operations.includes("autonomy_acknowledge")
+  )
+    delete args.completedResult;
+
   const answer = await requestLine(
     path,
-    JSON.stringify({ version: PROTOCOL_VERSION, ...call }),
+    JSON.stringify({ version: PROTOCOL_VERSION, ...call, arguments: args }),
     ANSWER_TIMEOUT_MS,
   );
   // A socket that could not be connected to never received the call; any other failure came after it was written.

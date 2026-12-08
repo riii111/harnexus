@@ -88,6 +88,26 @@ A successful event or continuation has `acknowledgement: "tool_only"`: the exist
 Outcomes and exit codes otherwise follow the existing call protocol, including
 model/effort mismatch and first-turn refusal.
 
+### Acknowledge a completed child result
+
+A delegated worker or reviewer can add `completedResult: true` to its final
+`autonomy event`. Use the ordinary event for interim questions and blockers.
+If the bridge can identify the child’s exact running turn, it adds the flag
+to the delivered envelope. A newer CLI still sends the event without the flag
+when the bridge does not support acknowledgement.
+
+After checking and accepting that result, its direct receiver can pass
+`{threadId,generation,sourceThreadId,eventId}` from the envelope to
+`harnexus autonomy acknowledge`. The bridge tries to clear the child's
+sidebar unread mark through the native app server's read-state revision.
+It clears only when the recorded turn finished successfully and is both the
+first unread and the latest turn, with the same inputs. Manual unread marks,
+unrelated results, a stopped grant, and an unsupported app keep their marks.
+This applies to Codex turns the native app server can identify. A
+Claude history turn projected only by the bridge stays unread. This never
+clears the receiver or suppresses OS notifications.
+An unknown update outcome is not a reason to retry.
+
 ### Reconcile a child whose creation did not return an acknowledgement
 
 Use the existing workflow's explicit `resolve --sent` only after the owner has

@@ -25,6 +25,12 @@ const delivery = z.strictObject({
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
 });
+const completion = delivery.extend({
+  completedResult: z.literal(true).optional(),
+});
+const acknowledgment = delivery
+  .pick({ threadId: true, generation: true, eventId: true })
+  .extend({ sourceThreadId: id });
 const continuation = delivery.extend({
   model: id.optional(),
   thinking: id.optional(),
@@ -44,7 +50,7 @@ const delegate = z.strictObject({
   arguments: z.record(z.string(), z.unknown()),
 });
 
-const callSchema = { event: delivery, delegate, continue: continuation };
+const callSchema = { event: completion, delegate, continue: continuation };
 export type Dispatch = keyof typeof callSchema;
 type Signature = {
   parentThreadId: string;
@@ -52,7 +58,11 @@ type Signature = {
   eventId: string;
   kind: Dispatch;
 };
-type Admission = Signature & { args: Record<string, unknown>; marker?: string };
+export type ResultTurn = { id: string; inputs: string[] };
+type Admission = Signature & {
+  args: Record<string, unknown>;
+  marker?: string;
+};
 type ErrorAnswer = {
   outcome: "rejected" | "invalid" | "tool_error" | "unknown";
   message: string;
@@ -99,6 +109,11 @@ CREATE TABLE IF NOT EXISTS delegate_handoffs (
  parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL, child TEXT,
  PRIMARY KEY(parent, generation, eventId),
  UNIQUE(parent, generation, child)
+);
+CREATE TABLE IF NOT EXISTS completed_results (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ recipient TEXT NOT NULL, turn TEXT NOT NULL,
+ PRIMARY KEY(parent, generation, eventId)
 );`;
 
 const withStore = <T>(
@@ -424,6 +439,7 @@ export const admit = (
   kind: Dispatch,
   callerThreadId: string,
   data: unknown,
+  resultTurn?: ResultTurn,
 ): Answer<Admission> => {
   const input = callSchema[kind].safeParse(data);
   if (!id.safeParse(callerThreadId).success || !input.success)
@@ -530,6 +546,23 @@ export const admit = (
             );
     }
 
+    // Only directly delegated children qualify; a bound observer is evidence-only.
+    const acknowledgedTurn =
+      resultTurn &&
+      !prior &&
+      "completedResult" in body &&
+      body.completedResult === true &&
+      targetThreadId !== null &&
+      delegatedBy(
+        db,
+        parentThreadId,
+        generation,
+        callerThreadId,
+        targetThreadId,
+      )
+        ? resultTurn
+        : undefined;
+
     const marker =
       kind === "delegate" ? `[harnexus-delegation:${randomUUID()}]` : undefined;
     const context = {
@@ -537,6 +570,7 @@ export const admit = (
       generation,
       sourceThreadId: callerThreadId,
       eventId,
+      ...(acknowledgedTurn && { completedResult: true }),
     };
     const instruction =
       "Before acting, verify this exact threadId and generation are still active. Never substitute the current generation for a stale event.";
@@ -566,6 +600,10 @@ export const admit = (
 
     if (prior) {
       db.run(
+        "DELETE FROM completed_results WHERE parent=? AND generation=? AND eventId=?",
+        key,
+      );
+      db.run(
         "DELETE FROM delegate_handoffs WHERE parent=? AND generation=? AND eventId=? AND child IS NULL",
         key,
       );
@@ -581,6 +619,16 @@ export const admit = (
         hash,
         "pending",
         Date.now(),
+      ]);
+    }
+
+    // A not-sent retry can run in a different source turn. Only the original
+    // delivery can carry a cleanup reference.
+    if (acknowledgedTurn) {
+      db.run("INSERT INTO completed_results VALUES (?,?,?,?,?)", [
+        ...key,
+        targetThreadId,
+        JSON.stringify(acknowledgedTurn),
       ]);
     }
 
@@ -680,3 +728,40 @@ export const beginWrite = <T>(
       );
     return { value: send() };
   });
+
+// A receiver's acknowledgement is separate from the delivery tool's reply.
+// Reuse the grant/recipient check at the actual transport write boundary.
+export const withAcknowledgedResult = <T>(
+  statePath: string,
+  caller: string,
+  data: unknown,
+  handle: (source: string, turn: ResultTurn) => T,
+): Answer<T> => {
+  const checked = acknowledgment.safeParse(data);
+  if (!checked.success)
+    return invalid(
+      "acknowledge needs threadId, generation, eventId and sourceThreadId",
+    );
+  const { threadId, generation, eventId, sourceThreadId } = checked.data;
+  const key: DeliveryKey = [threadId, generation, eventId];
+
+  return withStore(statePath, (db) => {
+    if (!isActiveGrant(db, key))
+      return rejected("inactive or stale generation");
+    const row = db
+      .query<{ turn: string }, [...DeliveryKey, string, string]>(`
+      SELECT r.turn FROM completed_results r JOIN deliveries d
+        USING (parent,generation,eventId)
+      WHERE r.parent=? AND r.generation=? AND r.eventId=?
+        AND r.recipient=? AND d.caller=? AND d.kind='event' AND d.outcome='done'
+    `)
+      .get(...key, caller, sourceThreadId);
+    if (!row)
+      return rejected(
+        "no delivered completion from this child to this receiver",
+      );
+    return {
+      value: handle(sourceThreadId, JSON.parse(row.turn) as ResultTurn),
+    };
+  });
+};
