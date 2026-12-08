@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   type ResultSource,
+  type ResultTurn,
   withAcknowledgedResult,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
@@ -72,15 +73,10 @@ const originContext = z.object({
   eventId: z.string().min(1),
 });
 
-export const captureResultTurn = async (
-  request: ServerRequest,
-  source: string,
-): Promise<ResultSource | undefined> => {
-  const latest = await latestTurn(request, source);
-  if (latest?.status !== "inProgress" || latest.inputId === undefined)
-    return undefined;
-
-  const message = delegatedMessage({ toolOutput: latest.input });
+export const readResultOrigin = (
+  item: unknown,
+): ResultSource["origin"] | undefined => {
+  const message = delegatedMessage({ toolOutput: item });
   if (!message?.sourceThreadId) return undefined;
 
   const input =
@@ -109,11 +105,19 @@ export const captureResultTurn = async (
   )
     return undefined;
 
-  return {
-    id: latest.id,
-    inputId: latest.inputId,
-    origin: { kind, ...envelope.data },
-  };
+  return { kind, ...envelope.data };
+};
+
+export const captureResultTurn = async (
+  request: ServerRequest,
+  source: string,
+): Promise<ResultSource | undefined> => {
+  const latest = await latestTurn(request, source);
+  if (latest?.status !== "inProgress" || latest.inputId === undefined)
+    return undefined;
+
+  const origin = readResultOrigin(latest.input);
+  return origin && { id: latest.id, inputId: latest.inputId, origin };
 };
 
 const skipped = (reason: string) => ({
@@ -127,6 +131,11 @@ export const acknowledgeResult = async (
   path: string,
   receiver: string,
   data: unknown,
+  markProjected?: (
+    source: string,
+    revision: string,
+    turn: ResultTurn,
+  ) => boolean | undefined | Promise<boolean | undefined>,
 ) => {
   const accepted = withAcknowledgedResult(
     path,
@@ -171,6 +180,12 @@ export const acknowledgeResult = async (
     // turn. Require this completed turn to be both earliest unread and latest.
     if (latest?.status !== "completed" || firstUnread?.turnId !== turn.id)
       return skipped("the result is not the only unread turn");
+
+    const projected = await markProjected?.(source, revision, turn);
+    if (projected !== undefined)
+      return projected
+        ? { outcome: "done" as const, markedRead: true }
+        : skipped("projected read state or delegation changed");
 
     const result = await request(
       "thread/readState/update",

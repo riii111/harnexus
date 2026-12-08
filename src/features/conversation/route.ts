@@ -8,6 +8,7 @@ import {
 import type { readClaudeSubagents } from "../../infra/claude/session.ts";
 import { isObject } from "../../lib/object.ts";
 import { type DelegationWatch, delegatedMessage } from "../link/delegations.ts";
+import type { ProjectedReadState } from "../link/projected-read-state.ts";
 import type { LiveTurn } from "./history/history.view.ts";
 import {
   type createHistoryRequests,
@@ -109,6 +110,7 @@ type RouterThreads = Pick<
 >;
 
 type RouterDeps = {
+  projectedReadState?: ProjectedReadState;
   turns: Turns;
   threads: RouterThreads;
   log: (event: RouteEvent) => void;
@@ -155,6 +157,7 @@ export const createRouter = ({
   subagents,
   revert,
   sideChats,
+  projectedReadState,
 }: RouterDeps) => {
   const pending = new Map<AppRequest["id"], Pending>();
   const compatibility = createCompatibility(log);
@@ -169,6 +172,7 @@ export const createRouter = ({
     claudeModels,
     effortRule,
     rememberCwd: (threadId, cwd) => cwds.set(threadId, cwd),
+    ...(projectedReadState !== undefined && { projectedReadState }),
     log,
   });
 
@@ -278,6 +282,8 @@ export const createRouter = ({
       (threads.isClaudeThread(parent) || subagents.isChild(parent))
     ) {
       pending.set(id, { kind: "childList", params });
+    } else if (projectedReadState !== undefined && params.archived !== true) {
+      pending.set(id, { kind: "threadList" });
     }
 
     return call.line;
@@ -312,7 +318,10 @@ export const createRouter = ({
       }
 
       if (!claude) return line;
-      noteStarted(params, turns.startTurn(request, cwdOf(params)));
+      const prepared = projectedReadState?.prepare(params);
+      const refused = turns.startTurn(request, cwdOf(params));
+      noteStarted(params, refused);
+      prepared?.(refused === null);
       return null;
     }
   };
@@ -608,7 +617,18 @@ export const createRouter = ({
   };
 
   const appHandlers = new Map<string, AppHandler>([
-    ["initialize", (call) => awaitResponse(call, { kind: "initialize" })],
+    [
+      "initialize",
+      (call) => {
+        projectedReadState?.enable(call.request.params);
+        return awaitResponse(call, { kind: "initialize" });
+      },
+    ],
+    [
+      "thread/readState/update",
+      ({ line, request }) =>
+        projectedReadState?.update(request.id, request.params) ? null : line,
+    ],
     ["model/list", (call) => awaitResponse(call, { kind: "modelList" })],
     ["thread/start", routeThreadOpen],
     ["thread/resume", routeThreadOpen],
@@ -662,9 +682,17 @@ export const createRouter = ({
 
   const fromServer = (line: Buffer): Buffer | Promise<Buffer> => {
     // The substring check only skips parsing; the method decides, since a response can carry the same text in its thread history.
-    if (pending.size === 0 && !line.includes(SETTINGS_UPDATED)) return line;
+    if (
+      pending.size === 0 &&
+      !line.includes(SETTINGS_UPDATED) &&
+      (projectedReadState === undefined ||
+        !line.includes("thread/readState/changed"))
+    )
+      return line;
     const message = parseMessage(line);
     if (message === null) return line;
+    if (message.method === "thread/readState/changed")
+      projectedReadState?.seeNativeReadState(message.params);
     if (message.method === SETTINGS_UPDATED) {
       return responses.rewriteSettingsUpdated(message) ?? line;
     }

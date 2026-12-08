@@ -123,6 +123,10 @@ CREATE TABLE IF NOT EXISTS completed_results (
  parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
  recipient TEXT NOT NULL, turn TEXT NOT NULL,
  PRIMARY KEY(parent, generation, eventId)
+);
+CREATE TABLE IF NOT EXISTS projected_read_state (
+ threadId TEXT PRIMARY KEY, revision TEXT NOT NULL, firstUnread TEXT,
+ suspended INTEGER NOT NULL DEFAULT 0
 );`;
 
 const withStore = <T>(
@@ -783,7 +787,7 @@ export const withAcknowledgedResult = <T>(
   statePath: string,
   caller: string,
   data: unknown,
-  handle: (source: string, turn: ResultTurn) => T,
+  handle: (source: string, turn: ResultTurn, db: Database) => T,
 ): Answer<T> => {
   const checked = acknowledgment.safeParse(data);
   if (!checked.success)
@@ -809,7 +813,168 @@ export const withAcknowledgedResult = <T>(
         "no delivered completion from this child to this receiver",
       );
     return {
-      value: handle(sourceThreadId, JSON.parse(row.turn) as ResultTurn),
+      value: handle(sourceThreadId, JSON.parse(row.turn) as ResultTurn, db),
     };
   });
 };
+
+type FirstUnread =
+  | { type: "turn"; turnId: string; historyId?: string }
+  | { type: "threadStart" }
+  | null;
+type ProjectedReceipt = { revision: string; firstUnread: FirstUnread };
+
+const projectedReceipt = (
+  db: Database,
+  threadId: string,
+): ProjectedReceipt | null => {
+  const row = db
+    .query<{ revision: string; firstUnread: string | null }, [string]>(
+      "SELECT revision,firstUnread FROM projected_read_state WHERE threadId=? AND suspended=0",
+    )
+    .get(threadId);
+  return (
+    row && {
+      revision: row.revision,
+      firstUnread: JSON.parse(row.firstUnread ?? "null") as FirstUnread,
+    }
+  );
+};
+
+export const enrollProjectedReadState = (
+  path: string,
+  child: string,
+  origin: ResultSource["origin"],
+) =>
+  withStore(path, (db) => {
+    const key: DeliveryKey = [
+      origin.threadId,
+      origin.generation,
+      origin.eventId,
+    ];
+    const receipt = readReceipt(db, key);
+    // Fresh projected children are known on the forwarded initial create,
+    // which may arrive before the app answers that create.
+    if (
+      origin.kind !== "delegate" ||
+      !isActiveGrant(db, key) ||
+      receipt?.kind !== "delegate" ||
+      !receipt.handedOff ||
+      receipt.caller !== origin.sourceThreadId ||
+      receipt.child !== child
+    )
+      return rejected("not a freshly bound projected child");
+    db.run(
+      "INSERT OR IGNORE INTO projected_read_state (threadId,revision,firstUnread) VALUES (?,?,NULL)",
+      [child, randomUUID()],
+    );
+    return { value: null };
+  });
+
+export const suspendProjectedReadState = (path: string, threadId: string) =>
+  withStore(path, (db) => {
+    db.run("UPDATE projected_read_state SET suspended=1 WHERE threadId=?", [
+      threadId,
+    ]);
+    return { value: null };
+  });
+
+export const readProjectedState = (path: string, threadId: string) =>
+  withStore(path, (db) => ({ value: projectedReceipt(db, threadId) }));
+
+export const listProjectedStates = (
+  path: string,
+  threadIds: readonly string[],
+) =>
+  withStore(path, (db) => ({
+    value: threadIds.flatMap((threadId) => {
+      const receipt = projectedReceipt(db, threadId);
+      return receipt ? [{ threadId, receipt }] : [];
+    }),
+  }));
+
+const writeProjectedState = (
+  db: Database,
+  threadId: string,
+  firstUnread: FirstUnread,
+) => {
+  const revision = randomUUID();
+  db.run(
+    "UPDATE projected_read_state SET revision=?,firstUnread=? WHERE threadId=?",
+    [revision, JSON.stringify(firstUnread), threadId],
+  );
+  return { revision, firstUnread };
+};
+
+export const finishProjectedTurn = (
+  path: string,
+  threadId: string,
+  turnId: string,
+  historyId?: string,
+) =>
+  withStore(path, (db) => {
+    const state = projectedReceipt(db, threadId);
+    return {
+      value:
+        state &&
+        writeProjectedState(
+          db,
+          threadId,
+          state.firstUnread ??
+            (historyId
+              ? { type: "turn", turnId, historyId }
+              : // The display id is not known after reload; keep unread without
+                // inventing a visible history position or enabling auto-clear.
+                { type: "threadStart" }),
+        ),
+    };
+  });
+
+const updateProjectedState = (
+  db: Database,
+  threadId: string,
+  revision: string,
+  firstUnread: FirstUnread,
+) => {
+  const state = projectedReceipt(db, threadId);
+  return {
+    value: {
+      state,
+      updated:
+        state?.revision === revision
+          ? writeProjectedState(db, threadId, firstUnread)
+          : null,
+    },
+  };
+};
+
+export const markProjectedState = (
+  path: string,
+  threadId: string,
+  revision: string,
+  unread: boolean,
+) =>
+  withStore(path, (db) =>
+    updateProjectedState(
+      db,
+      threadId,
+      revision,
+      unread ? { type: "threadStart" } : null,
+    ),
+  );
+
+export const acknowledgeProjectedState = (
+  path: string,
+  receiver: string,
+  data: unknown,
+  revision: string,
+) =>
+  withAcknowledgedResult(path, receiver, data, (threadId, turn, db) => {
+    const state = projectedReceipt(db, threadId);
+    if (
+      state?.firstUnread?.type !== "turn" ||
+      state.firstUnread.turnId !== turn.id
+    )
+      return null;
+    return updateProjectedState(db, threadId, revision, null).value.updated;
+  });

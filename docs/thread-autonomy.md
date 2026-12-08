@@ -103,9 +103,17 @@ sidebar unread mark through the native app server's read-state revision.
 It clears only when the recorded turn finished successfully and is both the
 first unread and the latest turn, with only its original delegated input. Manual unread marks, unrelated results, a stopped grant, and an
 unsupported app keep their marks.
-This applies to Codex turns the native app server can identify. A
-Claude history turn projected only by the bridge stays unread. This never
-clears the receiver or suppresses OS notifications.
+Native turns use the app server's receipt. For newly delegated threads
+whose turns Harnexus projects, the bridge supplies the same read-state
+protocol on compatible Desktop connections and saves its receipt with the
+autonomy state. Normal sidebar marks use that same revision. Stopping
+autonomy ends automatic acknowledgements and keeps the current read state. A
+bridge restart preserves marks but does not automatically clear an earlier
+result whose live turn is no longer known.
+
+An older connection or a separately updated Desktop cache does not supply
+that protocol's ordering guarantee. The bridge does not write the Desktop
+cache directly. Notification delivery and sidebar read state are separate.
 An unknown update outcome is not a reason to retry.
 
 ### Reconcile a child whose creation did not return an acknowledgement

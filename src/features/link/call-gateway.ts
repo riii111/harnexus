@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import type { CloudLinkReservations } from "../../infra/cloud-links.ts";
@@ -19,6 +20,7 @@ import {
   firstTurnRefusal,
   type TurnSettings,
 } from "./delegations.ts";
+import type { ProjectedReadState } from "./projected-read-state.ts";
 import { failureKindOf, toolResultTexts } from "./results.ts";
 
 // The answer names what is known about the call, so the caller can tell a call that never left from one whose effect is unknown and must not be repeated.
@@ -61,6 +63,7 @@ type Link = {
 // Serves the call socket's thread tools to local programs, sending a Claude thread's calls through its codex_link.
 export const createCallGateway = ({
   autonomyStatePath,
+  projectedReadState,
   isClaudeThread,
   openLink,
   sessionLink = () => undefined,
@@ -72,6 +75,7 @@ export const createCallGateway = ({
   firstTurnWaitMs = FIRST_TURN_WAIT_MS,
 }: {
   autonomyStatePath?: string;
+  projectedReadState?: ProjectedReadState;
   isClaudeThread: (threadId: string) => boolean;
   // The chat a Cloud session is linked to, however it was linked.
   cloudOwner?: (cloudSessionId: string) => string | undefined;
@@ -90,6 +94,13 @@ export const createCallGateway = ({
   const creates = createSerialQueue();
   // Kept per thread, so an unknown write stops later writes from the same thread.
   const links = new Map<string, Link>();
+
+  const resultRequest: ServerRequest = (method, params, options) => {
+    const projected = projectedReadState?.query(method, params);
+    return projected === undefined
+      ? request(method, params, options)
+      : Promise.resolve(Result.ok(projected));
+  };
 
   const linkOf = (threadId: string) => {
     const running = sessionLink(threadId);
@@ -158,10 +169,35 @@ export const createCallGateway = ({
         return {
           version: PROTOCOL_VERSION,
           ...(await acknowledgeResult(
-            request,
+            resultRequest,
             autonomyStatePath,
             threadId,
             args,
+            async (source, revision, turn) => {
+              if (!projectedReadState?.owns(source)) return undefined;
+              // A native unread may have been recorded while Harnexus was
+              // closed. The projected receipt must never overwrite it.
+              const backing = await request(
+                "thread/read",
+                { threadId: source },
+                { timeoutMs: 1_000 },
+              );
+              if (
+                backing.isErr() ||
+                !projectedReadState.isBackingRead(source, backing.value)
+              )
+                return false;
+
+              return (
+                projectedReadState.acknowledge(
+                  source,
+                  threadId,
+                  args,
+                  revision,
+                  turn,
+                ) ?? false
+              );
+            },
           )),
         };
 
@@ -181,11 +217,10 @@ export const createCallGateway = ({
           args,
           async (action, input) =>
             structured(await run(threadId, action, input)),
-          // Claude projected turns live only in the app-facing history.
           kind === "event" &&
             args.completedResult === true &&
-            !isClaudeThread(threadId)
-            ? await captureResultTurn(request, threadId)
+            (!isClaudeThread(threadId) || projectedReadState?.owns(threadId))
+            ? await captureResultTurn(resultRequest, threadId)
             : undefined,
         )),
       };
