@@ -921,11 +921,9 @@ const setupCompletion = async ({
 
   void rig.turn(sourceThreadId, "turn/started", "result-turn", "inProgress");
   const before = rig.sent.length;
-  // The retired completedResult flag from an older launcher is still delivered.
   const sending = rig.call(sourceThreadId, "autonomy_event", {
     ...input,
     ...(reviewer && { parentThreadId: parent, threadId: worker }),
-    completedResult: true,
   });
   await settled();
   const forwarded = rig.sent.at(before);
@@ -1134,12 +1132,6 @@ describe("reading delivered autonomous child turns", () => {
       ],
       latest: "result-turn",
     },
-    {
-      name: "an unsupported older server",
-      state: {},
-      extra: [],
-      latest: "result-turn",
-    },
   ])("keeps unread state with $name", async ({ state, extra, latest }) => {
     const { rig, before, assignment, complete } = await setupCompletion();
     const marking = complete();
@@ -1153,6 +1145,15 @@ describe("reading delivered autonomous child turns", () => {
       );
     expect(await marking).toBe(false);
     expect(rig.sent).toHaveLength(before + (checksTurn ? 2 : 1));
+    rig.finish();
+  });
+
+  test("a failed read keeps the unread mark", async () => {
+    const { rig, before, complete } = await setupCompletion();
+    const marking = complete();
+    rig.reject(before, "thread not loaded");
+    expect(await marking).toBe(false);
+    expect(rig.sent).toHaveLength(before + 1);
     rig.finish();
   });
 

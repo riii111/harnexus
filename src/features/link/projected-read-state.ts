@@ -107,14 +107,11 @@ export const createProjectedReadState = ({
     const result = listProjectedStates(path, scoped);
     return "value" in result
       ? Object.fromEntries(
-          result.value.flatMap(({ threadId, receipt }) => {
-            if (hasNativeAuthority(threadId, native[threadId])) {
-              suspend(threadId);
-              return [];
-            }
-
-            return [[threadId, forApp(receipt)]];
-          }),
+          result.value.flatMap(({ threadId, receipt }) =>
+            suspendIfNative(threadId, native[threadId])
+              ? []
+              : [[threadId, forApp(receipt)]],
+          ),
         )
       : {};
   };
@@ -131,28 +128,25 @@ export const createProjectedReadState = ({
     isObject(readState) &&
     readState.revision === `initial:${threadId}` &&
     readState.firstUnread === null;
-  const hasNativeAuthority = (threadId: string, readState: unknown) =>
-    isObject(readState) && !initialNativeReceipt(threadId, readState);
+  const suspendIfNative = (threadId: string, readState: unknown) => {
+    if (!isObject(readState) || initialNativeReceipt(threadId, readState))
+      return false;
+    suspend(threadId);
+    return true;
+  };
 
   const stateForApp = (threadId: string, native: unknown) => {
     const saved = state(threadId);
-    if (!saved) return null;
-    if (hasNativeAuthority(threadId, native)) {
-      suspend(threadId);
-      return null;
-    }
-
+    if (!saved || suspendIfNative(threadId, native)) return null;
     return forApp(saved);
   };
 
   const isBackingRead = (threadId: string, result: unknown) => {
     if (!isObject(result) || !Object.hasOwn(result, "readState")) return false;
-    if (hasNativeAuthority(threadId, result.readState)) {
-      suspend(threadId);
-      return false;
-    }
-
-    return initialNativeReceipt(threadId, result.readState);
+    return (
+      !suspendIfNative(threadId, result.readState) &&
+      initialNativeReceipt(threadId, result.readState)
+    );
   };
 
   const publish = (

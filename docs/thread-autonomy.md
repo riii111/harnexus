@@ -105,7 +105,7 @@ When a delegated worker or reviewer delivers an event to its direct receiver
 and that turn then completes, the bridge clears the child's sidebar unread
 mark. The receiver already holds the content, and a follow-up starts a new
 turn. This covers results and interim questions alike; no receiver action is
-needed. An event's `completedResult` field is accepted and ignored.
+needed.
 
 The mark stays when the turn delivered no event, took other input, failed or
 was interrupted, when the owner marked it unread, when an earlier unread turn

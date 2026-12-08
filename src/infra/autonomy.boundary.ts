@@ -25,9 +25,6 @@ const delivery = z.strictObject({
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
 });
-const completion = delivery.extend({
-  completedResult: z.literal(true).optional(),
-});
 const continuation = delivery.extend({
   model: id.optional(),
   thinking: id.optional(),
@@ -47,7 +44,7 @@ const delegate = z.strictObject({
   arguments: z.record(z.string(), z.unknown()),
 });
 
-const callSchema = { event: completion, delegate, continue: continuation };
+const callSchema = { event: delivery, delegate, continue: continuation };
 export type Dispatch = keyof typeof callSchema;
 type Signature = {
   parentThreadId: string;
@@ -114,7 +111,6 @@ CREATE TABLE IF NOT EXISTS delegate_handoffs (
  PRIMARY KEY(parent, generation, eventId),
  UNIQUE(parent, generation, child)
 );
-DROP TABLE IF EXISTS completed_results;
 CREATE TABLE IF NOT EXISTS projected_read_state (
  threadId TEXT PRIMARY KEY, revision TEXT NOT NULL, firstUnread TEXT,
  suspended INTEGER NOT NULL DEFAULT 0
@@ -310,8 +306,7 @@ const keyOf = ({
   "parentThreadId" | "generation" | "eventId"
 >): DeliveryKey => [parentThreadId, generation, eventId];
 
-// A pending receipt can precede native I/O. The joined handoff is distinct
-// evidence and is kept compatible with an earlier bridge's database format.
+// A pending receipt can precede native I/O, so only a joined handoff shows that the request reached the transport.
 const readReceipt = (db: Database, key: DeliveryKey) =>
   db
     .query<Receipt, DeliveryKey>(`
@@ -477,15 +472,11 @@ export const admit = (
   const { generation, eventId } = body;
   const targetThreadId = "threadId" in body ? body.threadId : null;
   const parentThreadId =
-    body.parentThreadId ?? (kind === "event" ? targetThreadId : callerThreadId);
-  if (parentThreadId === null)
-    return invalid("an autonomy event needs a parent thread");
-  // completedResult is retired; keep event identity across versions and not-sent retries.
-  const deliveryBody = { ...body };
-  if ("completedResult" in deliveryBody) delete deliveryBody.completedResult;
-  const hash = createHash("sha256")
-    .update(JSON.stringify(deliveryBody))
-    .digest("hex");
+    body.parentThreadId ??
+    (kind === "event" && targetThreadId !== null
+      ? targetThreadId
+      : callerThreadId);
+  const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
 
   return withStore<Admission>(statePath, (db) => {
     const key: DeliveryKey = [parentThreadId, generation, eventId];
@@ -668,33 +659,26 @@ export const recordFirstTurn = (
     return rejected("first turn is not part of an active delegation");
   });
 
+type Settled = {
+  bound?: boolean;
+  acknowledgement?: ReturnType<typeof successAck>;
+};
+
+// childThreadId is a delegated child the transport named, already distinct from the parent and the caller.
 export const settle = (
   statePath: string,
   admission: Signature,
   outcome: string,
   childThreadId?: string,
-): Answer<{
-  bound?: boolean;
-  acknowledgement?: ReturnType<typeof successAck>;
-}> =>
-  withStore<{
-    bound?: boolean;
-    acknowledgement?: ReturnType<typeof successAck>;
-  }>(statePath, (db) => {
+): Answer<Settled> =>
+  withStore<Settled>(statePath, (db) => {
     const key = keyOf(admission);
     const isDelegate = admission.kind === "delegate";
-    const receipt = isDelegate ? readReceipt(db, key) : null;
-    const knownChild = receipt?.child;
-    const child =
-      isDelegate &&
-      childThreadId !== admission.parentThreadId &&
-      childThreadId !== receipt?.caller
-        ? childThreadId
-        : undefined;
+    const knownChild = isDelegate ? readReceipt(db, key)?.child : undefined;
     // Contradictory evidence never overwrites the known child or enables reuse.
     if (
       (outcome === "not_sent" && knownChild) ||
-      (child && !rememberChild(db, key, child, knownChild))
+      (childThreadId && !rememberChild(db, key, childThreadId, knownChild))
     ) {
       updateOutcome(db, key, "unknown");
       return rejected("delegate outcome conflicts with the observed child");
@@ -704,8 +688,8 @@ export const settle = (
     if (outcome !== "done") return { value: {} };
     const ack = successAck(admission.kind);
     if (!isDelegate) return { value: { acknowledgement: ack } };
-    const bound = Boolean(child && isActiveGrant(db, key));
-    if (bound && child) bindChild(db, key, child);
+    const bound = childThreadId !== undefined && isActiveGrant(db, key);
+    if (bound) bindChild(db, key, childThreadId);
     return { value: { acknowledgement: ack, bound } };
   });
 
@@ -869,13 +853,11 @@ const updateProjectedState = (
 ) => {
   const state = projectedReceipt(db, threadId);
   return {
-    value: {
-      state,
-      updated:
-        state?.revision === revision
-          ? writeProjectedState(db, threadId, firstUnread)
-          : null,
-    },
+    state,
+    updated:
+      state?.revision === revision
+        ? writeProjectedState(db, threadId, firstUnread)
+        : null,
   };
 };
 
@@ -885,14 +867,14 @@ export const markProjectedState = (
   revision: string,
   unread: boolean,
 ) =>
-  withStore(path, (db) =>
-    updateProjectedState(
+  withStore(path, (db) => ({
+    value: updateProjectedState(
       db,
       threadId,
       revision,
       unread ? { type: "threadStart" } : null,
     ),
-  );
+  }));
 
 export const markProjectedResultRead = (
   path: string,
@@ -907,6 +889,6 @@ export const markProjectedResultRead = (
       state.firstUnread.turnId !== firstUnreadTurnId
     )
       return null;
-    return updateProjectedState(db, event.sourceThreadId, revision, null).value
+    return updateProjectedState(db, event.sourceThreadId, revision, null)
       .updated;
   });

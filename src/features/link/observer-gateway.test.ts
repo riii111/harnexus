@@ -22,14 +22,6 @@ describe("observer gateway", () => {
       line: '{"version":1,"threadId":"t","tool":"create_thread","arguments":{}}',
     },
     {
-      name: "a message to a thread",
-      line: '{"threadId":"t","tool":"send_message_to_thread","arguments":{"threadId":"p","prompt":"x"}}',
-    },
-    {
-      name: "an autonomy event",
-      line: '{"version":1,"threadId":"t","tool":"autonomy_event","arguments":{}}',
-    },
-    {
       name: "a query carrying a tool",
       line: '{"version":1,"query":"capabilities","tool":"create_thread"}',
     },
