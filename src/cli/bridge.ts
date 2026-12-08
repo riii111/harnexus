@@ -6,6 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import { readBridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
 import { createObserverGateway } from "../features/link/observer-gateway.ts";
+import { parentsOf } from "../infra/autonomy.boundary.ts";
 import { createCloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { cloudCli, sweepCloudLogs } from "../infra/claude/cloud.ts";
 import {
@@ -379,7 +380,7 @@ async function withClaude(relay: {
   void openCallSocket(callGateway.handle).then((open) => {
     callSocketOpen = open;
   });
-  void openObserverInbox(dirname(statePath.value));
+  void openObserverInbox(statePath.value, callGateway.deliverObserved);
   const appRewriter = createLineRewriter(router.fromApp);
   const serverRewriter = createLineRewriter(router.fromServer);
   process.stdin.on("error", (error) => appRewriter.destroy(error));
@@ -422,14 +423,23 @@ async function openCallSocket(handle: (line: string) => Promise<string>) {
   return true;
 }
 
-async function openObserverInbox(stateDir: string) {
-  const isEnabled = async () =>
-    (await readObserverSetting(stateDir)).map((setting) => setting.enabled);
-  if (!(await isEnabled()).unwrapOr(false)) return;
+async function openObserverInbox(
+  statePath: string,
+  deliver: Parameters<typeof createObserverGateway>[0]["deliver"],
+) {
+  const stateDir = dirname(statePath);
+  const readSetting = async () =>
+    (await readObserverSetting(stateDir)).unwrapOr({
+      enabled: false,
+      observers: [],
+    });
+  if (!(await readSetting()).enabled) return;
   const served = await serveObserverInbox(
     stateDir,
     createObserverGateway({
-      isEnabled: async () => (await isEnabled()).unwrapOr(false),
+      readSetting,
+      parents: (source) => parentsOf(statePath, source),
+      deliver,
     }).handle,
   );
   // A failure only leaves the inbox closed; the app and its threads work as before.

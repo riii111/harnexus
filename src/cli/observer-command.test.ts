@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,10 +25,14 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const observer = async (op: string) => {
-  const run = await runObserver([op], {
-    env: { HARNEXUS_STATE_PATH: join(dir, "state", "threads.json") },
-    probeTimeoutMs: 200,
+const observer = async (op: string, ...args: string[]) => {
+  const run = await runObserver([op, ...args], {
+    env: {
+      HARNEXUS_STATE_PATH: join(dir, "state", "threads.json"),
+      CODEX_THREAD_ID: "run-1",
+    },
+    readStdin: async () => JSON.stringify(event),
+    timeoutMs: 200,
   });
   return {
     code: run.code,
@@ -36,14 +40,27 @@ const observer = async (op: string) => {
   };
 };
 
-// A bridge that opened the inbox as the real one does, reading the setting for every request.
+const event = {
+  threadId: "parent",
+  generation: "g1",
+  eventId: "e1",
+  prompt: "found",
+};
+
+// A bridge that opened the inbox as the real one does, answering parents and events without a store or the app.
 const openBridge = async () => {
   const stateDir = join(dir, "state");
   const served = await serveObserverInbox(
     stateDir,
     createObserverGateway({
-      isEnabled: async () =>
-        (await readObserverSetting(stateDir)).unwrap().enabled,
+      readSetting: async () => (await readObserverSetting(stateDir)).unwrap(),
+      parents: (source) => ({ value: [{ threadId: "parent", source }] }),
+      deliver: async (source, senderThreadId, delivered) => ({
+        outcome: "done",
+        source,
+        senderThreadId,
+        delivered,
+      }),
     }).handle,
     { root: dir, pollMs: 5 },
   );
@@ -57,7 +74,7 @@ describe("harnexus observer", () => {
 
     expect(status).toEqual({
       code: 0,
-      answer: { outcome: "done", enabled: false, inbox: null },
+      answer: { outcome: "done", enabled: false, inbox: null, observers: [] },
     });
   });
 
@@ -77,7 +94,12 @@ describe("harnexus observer", () => {
 
     expect(probe).toEqual({
       code: 0,
-      answer: { outcome: "done", enabled: true, inbox, operations: [] },
+      answer: {
+        outcome: "done",
+        enabled: true,
+        inbox,
+        operations: ["parents", "event"],
+      },
     });
   });
 
@@ -114,6 +136,92 @@ describe("harnexus observer", () => {
     );
 
     expect(JSON.parse(answer.unwrap())).toMatchObject({ outcome: "not_sent" });
+  });
+
+  test("registers an observer once for later starts and names the source a parent binds", async () => {
+    const registered = await observer("register", "dot");
+    await observer("disable");
+
+    const status = await observer("status");
+
+    expect(registered.answer).toMatchObject({
+      outcome: "done",
+      observers: ["dot"],
+      sourceThreadId: "observer:dot",
+    });
+    expect(status.answer).toMatchObject({ enabled: false, observers: ["dot"] });
+  });
+
+  test("stops listing an observer once it is unregistered", async () => {
+    await observer("register", "dot");
+    await observer("register", "other");
+
+    const unregistered = await observer("unregister", "dot");
+
+    expect(unregistered.answer).toMatchObject({ observers: ["other"] });
+  });
+
+  test("asks for parents and delivers an event from a read-only state folder", async () => {
+    await observer("enable");
+    await observer("register", "dot");
+    await openBridge();
+    const stateDir = join(dir, "state");
+    const before = await readdir(stateDir);
+    await chmod(stateDir, 0o500);
+
+    const parents = await observer("parents", "dot");
+    const delivered = await observer("event", "dot");
+    const after = await readdir(stateDir);
+    await chmod(stateDir, 0o700);
+
+    expect(parents).toEqual({
+      code: 0,
+      answer: {
+        outcome: "done",
+        parents: [{ threadId: "parent", source: "observer:dot" }],
+      },
+    });
+    expect(delivered).toEqual({
+      code: 0,
+      answer: {
+        outcome: "done",
+        source: "observer:dot",
+        senderThreadId: "run-1",
+        delivered: event,
+      },
+    });
+    expect(after).toEqual(before);
+  });
+
+  test("fails an event as not sent while the inbox is off, without asking a bridge", async () => {
+    const delivered = await observer("event", "dot");
+
+    expect(delivered).toMatchObject({
+      code: 2,
+      answer: { outcome: "not_sent", enabled: false },
+    });
+  });
+
+  test("refuses an event outside a thread before asking a bridge", async () => {
+    await observer("enable");
+
+    const run = await runObserver(["event", "dot"], {
+      env: { HARNEXUS_STATE_PATH: join(dir, "state", "threads.json") },
+      readStdin: async () => JSON.stringify(event),
+      timeoutMs: 200,
+    });
+
+    expect(run.code).toBe(5);
+    expect(run.stderr).toContain("CODEX_THREAD_ID");
+  });
+
+  test("refuses an observer name that could not be registered", async () => {
+    const registered = await observer("register", "observer:dot");
+
+    expect(registered).toMatchObject({
+      code: 5,
+      answer: { outcome: "invalid" },
+    });
   });
 
   test("rejects an unknown operation with the usage", async () => {

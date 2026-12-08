@@ -44,26 +44,37 @@ export class ObserverRequestFailed extends TaggedError(
   message: string;
 }> {}
 
-const SETTING = z.object({ enabled: z.boolean() });
+const SETTING = z.object({
+  enabled: z.boolean(),
+  observers: z.array(z.string()).default([]),
+});
+type ObserverSetting = z.infer<typeof SETTING>;
 const BEACON = z.object({ inbox: z.string().min(1), pid: z.number() });
 
-// The inbox stays closed until it is switched on here, and a file that cannot be read as a setting leaves it closed.
+// The inbox stays closed and no observer is known until they are set here, and a file that cannot be read as a setting leaves it so.
 export const readObserverSetting = async (stateDir: string) =>
-  (await readTextFileIfExists(join(stateDir, SETTING_FILE))).map((text) => {
-    const parsed = SETTING.safeParse(parseJson(text ?? "").unwrapOr(null));
-    return { enabled: parsed.success && parsed.data.enabled };
-  });
+  (await readTextFileIfExists(join(stateDir, SETTING_FILE))).map(
+    (text): ObserverSetting =>
+      SETTING.safeParse(parseJson(text ?? "").unwrapOr(null)).data ?? {
+        enabled: false,
+        observers: [],
+      },
+  );
 
-export const writeObserverSetting = (stateDir: string, enabled: boolean) =>
+export const updateObserverSetting = (
+  stateDir: string,
+  change: (setting: ObserverSetting) => ObserverSetting,
+) =>
   Result.gen(async function* () {
+    const setting = change(yield* Result.await(readObserverSetting(stateDir)));
     yield* Result.await(prepareDirectory(stateDir));
     yield* Result.await(
       writeFileAtomic(
         join(stateDir, SETTING_FILE),
-        `${JSON.stringify({ enabled })}\n`,
+        `${JSON.stringify(setting)}\n`,
       ),
     );
-    return Result.ok({ enabled });
+    return Result.ok(setting);
   });
 
 export const readObserverBeacon = async (stateDir: string) =>

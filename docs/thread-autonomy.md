@@ -154,14 +154,71 @@ once per state folder:
 
 ```sh
 harnexus observer enable   # kept for later starts; quit the app and reopen it
-harnexus observer status   # {enabled, inbox}
+harnexus observer status   # {enabled, inbox, observers}
 harnexus observer probe    # run from the observer itself
 harnexus observer disable  # a running bridge refuses requests at once
 ```
 
 An observer needs to read the state folder and write the temporary folder; a
-sandbox that allows no write cannot use the inbox. It creates no thread and
-sends no message. `probe` exits 0 when a running bridge answered. Otherwise its
-JSON names the failed `step` (`beacon`: no bridge has opened an inbox; `write`:
-the request could not be left; `answer`: no bridge answered in time) and the
-error `code`.
+sandbox that allows no write cannot use the inbox. `probe` exits 0 when a
+running bridge answered. Otherwise its JSON names the failed `step` (`beacon`:
+no bridge has opened an inbox; `write`: the request could not be left;
+`answer`: no bridge answered in time) and the error `code`.
+
+The inbox only lists an observer's parents and delivers its events to them. It
+creates no thread, messages no other thread and runs no call socket tool.
+
+### Register an observer
+
+Each run of a scheduled task is a new thread, so an observer is known by a
+name instead. The owner registers it once, outside the sandbox; it stays
+registered across app restarts until `unregister`:
+
+```sh
+harnexus observer register dot     # {enabled, observers, sourceThreadId:"observer:dot"}
+harnexus observer unregister dot
+```
+
+A name is 1 to 64 letters, digits, dots, hyphens or underscores. Removing it, or
+switching the inbox off, refuses its requests at once.
+
+### Permit it on a parent
+
+The parent binds the observer's source to its current generation, as it binds
+any other source:
+
+```sh
+printf '%s\n' '{"generation":"<current>","sourceThreadId":"observer:dot"}' | harnexus autonomy bind
+```
+
+The binding lasts for that generation only; after a stop and a new start, bind
+the new generation again.
+
+### Discover parents and deliver
+
+From the observer run:
+
+```sh
+harnexus observer parents dot
+printf '%s\n' '{"threadId":"<parent>","generation":"<generation>","eventId":"<id>","prompt":"<finding>"}' | harnexus observer event dot
+```
+
+`parents` returns `{outcome:"done",parents:[...]}`, one entry per active
+registration whose current generation bound the observer, with the fields
+`start` returns. Read it at the start of each run.
+
+`event` must run in a thread (`CODEX_THREAD_ID`): the app sends the message
+from that thread, while the grant is checked against the observer's source. It
+answers and exits as `autonomy event` does, with the same receipts, retry rules
+and `acknowledgement: "tool_only"`. Mint the event ID once per finding and keep
+it with the input across runs; a retry from a later run uses the same ID.
+
+Nothing is sent, and the answer says why, when the inbox is off (`not_sent`),
+or `rejected` when the observer is not registered, the parent has not bound it,
+the parent has stopped, or the generation is stale. There is no fallback to a
+plain send.
+
+A registered name is not a credential. Registration, binding and the
+generation keep a stale or misdirected observer from waking a parent, and the
+inbox folder refuses other OS users. Code running as the same OS user can still
+register a name or send under one.

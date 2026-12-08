@@ -1,22 +1,28 @@
 import { dirname } from "node:path";
 
-import { OBSERVER_PROTOCOL_VERSION } from "../features/link/observer-gateway.ts";
+import {
+  OBSERVER_NAME,
+  OBSERVER_PROTOCOL_VERSION,
+  observerSource,
+} from "../features/link/observer-gateway.ts";
 import {
   readObserverBeacon,
   readObserverSetting,
   requestObserver,
-  writeObserverSetting,
+  updateObserverSetting,
 } from "../infra/observer-inbox.boundary.ts";
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
-import { EXIT } from "./call-client.ts";
+import { EXIT, exitOf } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const OBSERVER_USAGE =
-  "  harnexus observer enable|disable|status|probe\n";
+  "  harnexus observer enable|disable|status|probe\n  harnexus observer register|unregister|parents NAME\n  harnexus observer event NAME < JSON\n";
 
 const PROBE_TIMEOUT_MS = 10_000;
+// Longer than the bridge's longest send, including loading the sending thread again, so the bridge answers first.
+const EVENT_TIMEOUT_MS = 6 * 60_000;
 
 const failed = (
   outcome: "invalid" | "tool_error" | "not_sent" | "unknown" | "unsupported",
@@ -34,29 +40,41 @@ const done = (value: object): CommandRun => ({
   stderr: "",
 });
 
-// Switches the observer inbox on or off for this state folder and checks that a command can reach it; no operation here creates or messages a thread.
+const BARE = new Set(["enable", "disable", "status", "probe"]);
+const NAMED = new Set(["register", "unregister", "parents", "event"]);
+
+// Sets up the observer inbox for this state folder and asks a running bridge through it.
 export const runObserver = async (
   argv: readonly string[],
   deps: {
     env: Record<string, string | undefined>;
-    probeTimeoutMs?: number;
+    readStdin?: () => Promise<string>;
+    timeoutMs?: number;
   },
 ): Promise<CommandRun> => {
-  const [op, ...extra] = argv;
+  const [op = "", name, ...extra] = argv;
   if (
     extra.length > 0 ||
-    (op !== "enable" && op !== "disable" && op !== "status" && op !== "probe")
+    !(BARE.has(op) ? name === undefined : NAMED.has(op) && name !== undefined)
   )
     return failed("invalid", OBSERVER_USAGE.trim());
+  if (name !== undefined && !OBSERVER_NAME.safeParse(name).success)
+    return failed(
+      "invalid",
+      "an observer name is 1 to 64 letters, digits, dots, hyphens or underscores",
+    );
   const statePath = loadStatePath(deps.env);
   if (statePath.isErr()) return failed("invalid", statePath.error.message);
   const stateDir = dirname(statePath.value);
 
   if (op === "enable" || op === "disable") {
-    const written = await writeObserverSetting(stateDir, op === "enable");
+    const written = await updateObserverSetting(stateDir, (setting) => ({
+      ...setting,
+      enabled: op === "enable",
+    }));
     if (written.isErr()) return failed("tool_error", written.error.message);
     return done({
-      ...written.value,
+      enabled: written.value.enabled,
       // A running bridge opens the inbox only at its start, while it refuses requests as soon as the inbox is switched off.
       ...(op === "enable" && {
         message: "quit the app and reopen it with harnexus open-app",
@@ -64,50 +82,129 @@ export const runObserver = async (
     });
   }
 
+  if (name !== undefined && (op === "register" || op === "unregister")) {
+    const written = await updateObserverSetting(stateDir, (setting) => ({
+      ...setting,
+      observers: [
+        ...setting.observers.filter((known) => known !== name),
+        ...(op === "register" ? [name] : []),
+      ],
+    }));
+    if (written.isErr()) return failed("tool_error", written.error.message);
+    return done({ ...written.value, sourceThreadId: observerSource(name) });
+  }
+
   const setting = await readObserverSetting(stateDir);
   if (setting.isErr()) return failed("tool_error", setting.error.message);
   const beacon = await readObserverBeacon(stateDir);
   if (beacon.isErr()) return failed("tool_error", beacon.error.message);
-  const known = { ...setting.value, inbox: beacon.value?.inbox ?? null };
-  if (op === "status") return done(known);
-  if (!setting.value.enabled)
+  const { enabled, observers } = setting.value;
+  const known = { enabled, inbox: beacon.value?.inbox ?? null };
+  if (op === "status") return done({ ...known, observers });
+  if (!enabled)
     return failed(
       "not_sent",
       "the observer inbox is off; run harnexus observer enable",
       known,
     );
 
-  const answer = await requestObserver(
-    stateDir,
-    JSON.stringify({
-      version: OBSERVER_PROTOCOL_VERSION,
-      query: "capabilities",
-    }),
-    deps.probeTimeoutMs ?? PROBE_TIMEOUT_MS,
-  );
-  if (answer.isErr()) {
-    const { step, code, taken, message } = answer.error;
-    return failed(taken ? "unknown" : "not_sent", message, {
-      ...known,
-      step,
-      code,
-    });
-  }
-
-  const offered = parseJson(answer.value).unwrapOr(null);
-  if (!isObject(offered) || typeof offered.outcome !== "string")
-    return failed("unknown", "the bridge answered without an outcome", known);
-  if (offered.outcome === "not_sent")
-    return failed("not_sent", String(offered.message), known);
-  if (
-    offered.outcome !== "done" ||
-    offered.version !== OBSERVER_PROTOCOL_VERSION ||
-    !Array.isArray(offered.operations)
-  )
-    return failed(
-      "unsupported",
-      `the bridge does not offer observer protocol ${OBSERVER_PROTOCOL_VERSION}; update harnexus and restart the app`,
+  if (op === "probe") {
+    const offered = await ask(
+      stateDir,
+      { query: "capabilities" },
+      deps.timeoutMs ?? PROBE_TIMEOUT_MS,
       known,
     );
-  return done({ ...known, operations: offered.operations as unknown[] });
+    if ("run" in offered) return offered.run;
+    if (offered.answer.outcome === "not_sent")
+      return failed("not_sent", String(offered.answer.message), known);
+    if (
+      offered.answer.outcome !== "done" ||
+      offered.answer.version !== OBSERVER_PROTOCOL_VERSION ||
+      !Array.isArray(offered.answer.operations)
+    )
+      return failed(
+        "unsupported",
+        `the bridge does not offer observer protocol ${OBSERVER_PROTOCOL_VERSION}; update harnexus and restart the app`,
+        known,
+      );
+    return done({ ...known, operations: offered.answer.operations });
+  }
+
+  if (op === "parents")
+    return answered(
+      await ask(
+        stateDir,
+        { observer: name, operation: "parents" },
+        deps.timeoutMs ?? PROBE_TIMEOUT_MS,
+        known,
+      ),
+    );
+
+  // The app sends a message only from a thread, so the event leaves from the thread this command runs in.
+  const sender = deps.env.CODEX_THREAD_ID;
+  if (sender === undefined || sender === "")
+    return failed("invalid", "CODEX_THREAD_ID is not set; run from a thread");
+  const event = parseJson((await deps.readStdin?.()) ?? "").unwrapOr(null);
+  if (!isObject(event))
+    return failed("invalid", "expected one JSON object on stdin");
+  return answered(
+    await ask(
+      stateDir,
+      {
+        observer: name,
+        operation: "event",
+        senderThreadId: sender,
+        arguments: event,
+      },
+      deps.timeoutMs ?? EVENT_TIMEOUT_MS,
+      known,
+    ),
+  );
+};
+
+type Asked = { answer: Record<string, unknown> } | { run: CommandRun };
+
+const ask = async (
+  stateDir: string,
+  request: object,
+  timeoutMs: number,
+  known: object,
+): Promise<Asked> => {
+  const line = await requestObserver(
+    stateDir,
+    JSON.stringify({ version: OBSERVER_PROTOCOL_VERSION, ...request }),
+    timeoutMs,
+  );
+  if (line.isErr()) {
+    const { step, code, taken, message } = line.error;
+    // A request no bridge took had no effect, while one taken and not answered in time may have, so only the first may be sent again.
+    return {
+      run: failed(taken ? "unknown" : "not_sent", message, {
+        ...known,
+        step,
+        code,
+      }),
+    };
+  }
+
+  const answer = parseJson(line.value).unwrapOr(null);
+  if (!isObject(answer) || typeof answer.outcome !== "string")
+    return {
+      run: failed("unknown", "the bridge answered without an outcome", known),
+    };
+  return { answer };
+};
+
+const answered = (asked: Asked): CommandRun => {
+  if ("run" in asked) return asked.run;
+  const { version: _version, ...answer } = asked.answer;
+  return {
+    code: exitOf(answer.outcome),
+    stdout: `${JSON.stringify(answer)}\n`,
+    stderr:
+      answer.outcome === "done"
+        ? ""
+        : `harnexus observer: ${String(answer.outcome)}${typeof answer.message === "string" ? `: ${answer.message}` : ""}\n`,
+  };
 };
