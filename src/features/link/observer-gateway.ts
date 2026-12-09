@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { parseJson } from "../../lib/json.boundary.ts";
 
-export const OBSERVER_PROTOCOL_VERSION = 1;
+export const OBSERVER_PROTOCOL_VERSION = 2;
 
 export const OBSERVER_NAME = z
   .string()
@@ -29,12 +29,7 @@ export const createObserverGateway = ({
   parents: (
     source: string,
   ) => { value: readonly object[] } | { outcome: string; message: string };
-  // The grant is checked against the observer's source; the sender is only the thread the app sends the message from.
-  deliver: (
-    source: string,
-    senderThreadId: string,
-    event: ObserverEvent,
-  ) => Promise<Answer>;
+  deliver: (source: string, event: ObserverEvent) => Promise<Answer>;
 }) => {
   const handle = async (line: string): Promise<object> => {
     const setting = await readSetting();
@@ -75,11 +70,7 @@ export const createObserverGateway = ({
 
     return {
       version: OBSERVER_PROTOCOL_VERSION,
-      ...(await deliver(
-        source,
-        request.data.senderThreadId,
-        request.data.arguments,
-      )),
+      ...(await deliver(source, request.data.arguments)),
     };
   };
 
@@ -111,7 +102,6 @@ const REQUEST = z.discriminatedUnion("operation", [
     version: z.literal(OBSERVER_PROTOCOL_VERSION),
     operation: z.literal("event"),
     observer: OBSERVER_NAME,
-    senderThreadId: z.string().min(1),
     arguments: EVENT,
   }),
 ]);

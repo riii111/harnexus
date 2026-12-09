@@ -29,7 +29,6 @@ const observer = async (op: string, ...args: string[]) => {
   const run = await runObserver([op, ...args], {
     env: {
       HARNEXUS_STATE_PATH: join(dir, "state", "threads.json"),
-      CODEX_THREAD_ID: "run-1",
     },
     readStdin: async () => JSON.stringify(event),
     timeoutMs: 200,
@@ -55,10 +54,9 @@ const openBridge = async () => {
     createObserverGateway({
       readSetting: async () => (await readObserverSetting(stateDir)).unwrap(),
       parents: (source) => ({ value: [{ threadId: "parent", source }] }),
-      deliver: async (source, senderThreadId, delivered) => ({
+      deliver: async (source, delivered) => ({
         outcome: "done",
         source,
-        senderThreadId,
         delivered,
       }),
     }).handle,
@@ -130,7 +128,7 @@ describe("harnexus observer", () => {
 
     const answer = await requestObserver(
       join(dir, "state"),
-      '{"version":1,"query":"capabilities"}',
+      '{"version":2,"query":"capabilities"}',
       2000,
       5,
     );
@@ -186,7 +184,6 @@ describe("harnexus observer", () => {
       answer: {
         outcome: "done",
         source: "observer:dot",
-        senderThreadId: "run-1",
         delivered: event,
       },
     });
@@ -200,19 +197,6 @@ describe("harnexus observer", () => {
       code: 2,
       answer: { outcome: "not_sent", enabled: false },
     });
-  });
-
-  test("refuses an event outside a thread before asking a bridge", async () => {
-    await observer("enable");
-
-    const run = await runObserver(["event", "dot"], {
-      env: { HARNEXUS_STATE_PATH: join(dir, "state", "threads.json") },
-      readStdin: async () => JSON.stringify(event),
-      timeoutMs: 200,
-    });
-
-    expect(run.code).toBe(5);
-    expect(run.stderr).toContain("CODEX_THREAD_ID");
   });
 
   test("refuses an observer name that could not be registered", async () => {

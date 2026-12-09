@@ -29,10 +29,10 @@ const event = {
 
 describe("observer gateway", () => {
   test("answers the capabilities query with the parents and event operations", async () => {
-    const answer = await rig().ask('{"version":1,"query":"capabilities"}');
+    const answer = await rig().ask('{"version":2,"query":"capabilities"}');
 
     expect(answer).toEqual({
-      version: 1,
+      version: 2,
       outcome: "done",
       operations: ["parents", "event"],
     });
@@ -42,43 +42,42 @@ describe("observer gateway", () => {
     const { ask, calls } = rig();
 
     const answer = await ask(
-      '{"version":1,"observer":"dot","operation":"parents"}',
+      '{"version":2,"observer":"dot","operation":"parents"}',
     );
 
     expect(answer).toEqual({
-      version: 1,
+      version: 2,
       outcome: "done",
       parents: [{ threadId: "parent" }],
     });
     expect(calls).toEqual([["parents", "observer:dot"]]);
   });
 
-  test("delivers the registered observer's event from the thread it runs in", async () => {
+  test("delivers the registered observer's event under its source", async () => {
     const { ask, calls } = rig();
 
     const answer = await ask(
       JSON.stringify({
-        version: 1,
+        version: 2,
         observer: "dot",
         operation: "event",
-        senderThreadId: "run-1",
         arguments: event,
       }),
     );
 
     expect(answer).toEqual({
-      version: 1,
+      version: 2,
       outcome: "done",
       acknowledgement: "tool_only",
     });
-    expect(calls).toEqual([["deliver", "observer:dot", "run-1", event]]);
+    expect(calls).toEqual([["deliver", "observer:dot", event]]);
   });
 
   test("refuses an observer that is not registered without asking for parents or delivering", async () => {
     const { ask, calls } = rig();
 
     const answer = await ask(
-      '{"version":1,"observer":"other","operation":"parents"}',
+      '{"version":2,"observer":"other","operation":"parents"}',
     );
 
     expect(answer).toMatchObject({ outcome: "rejected" });
@@ -88,27 +87,26 @@ describe("observer gateway", () => {
   test.each([
     {
       name: "a call socket tool",
-      line: '{"version":1,"threadId":"t","tool":"create_thread","arguments":{}}',
+      line: '{"version":2,"threadId":"t","tool":"create_thread","arguments":{}}',
     },
     {
       name: "a query carrying a tool",
-      line: '{"version":1,"query":"capabilities","tool":"create_thread"}',
+      line: '{"version":2,"query":"capabilities","tool":"create_thread"}',
     },
-    { name: "another version", line: '{"version":2,"query":"capabilities"}' },
+    { name: "another version", line: '{"version":1,"query":"capabilities"}' },
     { name: "text that is not JSON", line: "ping" },
     {
       name: "an event naming a parentThreadId",
       line: JSON.stringify({
-        version: 1,
+        version: 2,
         observer: "dot",
         operation: "event",
-        senderThreadId: "run-1",
         arguments: { ...event, parentThreadId: "parent" },
       }),
     },
     {
       name: "an operation the inbox does not offer",
-      line: '{"version":1,"observer":"dot","operation":"create_thread"}',
+      line: '{"version":2,"observer":"dot","operation":"create_thread"}',
     },
   ])("refuses $name as invalid", async ({ line }) => {
     const { ask, calls } = rig();
@@ -123,7 +121,7 @@ describe("observer gateway", () => {
     const { ask, calls } = rig(false);
 
     const answer = await ask(
-      '{"version":1,"observer":"dot","operation":"parents"}',
+      '{"version":2,"observer":"dot","operation":"parents"}',
     );
 
     expect(answer).toEqual({

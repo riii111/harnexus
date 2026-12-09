@@ -21,7 +21,7 @@ export const OBSERVER_USAGE =
   "  harnexus observer enable|disable|status|probe\n  harnexus observer register|unregister|parents NAME\n  harnexus observer event NAME < JSON\n";
 
 const PROBE_TIMEOUT_MS = 10_000;
-// Longer than the bridge's longest send, including loading the sending thread again, so the bridge answers first.
+// Longer than the bridge's longest send, including loading the parent again, so the bridge answers first.
 const EVENT_TIMEOUT_MS = 6 * 60_000;
 
 const failed = (
@@ -141,10 +141,6 @@ export const runObserver = async (
       ),
     );
 
-  // The app sends a message only from a thread, so the event leaves from the thread this command runs in.
-  const sender = deps.env.CODEX_THREAD_ID;
-  if (sender === undefined || sender === "")
-    return failed("invalid", "CODEX_THREAD_ID is not set; run from a thread");
   const event = parseJson((await deps.readStdin?.()) ?? "").unwrapOr(null);
   if (!isObject(event))
     return failed("invalid", "expected one JSON object on stdin");
@@ -154,7 +150,6 @@ export const runObserver = async (
       {
         observer: name,
         operation: "event",
-        senderThreadId: sender,
         arguments: event,
       },
       deps.timeoutMs ?? EVENT_TIMEOUT_MS,
