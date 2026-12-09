@@ -228,6 +228,23 @@ describe("observer events through the inbox", () => {
     ]);
   });
 
+  test("asks the app from the parent admission named, not from the id as the event spelled it", async () => {
+    await setUp();
+    const app = await openBridge();
+    const generation = await start("parent");
+    await bind("parent", generation);
+
+    const delivering = harnexus(
+      ["observer", "event", "dot"],
+      event(" parent", generation),
+    );
+    await until(() => app.sent.length > 0);
+    app.ack(0);
+    await delivering;
+
+    expect(app.sent[0]?.params.threadId).toBe("parent");
+  });
+
   test("asks the app for a Claude parent without its link, which refuses a message to its own thread", async () => {
     await setUp();
     const app = await openBridge((threadId) => threadId === "parent");

@@ -419,7 +419,7 @@ export const createCallGateway = ({
   // A Claude parent's link refuses a message to its own thread, so the call goes to the app without that link.
   const deliverObserved = async (
     source: string,
-    event: { threadId: string; [key: string]: unknown },
+    event: Record<string, unknown>,
   ) =>
     autonomyStatePath === undefined
       ? { outcome: "not_sent", message: "autonomy unavailable on this bridge" }
@@ -428,8 +428,11 @@ export const createCallGateway = ({
           "event",
           source,
           event,
+          // Admission normalizes the thread id, so the caller is read from the admitted call rather than the event.
           async (action, input) =>
-            structured(await answerFromApp(event.threadId, action, input)),
+            structured(
+              await answerFromApp(String(input.threadId), action, input),
+            ),
         );
 
   return {

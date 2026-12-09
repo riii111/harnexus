@@ -211,7 +211,8 @@ registration whose current generation bound the observer, with the fields
 bridge does not serve, so the app sends the message from the parent itself,
 while the grant is checked against the observer's source. It answers and exits
 as `autonomy event` does, with the same receipts, retry rules and
-`acknowledgement: "tool_only"`. Mint the event ID once per finding and keep
+`acknowledgement: "tool_only"`. The parent therefore sees its own ID as the
+message's `<source_thread_id>`; the observer is the envelope's `sourceThreadId`. Mint the event ID once per finding and keep
 it with the input across runs; a retry from a later run uses the same ID.
 
 Nothing is sent, and the answer says why, when the inbox is off (`not_sent`),
