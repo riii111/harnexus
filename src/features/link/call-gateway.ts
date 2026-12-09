@@ -223,6 +223,14 @@ export const createCallGateway = ({
       };
     }
 
+    return answerFromApp(threadId, tool, args);
+  };
+
+  const answerFromApp = async (
+    threadId: string,
+    tool: AppTool,
+    args: Record<string, unknown>,
+  ): Promise<GatewayAnswer> => {
     const answered = await callApp(threadId, tool, args);
     if (answered.isOk()) {
       const result = answered.value;
@@ -407,9 +415,10 @@ export const createCallGateway = ({
   };
 
   // An observer is no delegated child, so its event is not remembered for clearing an unread mark.
+  // A scheduled run's thread lives on a host this bridge does not serve, so the app is asked from the parent itself.
+  // A Claude parent's link refuses a message to its own thread, so the call goes to the app without that link.
   const deliverObserved = async (
     source: string,
-    senderThreadId: string,
     event: Record<string, unknown>,
   ) =>
     autonomyStatePath === undefined
@@ -419,8 +428,11 @@ export const createCallGateway = ({
           "event",
           source,
           event,
+          // Admission normalizes the thread id, so the caller is read from the admitted call rather than the event.
           async (action, input) =>
-            structured(await run(senderThreadId, action, input)),
+            structured(
+              await answerFromApp(String(input.threadId), action, input),
+            ),
         );
 
   return {

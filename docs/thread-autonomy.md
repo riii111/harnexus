@@ -207,10 +207,12 @@ printf '%s\n' '{"threadId":"<parent>","generation":"<generation>","eventId":"<id
 registration whose current generation bound the observer, with the fields
 `start` returns. Read it at the start of each run.
 
-`event` must run in a thread (`CODEX_THREAD_ID`): the app sends the message
-from that thread, while the grant is checked against the observer's source. It
-answers and exits as `autonomy event` does, with the same receipts, retry rules
-and `acknowledgement: "tool_only"`. Mint the event ID once per finding and keep
+`event` needs no thread of its own: a scheduled run's thread lives on a host the
+bridge does not serve, so the app sends the message from the parent itself,
+while the grant is checked against the observer's source. It answers and exits
+as `autonomy event` does, with the same receipts, retry rules and
+`acknowledgement: "tool_only"`. The parent therefore sees its own ID as the
+message's `<source_thread_id>`; the observer is the envelope's `sourceThreadId`. Mint the event ID once per finding and keep
 it with the input across runs; a retry from a later run uses the same ID.
 
 Nothing is sent, and the answer says why, when the inbox is off (`not_sent`),

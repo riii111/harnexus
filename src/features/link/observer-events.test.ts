@@ -44,7 +44,7 @@ type Frame = {
 };
 
 // The bridge as it runs: the inbox answers through the observer gateway, whose events go out through the call gateway to an app that only records what it is sent.
-const openBridge = async () => {
+const openBridge = async (isClaudeThread = (_: string) => false) => {
   const wire = new PassThrough();
   const replies = new PassThrough();
   const host = attachServerRequests({
@@ -55,7 +55,7 @@ const openBridge = async () => {
   wire.on("data", (chunk: Buffer) => sent.push(JSON.parse(chunk.toString())));
   const calls = createCallGateway({
     autonomyStatePath: path,
-    isClaudeThread: () => false,
+    isClaudeThread,
     openLink: () => expect.unreachable("unexpected Claude link"),
     delegations: createDelegationWatch({}),
     cloudLinks: createMemoryCloudLinks(),
@@ -185,7 +185,7 @@ describe("observer events through the inbox", () => {
     });
   });
 
-  test("sends the event to the parent once, from the thread the observer runs in", async () => {
+  test("sends the event to the parent once, from the parent itself", async () => {
     await setUp();
     const app = await openBridge();
     const generation = await start("parent");
@@ -201,7 +201,6 @@ describe("observer events through the inbox", () => {
     const resent = await harnexus(
       ["observer", "event", "dot"],
       event("parent", generation),
-      "run-2",
     );
     const history = await harnexus(["autonomy", "history", "parent"]);
 
@@ -211,7 +210,7 @@ describe("observer events through the inbox", () => {
     });
     expect(app.sent).toHaveLength(1);
     expect(app.sent[0]?.params).toMatchObject({
-      threadId: "run-1",
+      threadId: "parent",
       tool: "send_message_to_thread",
       arguments: { threadId: "parent" },
     });
@@ -227,6 +226,46 @@ describe("observer events through the inbox", () => {
     expect(history.body).toMatchObject([
       { eventId: "finding", caller: "observer:dot", outcome: "done" },
     ]);
+  });
+
+  test("asks the app from the parent admission named, not from the id as the event spelled it", async () => {
+    await setUp();
+    const app = await openBridge();
+    const generation = await start("parent");
+    await bind("parent", generation);
+
+    const delivering = harnexus(
+      ["observer", "event", "dot"],
+      event(" parent", generation),
+    );
+    await until(() => app.sent.length > 0);
+    app.ack(0);
+    await delivering;
+
+    expect(app.sent[0]?.params.threadId).toBe("parent");
+  });
+
+  test("asks the app for a Claude parent without its link, which refuses a message to its own thread", async () => {
+    await setUp();
+    const app = await openBridge((threadId) => threadId === "parent");
+    const generation = await start("parent");
+    await bind("parent", generation);
+
+    const delivering = harnexus(
+      ["observer", "event", "dot"],
+      event("parent", generation),
+    );
+    await until(() => app.sent.length > 0);
+    app.ack(0);
+
+    expect(await delivering).toMatchObject({
+      code: 0,
+      body: { outcome: "done" },
+    });
+    expect(app.sent[0]?.params).toMatchObject({
+      threadId: "parent",
+      tool: "send_message_to_thread",
+    });
   });
 
   test.each([
@@ -307,13 +346,13 @@ describe("observer events through the inbox", () => {
 
     const outcomes = [
       await ask({
-        version: 1,
+        version: 2,
         threadId: "run-1",
         tool: "create_thread",
         arguments: { prompt: "start work" },
       }),
       await ask({
-        version: 1,
+        version: 2,
         threadId: "run-1",
         tool: "send_message_to_thread",
         arguments: { threadId: "elsewhere", prompt: "hello" },
@@ -325,10 +364,9 @@ describe("observer events through the inbox", () => {
         )
       ).body.outcome,
       await ask({
-        version: 1,
+        version: 2,
         observer: "dot",
         operation: "event",
-        senderThreadId: "run-1",
         arguments: {
           ...event("elsewhere", generation),
           parentThreadId: "parent",
