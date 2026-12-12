@@ -89,6 +89,8 @@ import {
   stopLingeringServer,
 } from "./supervise.ts";
 
+delete process.env.CODEX_THREAD_ID;
+
 const CLOUD_COPY_FOLDER = "cloud-copies";
 
 const EXTERNAL_CONVERSATIONS_FOLDER = "external-conversations";
