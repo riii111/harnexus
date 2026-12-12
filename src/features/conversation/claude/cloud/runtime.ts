@@ -11,6 +11,11 @@ import { createSerialQueue } from "../../../../lib/serial-queue.ts";
 import { mainRecords, turnOpeningTextOf } from "../../history/history.view.ts";
 import { timeOf } from "../../history/message.view.ts";
 import { renderRecords } from "../../history/records.view.ts";
+import {
+  cloudSkillPaths,
+  skillLinks,
+  withoutSkillLinks,
+} from "../../skills/skill-prompt.view.ts";
 import { type Refusal, refusalMessage } from "../../thread-request.ts";
 import type { ThreadValues } from "../../thread-values.ts";
 import type { TurnEvent } from "../../turn/controller.ts";
@@ -21,11 +26,6 @@ import type {
 } from "../../turn/turn-runtime.ts";
 import { renderNotice } from "../../turn/turn.view.ts";
 import { sessionCommandTextOf } from "../runtime.ts";
-import {
-  cloudSkillPaths,
-  skillLinks,
-  withoutSkillLinks,
-} from "../skill-prompt.view.ts";
 import { createTurnRecords } from "../turn-records.ts";
 import { type CloudChild, childSessionsIn } from "./children.ts";
 import {

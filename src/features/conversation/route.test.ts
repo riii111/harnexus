@@ -33,6 +33,144 @@ import {
 } from "./thread-request.ts";
 import type { SideChatContext } from "./thread-values.ts";
 
+describe("Cursor routing", () => {
+  test("does not append a Cursor model that appeared on an earlier server page", async () => {
+    const { router, calls } = setup([], {
+      cursorModels: () => [
+        {
+          id: "cursor-model",
+          displayName: "Model",
+          selection: { id: "model" },
+          efforts: [],
+          unavailable: null,
+        },
+      ],
+    });
+    await router.fromApp(encode({ id: 180, method: "model/list", params: {} }));
+    const first = parse(
+      await router.fromServer(modelList(180, "next", ["cursor-model"])),
+    );
+    expect(first.result.data.map((model: { id: string }) => model.id)).toEqual([
+      "cursor-model",
+    ]);
+    await router.fromApp(
+      encode({ id: 181, method: "model/list", params: { cursor: "next" } }),
+    );
+    const last = parse(
+      await router.fromServer(modelList(181, null, ["gpt-fixture"])),
+    );
+    expect(
+      last.result.data.map((model: { id: string }) => model.id),
+    ).not.toContain("cursor-model");
+    const request = {
+      id: 182,
+      params: { threadId: "th-codex", model: "cursor-model" },
+    };
+    expect(
+      await router.fromApp(encode({ ...request, method: "turn/start" })),
+    ).toBeNull();
+    expect(calls).toContainEqual([
+      "reject",
+      request,
+      expect.stringContaining("more than one provider"),
+    ]);
+  });
+
+  test("refuses moving an already started Codex conversation to Cursor", async () => {
+    const { router, calls } = setup();
+    await router.fromApp(
+      encode({
+        id: 190,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    await router.fromServer(threadResponse(190, "th-codex"));
+    const first = encode({
+      id: 191,
+      method: "turn/start",
+      params: { threadId: "th-codex", model: "gpt-fixture", input: [] },
+    });
+    expect(await router.fromApp(first)).toEqual(first);
+    const requested = {
+      id: 192,
+      params: { threadId: "th-codex", model: "cursor-model", input: [] },
+    };
+    expect(
+      await router.fromApp(encode({ ...requested, method: "turn/start" })),
+    ).toBeNull();
+    expect(calls).toContainEqual([
+      "reject",
+      requested,
+      expect.stringContaining("cannot switch"),
+    ]);
+  });
+
+  test("hides the selected Cursor model from the server and routes its turns to the bridge", async () => {
+    const { router, calls } = setup();
+    const start = encode({
+      id: 200,
+      method: "thread/start",
+      params: {
+        cwd: "/fixture/work",
+        collaborationMode: {
+          mode: "default",
+          settings: { model: "cursor-model" },
+        },
+      },
+    });
+    const forwarded = await router.fromApp(start);
+    expect(parse(forwarded).params).toEqual({ cwd: "/fixture/work" });
+    const opened = parse(
+      await router.fromServer(threadResponse(200, "th-cursor")),
+    );
+    expect(opened.result.model).toBe("cursor-model");
+    expect(
+      await router.fromApp(
+        encode({
+          id: 201,
+          method: "turn/start",
+          params: { threadId: "th-cursor", input: [] },
+        }),
+      ),
+    ).toBeNull();
+    expect(calls.some(([name]) => name === "startTurn")).toBe(true);
+    expect(
+      await router.fromApp(
+        encode({
+          id: 202,
+          method: "thread/fork",
+          params: { threadId: "th-cursor" },
+        }),
+      ),
+    ).toBeNull();
+    expect(calls).toContainEqual([
+      "reject",
+      { id: 202, params: { threadId: "th-cursor" } },
+      expect.any(String),
+    ]);
+  });
+
+  test("refuses a server model ID that collides with the Cursor namespace", async () => {
+    const { router, calls } = setup();
+    await router.fromApp(encode({ id: 210, method: "model/list", params: {} }));
+    await router.fromServer(modelList(210, "next", ["cursor-model"]));
+    const request = {
+      id: 211,
+      params: { threadId: "th-codex", model: "cursor-model" },
+    };
+    expect(
+      await router.fromApp(encode({ ...request, method: "turn/start" })),
+    ).toBeNull();
+    expect(calls).toContainEqual([
+      "reject",
+      request,
+      expect.stringContaining("more than one provider"),
+    ]);
+    expect(calls.some(([name]) => name === "startTurn")).toBe(false);
+  });
+});
+
 describe("createRouter compatibility", () => {
   test("returns a definite incompatibility refusal through the gateway without leaving the creator busy", async () => {
     const watch = createDelegationWatch();
@@ -2725,9 +2863,11 @@ const setup = (
     mainThread = CODEX_MAIN_TURNS,
     cloudThreads = [],
     turnChanged,
+    cursorModels,
   }: {
     cloudThreads?: string[];
     turnChanged?: (method: string, params: unknown) => unknown;
+    cursorModels?: Parameters<typeof createRouter>[0]["cursorModels"];
     records?: Record<string, SessionMessage[] | "unreadable">;
     injected?: Injected[];
     mainThread?: object[] | "unreadable";
@@ -2839,6 +2979,13 @@ const setup = (
     },
     threads: {
       isClaudeThread: (threadId) =>
+        typeof threadId === "string" &&
+        threads.has(threadId) &&
+        !threads.get(threadId)?.model.startsWith("cursor-"),
+      isCursorThread: (threadId) =>
+        typeof threadId === "string" &&
+        (threads.get(threadId)?.model.startsWith("cursor-") ?? false),
+      isBridgeThread: (threadId) =>
         typeof threadId === "string" && threads.has(threadId),
       cloudOf: (threadId) =>
         cloudThreads.includes(threadId)
@@ -2878,6 +3025,7 @@ const setup = (
     },
     history,
     claudeModels: catalog.models,
+    ...(cursorModels !== undefined && { cursorModels }),
     subagents: subagentRequests,
     revert: async (method, request) => {
       calls.push(["revert", method, request]);

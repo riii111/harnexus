@@ -22,6 +22,13 @@ export type RewindPoint = { sessionId: string; at: string | null };
 // A thread that shows a Claude Cloud session: sessionId names the Cloud session, and shown is the last record of it the app was given, so a later copy shows only what came after.
 export type CloudLink = { sessionId: string; shown: string | null };
 
+export type CursorLink = {
+  agentId: string;
+  loginId: string;
+  userId: number | null;
+  teamId: number | null;
+};
+
 // Only identifiers are kept, so the file never holds conversation text.
 type ThreadMapping = {
   readonly threadId: string;
@@ -29,6 +36,7 @@ type ThreadMapping = {
   readonly rewind?: RewindPoint;
   // Set on a thread linked to a Cloud session, whose sessionId then names the latest local copy of it.
   readonly cloud?: CloudLink;
+  readonly cursor?: CursorLink;
   // Set on a Cloud thread the app archived, whose session is not copied until the thread is unarchived.
   readonly archived?: true;
   readonly model: string;
@@ -296,6 +304,13 @@ const createThreadStore = (
             );
           const mapping = current.get(threadId);
           if (mapping === undefined) return Result.err(notFound(threadId));
+          if (mapping.cursor !== undefined)
+            return Result.err(
+              new SessionTaken({
+                threadId,
+                message: "the thread holds a Cursor conversation",
+              }),
+            );
           const owner = ownerOfSession(current, sessionId);
           return owner === undefined || owner === threadId
             ? Result.ok(withSession(mapping, sessionId))
@@ -309,6 +324,42 @@ const createThreadStore = (
         },
       ),
 
+    bindCursor: (threadId: string, cursor: CursorLink, signal: AbortSignal) =>
+      persistThenCommit<ThreadNotFound | SessionTaken | SessionBindingStopped>(
+        (current) => {
+          if (signal.aborted)
+            return Result.err(
+              new SessionBindingStopped({
+                threadId,
+                message: "the turn stopped before the session was saved",
+              }),
+            );
+          const mapping = current.get(threadId);
+          if (mapping === undefined) return Result.err(notFound(threadId));
+          const owner = ownerWhere(
+            current,
+            (entry) => entry.cursor?.agentId === cursor.agentId,
+          );
+          if (
+            mapping.sessionId !== null ||
+            mapping.cloud !== undefined ||
+            (mapping.cursor !== undefined &&
+              (mapping.cursor.agentId !== cursor.agentId ||
+                mapping.cursor.loginId !== cursor.loginId ||
+                mapping.cursor.userId !== cursor.userId ||
+                mapping.cursor.teamId !== cursor.teamId)) ||
+            (owner !== undefined && owner !== threadId)
+          )
+            return Result.err(
+              new SessionTaken({
+                threadId,
+                message: "the conversation is already bound",
+              }),
+            );
+          return Result.ok({ ...mapping, cursor: pickCursorFields(cursor) });
+        },
+      ),
+
     cloudOwner: (cloudSessionId: string) =>
       ownerOfCloud(mappings, cloudSessionId),
 
@@ -316,6 +367,14 @@ const createThreadStore = (
       [...mappings.values()]
         .filter((mapping) => mapping.cloud !== undefined && !mapping.archived)
         .map((mapping) => mapping.threadId),
+
+    cursorModelIds: () => [
+      ...new Set(
+        [...mappings.values()]
+          .filter((mapping) => mapping.model.startsWith("cursor-"))
+          .map((mapping) => mapping.model),
+      ),
+    ],
 
     archivedCloudThreadIds: () =>
       [...mappings.values()]
@@ -339,7 +398,11 @@ const createThreadStore = (
       >((current) => {
         const mapping = current.get(threadId);
         if (mapping === undefined) return Result.err(notFound(threadId));
-        if (mapping.sessionId !== null || mapping.cloud !== undefined) {
+        if (
+          mapping.sessionId !== null ||
+          mapping.cloud !== undefined ||
+          mapping.cursor !== undefined
+        ) {
           return Result.err(
             new ThreadHasConversation({
               threadId,
@@ -553,7 +616,12 @@ const readState = (value: unknown): ThreadMapping[] | null => {
   );
   if (!threads.every(isThreadMapping)) return null;
   const ids = new Set(threads.map((mapping) => mapping.threadId));
-  return ids.size === threads.length ? threads.map(pickMappingFields) : null;
+  const agents = threads.flatMap((mapping) =>
+    mapping.cursor ? [mapping.cursor.agentId] : [],
+  );
+  return ids.size === threads.length && new Set(agents).size === agents.length
+    ? threads.map(pickMappingFields)
+    : null;
 };
 
 const pickMappingFields = (mapping: ThreadMapping): ThreadMapping => ({
@@ -561,6 +629,9 @@ const pickMappingFields = (mapping: ThreadMapping): ThreadMapping => ({
   sessionId: mapping.sessionId,
   ...(mapping.rewind === undefined ? {} : { rewind: { ...mapping.rewind } }),
   ...(mapping.cloud === undefined ? {} : { cloud: { ...mapping.cloud } }),
+  ...(mapping.cursor === undefined
+    ? {}
+    : { cursor: pickCursorFields(mapping.cursor) }),
   ...(mapping.archived === true ? { archived: true as const } : {}),
   model: mapping.model,
   effort: mapping.effort,
@@ -580,6 +651,19 @@ const isThreadMapping = (value: unknown): value is ThreadMapping =>
     (isObject(value.cloud) &&
       isNonEmptyString(value.cloud.sessionId) &&
       (value.cloud.shown === null || isNonEmptyString(value.cloud.shown)))) &&
+  (value.cursor === undefined ||
+    (isObject(value.cursor) &&
+      isNonEmptyString(value.cursor.agentId) &&
+      isNonEmptyString(value.cursor.loginId) &&
+      (value.cursor.userId === null ||
+        isPositiveInteger(value.cursor.userId)) &&
+      (value.cursor.teamId === null ||
+        isPositiveInteger(value.cursor.teamId)) &&
+      typeof value.model === "string" &&
+      value.model.startsWith("cursor-") &&
+      value.sessionId === null &&
+      value.cloud === undefined &&
+      value.rewind === undefined)) &&
   (value.archived === undefined || value.archived === true) &&
   isNonEmptyString(value.model) &&
   (value.effort === null || isNonEmptyString(value.effort)) &&
@@ -589,6 +673,16 @@ const isThreadMapping = (value: unknown): value is ThreadMapping =>
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value !== "";
+
+const isPositiveInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const pickCursorFields = (cursor: CursorLink): CursorLink => ({
+  agentId: cursor.agentId,
+  loginId: cursor.loginId,
+  userId: cursor.userId,
+  teamId: cursor.teamId,
+});
 
 const STATE_VERSION = 1;
 

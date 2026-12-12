@@ -50,7 +50,7 @@ export const cursorSession = (deps: Deps) => {
   ) => {
     const made = await prepareDirectory(dir);
     if (made.isErr()) return Result.err(cursorFailure("storage"));
-    const lock = await acquireLock(join(dir, "cursor.lock"), 0);
+    const lock = await acquireLock(join(dir, "cursor.lock"), 10000);
     if (lock.isErr()) return Result.err(cursorFailure("storage"));
     try {
       return await operation();
@@ -123,17 +123,7 @@ export const cursorSession = (deps: Deps) => {
         : Result.ok();
     });
 
-  const withSession = <T>(
-    operation: (context: {
-      api: CursorSdk;
-      options: { apiKey: string; teamId?: number };
-      identity: {
-        userId: number | null;
-        loginId: string;
-        teamId: number | null;
-      };
-    }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
-  ) =>
+  const snapshot = () =>
     locked(async () => {
       if (!safeEnvironment(deps.env))
         return Result.err(cursorFailure("configuration"));
@@ -153,17 +143,47 @@ export const cursorSession = (deps: Deps) => {
           ? { teamId: settings.data.teamId }
           : {}),
       };
-      const user = await cursorCall(() => api.Cursor.me(options));
-      if (user.isErr()) return user;
-      const userId = validateCursorUserId(user.value);
-      if (userId.isErr()) return Result.err(userId.error);
-      const identity = {
-        userId: userId.value,
-        loginId: settings.data.loginId,
-        teamId: settings.data.teamId,
-      };
-      return operation({ api, options, identity });
+      return Result.ok({ api, options, settings: settings.data });
     });
+
+  const withSession = async <T>(
+    operation: (context: {
+      api: CursorSdk;
+      options: { apiKey: string; teamId?: number };
+      identity: {
+        userId: number | null;
+        loginId: string;
+        teamId: number | null;
+      };
+    }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
+  ) => {
+    const initial = await snapshot();
+    if (initial.isErr()) return initial;
+    const { api, options, settings } = initial.value;
+    const user = await cursorCall(() => api.Cursor.me(options));
+    if (user.isErr()) return user;
+    const userId = validateCursorUserId(user.value);
+    if (userId.isErr()) return Result.err(userId.error);
+    const checked = await snapshot();
+    if (checked.isErr()) return checked;
+    if (
+      checked.value.settings.loginId !== settings.loginId ||
+      checked.value.settings.teamId !== settings.teamId ||
+      checked.value.settings.keyDigest !== settings.keyDigest ||
+      checked.value.options.apiKey !== options.apiKey
+    )
+      return Result.err(cursorFailure("configuration"));
+    return operation({
+      api,
+      options,
+      identity: {
+        userId: userId.value,
+        loginId: settings.loginId,
+        teamId: settings.teamId,
+      },
+    });
+  };
+
   const models = () =>
     withSession(async ({ api, options, identity }) => {
       const list = await cursorCall(() => api.Cursor.models.list(options));

@@ -1,0 +1,345 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { Run, SDKAgent, SDKMessage } from "@cursor/sdk";
+import { Result } from "better-result";
+
+import { openThreadStore } from "../../../infra/thread-store.ts";
+import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
+import { renderTurnStarted } from "../turn/turn.view.ts";
+import { createCursorRuntime } from "./runtime.ts";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  );
+});
+
+describe("Cursor runtime", () => {
+  test("saves the local conversation before sending once and completes the run", async () => {
+    const rig = await fixture();
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual(["open", "send:agent-1", "wait", "close"]);
+    expect(rig.terminal).toEqual(["completed"]);
+    expect(rig.store.get("thread")?.cursor).toEqual({
+      agentId: "agent-1",
+      ...rig.identity,
+    });
+    expect(rig.output.join(" ")).toContain("answer");
+    expect(rig.unknown()).toBe(false);
+  });
+
+  test("does not send when interrupted while the agent is opening", async () => {
+    const rig = await fixture();
+    const gate = deferred();
+    rig.beforeOpen = () => gate.promise;
+    const running = rig.runtime.run(rig.turn);
+    await rig.opened.promise;
+    rig.runtime.interrupt(rig.turn, false);
+    gate.resolve();
+    await running;
+    expect(rig.calls).toEqual(["open", "close"]);
+    expect(rig.terminal).toEqual(["interrupted"]);
+    expect(rig.store.get("thread")?.cursor).toBeUndefined();
+  });
+
+  test("cancels only the current run once after a stop during send", async () => {
+    const rig = await fixture();
+    const gate = deferred();
+    rig.beforeSend = () => gate.promise;
+    const running = rig.runtime.run(rig.turn);
+    await rig.sending.promise;
+    rig.runtime.interrupt(rig.turn, false);
+    rig.runtime.interrupt(rig.turn, true);
+    gate.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
+    expect(rig.terminal).toHaveLength(1);
+  });
+
+  test("keeps the outcome unknown when sending fails", async () => {
+    const rig = await fixture();
+    rig.sendFails = true;
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+  });
+
+  test("refuses an unknown-outcome recovery before sending and keeps it unknown", async () => {
+    const rig = await fixture();
+    rig.turn.recovering = true;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual([]);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.unknown()).toBe(true);
+  });
+
+  test("does not treat the requested model echoed by wait as the actual model", async () => {
+    const rig = await fixture();
+    rig.systemModel = "different-model";
+    await rig.runtime.run(rig.turn);
+    expect(rig.output.join(" ")).toContain(
+      "Cursor reported a different model: different-model",
+    );
+    expect(rig.output.join(" ")).toContain(
+      "actual model used by Cursor is unknown",
+    );
+    expect(rig.terminal).toEqual(["completed"]);
+  });
+
+  test("stops a blocked stream and waits once for its terminal result", async () => {
+    const rig = await fixture();
+    const streamGate = deferred();
+    const waitGate = deferred();
+    rig.beforeStream = () => streamGate.promise;
+    rig.beforeWait = () => waitGate.promise;
+    rig.onCancel = () => waitGate.resolve();
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    rig.runtime.interrupt(rig.turn, false);
+    await running;
+    streamGate.resolve();
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
+    expect(rig.terminal).toHaveLength(1);
+    expect(rig.output.join(" ")).not.toContain("answer");
+  });
+
+  test("refuses to resume under another login before opening the agent", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, loginId: "old-login", agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual([]);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+});
+
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+
+const fixture = async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-runtime-"));
+  dirs.push(dir);
+  const openedStore = await openThreadStore(join(dir, "threads.json"));
+  if (openedStore.isErr()) return expect.unreachable("store failed");
+  const store = openedStore.value;
+  await store.register({
+    threadId: "thread",
+    model: "cursor-model",
+    worktree: dir,
+  });
+  const record = store.get("thread");
+  if (!record) return expect.unreachable("thread missing");
+  const calls: string[] = [];
+  const terminal: string[] = [];
+  const output: string[] = [];
+  let unknown = false;
+  let state = renderTurnStarted({
+    threadId: "thread",
+    turnId: "turn",
+    cwd: dir,
+    now: 1,
+  }).state;
+  const identity = { loginId: "login", userId: 42, teamId: 7 };
+  const opened = deferred();
+  const sending = deferred();
+  const streaming = deferred();
+  const rig = {
+    calls,
+    terminal,
+    output,
+    store,
+    identity,
+    opened,
+    sending,
+    streaming,
+    beforeOpen: async () => {},
+    beforeSend: async () => {},
+    beforeStream: async () => {},
+    beforeWait: async () => {},
+    onCancel: () => {},
+    systemModel: "",
+    sendFails: false,
+  };
+  const run = {
+    stream: async function* () {
+      streaming.resolve();
+      await rig.beforeStream();
+      if (rig.systemModel)
+        yield {
+          type: "system",
+          agent_id: "agent-1",
+          run_id: "run",
+          model: { id: rig.systemModel },
+        } as SDKMessage;
+      yield {
+        type: "assistant",
+        agent_id: "agent-1",
+        run_id: "run",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "answer" }],
+        },
+      } as SDKMessage;
+    },
+    wait: async () => {
+      calls.push("wait");
+      await rig.beforeWait();
+      return { id: "run", status: "finished", model: { id: "model" } };
+    },
+    cancel: async () => {
+      calls.push("cancel");
+      rig.onCancel();
+    },
+  } as unknown as Run;
+  const agent = {
+    agentId: "agent-1",
+    send: async () => {
+      calls.push(`send:${store.get("thread")?.cursor?.agentId}`);
+      sending.resolve();
+      await rig.beforeSend();
+      if (rig.sendFails)
+        // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports send failure by throwing.
+        throw new Error("synthetic");
+      return run;
+    },
+    close: () => {
+      calls.push("close");
+    },
+  } as unknown as SDKAgent;
+  const session = {
+    withSession: async (operation: (context: unknown) => unknown) =>
+      operation({
+        api: {
+          Cursor: {
+            models: {
+              list: async () => [{ id: "model", displayName: "Model" }],
+            },
+          },
+        },
+        options: { apiKey: "synthetic", teamId: 7 },
+        identity,
+      }),
+  };
+  const agents = {
+    open: async () => {
+      calls.push("open");
+      opened.resolve();
+      await rig.beforeOpen();
+      return Result.ok(agent);
+    },
+    dispose: async () => Result.ok(),
+  };
+  const inner = {
+    run: async () => {},
+    steer: async () => null,
+    interrupt: () => {},
+    closeAll: () => {},
+  } as unknown as TurnRuntime<never>;
+  const runtime = createCursorRuntime(inner, {
+    session: session as never,
+    agents: agents as never,
+    store,
+    send: () => {},
+  });
+  const turn: RunningTurn<"CursorFailed"> = {
+    threadId: "thread",
+    turnId: "turn",
+    record,
+    model: "cursor-model",
+    compaction: false,
+    startedAtMs: 1,
+    input: {
+      text: "question",
+      items: [],
+      images: [],
+      toolOutput: null,
+      tabCandidates: [],
+      permissionMode: "default",
+      effort: null,
+      startedBy: "app",
+    },
+    state: () => state,
+    apply: (rendered) => {
+      state = rendered.state;
+      output.push(JSON.stringify(rendered.notifications));
+    },
+    finish: (outcome) => {
+      terminal.push(outcome.status);
+    },
+    fail: () => {
+      terminal.push("failed");
+    },
+    markOutcomeUnknown: () => {
+      unknown = true;
+    },
+    isOpen: () => true,
+    useLink: () => {},
+    ask: async () => null,
+  };
+  return {
+    ...rig,
+    runtime,
+    turn,
+    unknown: () => unknown,
+    get beforeOpen() {
+      return rig.beforeOpen;
+    },
+    set beforeOpen(value) {
+      rig.beforeOpen = value;
+    },
+    get beforeSend() {
+      return rig.beforeSend;
+    },
+    set beforeSend(value) {
+      rig.beforeSend = value;
+    },
+    get beforeStream() {
+      return rig.beforeStream;
+    },
+    set beforeStream(value) {
+      rig.beforeStream = value;
+    },
+    get beforeWait() {
+      return rig.beforeWait;
+    },
+    set beforeWait(value) {
+      rig.beforeWait = value;
+    },
+    get onCancel() {
+      return rig.onCancel;
+    },
+    set onCancel(value) {
+      rig.onCancel = value;
+    },
+    get systemModel() {
+      return rig.systemModel;
+    },
+    set systemModel(value) {
+      rig.systemModel = value;
+    },
+    get sendFails() {
+      return rig.sendFails;
+    },
+    set sendFails(value) {
+      rig.sendFails = value;
+    },
+  };
+};
