@@ -28,6 +28,15 @@ import type { Thread } from "./thread-request.ts";
 import type { ThreadValues } from "./thread-values.ts";
 import type { ThreadEnd } from "./turn/turn-runtime.ts";
 
+const cursorHistoryError = (message: Record<string, unknown>) =>
+  encode({
+    id: message.id,
+    error: {
+      code: -32603,
+      message: "Harnexus cannot read this thread's Cursor conversation record.",
+    },
+  });
+
 type History = ReturnType<typeof createHistoryRequests>;
 
 type SideChats = ReturnType<typeof createSideChats>;
@@ -86,7 +95,8 @@ type Deps = {
   threads: Pick<
     ThreadValues,
     "adopt" | "threadOf" | "modeOf" | "effortOf" | "consumePick"
-  >;
+  > &
+    Partial<Pick<ThreadValues, "isCursorThread">>;
   sideChats: Pick<SideChats, "remember" | "release" | "showsCodex">;
   subagents: Pick<SubagentRequests, "withChildren" | "remember">;
   compatibility: ReturnType<typeof createCompatibility>;
@@ -245,6 +255,8 @@ export const createServerResponses = ({
         label: threadIdOf(result),
         message,
         unreadable: () => {
+          if (threads.isCursorThread?.(request.threadId))
+            return cursorHistoryError(message);
           const shown = currentResult();
           return shown === result
             ? line
@@ -340,7 +352,10 @@ export const createServerResponses = ({
         threadId,
         label: threadId.slice(0, 8),
         message,
-        unreadable: unopened,
+        unreadable: () =>
+          threads.isCursorThread?.(threadId)
+            ? cursorHistoryError(message)
+            : unopened(),
       },
       (shown) => {
         // Taken only once the history goes out, since a resume the server fails would otherwise use up the pick.

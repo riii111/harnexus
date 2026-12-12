@@ -1,10 +1,12 @@
 import type {
   AgentOptions,
+  LocalAgentRunDocument,
   LocalAgentStore,
   Run,
   SDKAgent,
   SDKMessage,
   SendOptions,
+  SteerAckOutcome,
   TokenUsage,
 } from "@cursor/sdk";
 import { Result } from "better-result";
@@ -26,11 +28,42 @@ export const fakeCursorAgent = () => {
     usage?: TokenUsage;
     wait?: () => Promise<void>;
     beforeSend?: () => Promise<void>;
+    steer?: (text: string) => Promise<SteerAckOutcome>;
     sendFails: boolean;
+    resumeBusy: boolean;
     runError?: { code?: string; message: string };
     cancelled: boolean;
-  } = { messages: [], deltas: [], sendFails: false, cancelled: false };
+  } = {
+    messages: [],
+    deltas: [],
+    sendFails: false,
+    resumeBusy: false,
+    cancelled: false,
+  };
+  const savedAgents = new Map<string, { agentId: string; cwd: string }>();
+  const savedRuns = new Map<string, LocalAgentRunDocument>();
+  let runNumber = 0;
   const store = {
+    agents: {
+      get: async ({ agentId }: { agentId: string }) => {
+        const agent = savedAgents.get(agentId);
+        return agent
+          ? { ...agent, status: state.resumeBusy ? "running" : "idle" }
+          : null;
+      },
+    },
+    runs: {
+      get: async ({ agentId, runId }: { agentId: string; runId: string }) => {
+        const run = savedRuns.get(runId);
+        return run?.agentId === agentId ? run : null;
+      },
+      list: async ({ filter }: { filter: { agentIds: string[] } }) => ({
+        items: [...savedRuns.values()].filter((run) =>
+          filter.agentIds.includes(run.agentId),
+        ),
+      }),
+    },
+    runEvents: { list: async () => ({ items: [] }) },
     dispose: async () => {
       calls.push({ operation: "dispose" });
     },
@@ -45,19 +78,49 @@ export const fakeCursorAgent = () => {
         if (state.sendFails)
           // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports send failure by throwing.
           throw new Error("synthetic send failure");
+        const runId = `run-${++runNumber}`;
+        savedRuns.set(runId, {
+          runId,
+          agentId,
+          turnNumber: runNumber,
+          status: "running",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
         for (const delta of state.deltas)
           await options?.onDelta?.({
             update: { type: "text-delta", text: delta },
           });
         const run = {
+          id: runId,
+          agentId,
+          get steer() {
+            const steer = state.steer;
+            if (steer === undefined) return undefined;
+            return (text: string) => {
+              calls.push({ operation: "steer", text });
+              return steer(text);
+            };
+          },
           stream: async function* () {
             for (const message of state.messages) yield message;
           },
           wait: async () => {
             calls.push({ operation: "wait" });
             await state.wait?.();
+            const saved = savedRuns.get(runId);
+            if (saved)
+              savedRuns.set(runId, {
+                ...saved,
+                status: state.cancelled
+                  ? "cancelled"
+                  : state.runError
+                    ? "error"
+                    : "finished",
+                updatedAt: Date.now(),
+              });
             return {
-              id: "run",
+              id: runId,
               status: state.cancelled
                 ? "cancelled"
                 : state.runError
@@ -86,9 +149,9 @@ export const fakeCursorAgent = () => {
         create: async (options) => {
           calls.push({ operation: "create", ...(options && { options }) });
           created++;
-          return agent(
-            created === 1 ? "local-agent" : `local-agent-${created}`,
-          );
+          const id = created === 1 ? "local-agent" : `local-agent-${created}`;
+          savedAgents.set(id, { agentId: id, cwd: options?.local?.cwd ?? "" });
+          return agent(id);
         },
         resume: async (id, options) => {
           calls.push({ operation: "resume", id, ...(options && { options }) });

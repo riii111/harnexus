@@ -9,6 +9,7 @@ import {
   type ClaudeLogEvent,
   createClaudeRuntime,
 } from "../features/conversation/claude/runtime.ts";
+import { readCursorHistory } from "../features/conversation/cursor/history.ts";
 import { createCursorRuntime } from "../features/conversation/cursor/runtime.ts";
 import {
   createExternalConversations,
@@ -50,6 +51,7 @@ import {
   removeCloudCopy,
   sendToCloud,
 } from "../infra/claude/cloud.ts";
+import { ClaudeRecordUnreadable } from "../infra/claude/sdk.boundary.ts";
 import type { readClaudeSubagents } from "../infra/claude/session.ts";
 import type { CloudLinkReservations } from "../infra/cloud-links.ts";
 import type { ServerRequest } from "../infra/codex/server-requests.ts";
@@ -375,7 +377,7 @@ export const connectClaudeThreads = ({
           isObject(turn) &&
           typeof turn.id === "string"
         ) {
-          const record = runtime.recordOf(threadId, turn.id);
+          const record = turnRuntime.recordOf(threadId, turn.id);
           if (record) historyId = historyTurnId(record);
         }
       }
@@ -389,8 +391,21 @@ export const connectClaudeThreads = ({
   });
   const history = createHistoryRequests({
     threads,
+    readCursor: (threadId) => {
+      if (!threads.isCursorThread(threadId)) return null;
+      if (cursor === undefined)
+        return Promise.resolve(
+          Result.err(
+            new ClaudeRecordUnreadable({
+              cause: null,
+              message: "Cursor history is unavailable",
+            }),
+          ),
+        );
+      return readCursorHistory(threadId, store, cursor.session, cursor.agents);
+    },
     liveTurnOf: turns.liveTurnOf,
-    recordOf: runtime.recordOf,
+    recordOf: turnRuntime.recordOf,
     readSession,
     send,
     log,

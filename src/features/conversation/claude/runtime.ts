@@ -25,6 +25,7 @@ import type { TurnEvent } from "../turn/controller.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { tabConsentPrompt } from "../turn/tab-consent.view.ts";
 import { breakdown } from "../turn/token-usage.view.ts";
+import { createTurnRecords } from "../turn/turn-records.ts";
 import type {
   ErrorTag,
   RunningTurn,
@@ -66,7 +67,6 @@ import {
   type StreamedNext,
 } from "./session-slots.ts";
 import { createThreadDisplay } from "./thread-display.ts";
-import { createTurnRecords } from "./turn-records.ts";
 
 type SessionCommandsDeps = Parameters<typeof createSessionCommands>[0];
 

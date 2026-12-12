@@ -318,6 +318,79 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
+  test("acknowledges a delegated message while Cursor steering is still pending", async () => {
+    let rig!: Awaited<ReturnType<typeof fixture>>;
+    const request: ServerRequest = async (_method, value, options) => {
+      const entry = value as {
+        threadId: string;
+        tool: string;
+        arguments: { prompt: string };
+      };
+      options.guardWrite?.(() => {});
+      if (entry.tool === "send_message_to_thread") {
+        await rig.send({
+          id: 72,
+          method: "turn/start",
+          params: {
+            threadId: "worker",
+            input: [],
+            toolOutput: {
+              name: "send_message_to_thread",
+              namespace: "codex_app",
+              output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+            },
+          },
+        });
+        await until(() =>
+          rig.sent.some((message) => "id" in message && message.id === 72),
+        );
+      }
+
+      return Result.ok({ content: [{ type: "text", text: "delivered" }] });
+    };
+
+    rig = await fixture("auto", request);
+    const release = Promise.withResolvers<void>();
+    const acknowledgement = Promise.withResolvers<"complete_delivered">();
+    try {
+      rig.sdk.state.wait = () => release.promise;
+      rig.sdk.state.steer = () => acknowledgement.promise;
+      await rig.open("worker", 69);
+      await rig.send(turn(70, "worker", "initial"));
+      await until(() =>
+        rig.sdk.calls.some((call) => call.operation === "wait"),
+      );
+      const delivered = JSON.parse(
+        await rig.gateway.handle(
+          JSON.stringify({
+            version: 1,
+            threadId: "parent",
+            tool: "send_message_to_thread",
+            arguments: { threadId: "worker", prompt: "additional work" },
+          }),
+        ),
+      );
+      expect(delivered.outcome).toBe("done");
+      expect(
+        rig.sdk.calls.filter((call) => call.operation === "steer"),
+      ).toHaveLength(1);
+      expect(
+        rig.sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      expect(completed(rig.sent)).toBe(0);
+      acknowledgement.resolve("complete_delivered");
+      release.resolve();
+      await until(() => completed(rig.sent) === 1);
+      expect(
+        rig.sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+    } finally {
+      acknowledgement.resolve("complete_delivered");
+      release.resolve();
+      rig.close();
+    }
+  });
+
   test.each([
     { kind: "Codex", model: "gpt" },
     { kind: "Claude", model: "claude-sonnet-5" },
@@ -1004,7 +1077,42 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
-  test("refuses manual recovery before sending after an unknown outcome", async () => {
+  test("sends a new manual recovery prompt once after verifying the idle conversation", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
+      sdk.state.sendFails = true;
+      await send(
+        turn(30, "thread", "uncertain", {
+          clientUserMessageId: "unknown-1",
+          turnTrigger: "composer",
+        }),
+      );
+      await until(() => store.get("thread")?.runState === "outcomeUnknown");
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      sdk.state.sendFails = false;
+      await send(
+        turn(31, "thread", "inspect and continue", {
+          clientUserMessageId: "recovery-1",
+          turnTrigger: "composer",
+        }),
+      );
+      await until(
+        () => completed(sent) === 2 && store.get("thread")?.runState === "idle",
+      );
+      const sends = sdk.calls.filter((call) => call.operation === "send");
+      expect(sends).toHaveLength(2);
+      expect(sends[1]?.text).toContain("inspect and continue");
+      expect(sends[1]?.text).toContain("<harnexus_recovery>");
+    } finally {
+      rig.close();
+    }
+  });
+
+  test("refuses manual recovery while another owner is active", async () => {
     const rig = await fixture();
     try {
       const { sdk, sent, send, open, store } = rig;
@@ -1023,6 +1131,7 @@ describe("Cursor bridge wiring", () => {
         sdk.calls.filter((call) => call.operation === "send"),
       ).toHaveLength(1);
       sdk.state.sendFails = false;
+      sdk.state.resumeBusy = true;
       expect(
         await send(
           turn(31, "thread", "manual recovery", {
@@ -1040,7 +1149,7 @@ describe("Cursor bridge wiring", () => {
         sdk.calls.filter((call) => call.operation === "send"),
       ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain(
-        "Cursor recovery is not available yet",
+        "Cursor recovery cannot be verified",
       );
     } finally {
       rig.close();
