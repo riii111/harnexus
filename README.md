@@ -13,9 +13,16 @@ Or try asking your ChatGPT dot to bring Claude in to review a plan.
 
 ## Get started
 
-You can switch back to standard Codex at any time.
+On an Apple silicon Mac, install the ChatGPT desktop app and sign in to Claude Code.
 
-On macOS, sign in to Claude Code if you haven’t already.
+Install harnexus with Homebrew:
+
+```sh
+brew install riii111/tap/harnexus
+```
+
+Without Homebrew, download the [latest macOS archive](https://github.com/riii111/harnexus/releases/latest), extract it into a fresh directory and run `./harnexus` from the extracted folder in place of `harnexus` below.
+Keep the folder together. The first run needs internet access to install the Claude Agent SDK and other dependencies.
 
 Quit the ChatGPT app completely, then open it with harnexus:
 

@@ -1,0 +1,21 @@
+class Harnexus < Formula
+  desc "Use Claude alongside Codex in the ChatGPT desktop app"
+  homepage "https://github.com/riii111/harnexus"
+  url "https://github.com/riii111/harnexus/releases/download/@TAG@/harnexus-@TAG@-darwin-arm64.tar.gz"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    libexec.install Dir["*"]
+    system libexec/"harnexus", "--help"
+    bin.install_symlink libexec/"harnexus"
+  end
+
+  test do
+    assert_match "harnexus open-app", shell_output("#{bin}/harnexus --help")
+  end
+end

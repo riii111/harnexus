@@ -1,0 +1,34 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use Digest::SHA;
+use Fcntl qw(LOCK_EX);
+use File::Basename qw(dirname);
+
+my $root = dirname(abs_path($0) // die "cannot locate harnexus: $!\n");
+my $bun = "$root/bin/bun";
+my $lock = "$root/bun.lock";
+my $hash = Digest::SHA->new(256)->addfile($lock)->hexdigest;
+my $ready = "$root/node_modules/.harnexus-$hash";
+my $claude = "$root/node_modules/\@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
+
+unless (-f $ready && -x $claude) {
+  # Concurrent first calls share the installation, even when one caller retries a failed download.
+  open my $file, '<', $lock or die "cannot open $lock: $!\n";
+  flock($file, LOCK_EX) or die "cannot lock $lock: $!\n";
+  install_runtime() unless -f $ready && -x $claude;
+}
+
+exec { $bun } $bun, '--no-env-file', '--config=/dev/null', "$root/src/cli/harnexus.ts", @ARGV
+  or die "cannot launch harnexus: $!\n";
+
+sub install_runtime {
+  print STDERR "harnexus: installing runtime dependencies...\n";
+  # The CLI can receive a request on stdin and return JSON on stdout.
+  system('/bin/sh', '-c', 'exec "$@" </dev/null >&2', 'harnexus',
+    $bun, 'install', '--cwd', $root, '--no-env-file', '--config=/dev/null',
+    '--production', '--frozen-lockfile', '--ignore-scripts') == 0 && -x $claude
+    or die "harnexus: setup failed. Check your connection and run the command again.\n";
+  open my $marker, '>', $ready or die "cannot mark setup complete: $!\n";
+}
