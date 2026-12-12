@@ -123,6 +123,7 @@ describe("pageItems", () => {
       history[0]!.items[1]!.item.id,
     ]);
     expect(page?.nextCursor).toBe(`after:${history[0]!.items[1]!.item.id}`);
+    expect(pageItems(history, { ...request, turnId: T3 })?.data).toEqual([]);
     expect(pageItems(history, { ...request, cursor: "at:missing" })).toBeNull();
   });
 });
