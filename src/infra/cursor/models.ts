@@ -1,4 +1,6 @@
-import type { ModelListItem, ModelSelection } from "@cursor/sdk";
+import type { ModelSelection } from "@cursor/sdk";
+
+import type { CursorCatalogModel } from "./sdk.boundary.ts";
 
 export type CursorModel = {
   id: string;
@@ -9,46 +11,64 @@ export type CursorModel = {
 };
 
 export const cursorModels = (
-  models: readonly ModelListItem[],
+  models: readonly CursorCatalogModel[],
 ): CursorModel[] => {
-  const counts = new Map<string, number>();
-  for (const model of models)
-    counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
-  return models.map((model) => toModel(model, counts.get(model.id) !== 1));
+  const groups = new Map<string, CursorCatalogModel[]>();
+  for (const model of models) {
+    const group = groups.get(model.id) ?? [];
+    group.push(model);
+    groups.set(model.id, group);
+  }
+
+  return [...groups.values()].flatMap((group) => {
+    const first = group[0];
+    return first ? [toModel(first, group.length > 1)] : [];
+  });
 };
 
 export const selectCursorModel = (
-  models: readonly ModelListItem[],
+  models: readonly CursorCatalogModel[],
   id: string,
   effort?: string,
 ):
   | { selection: ModelSelection; reason: null }
   | { selection: null; reason: string } => {
-  const entries = cursorModels(models);
-  const index = entries.findIndex((entry) => entry.id === id);
-  const entry = entries[index];
+  const entry = cursorModels(models).find((model) => model.id === id);
   if (!entry) return { selection: null, reason: "unknown_model" };
   if (!entry.selection)
     return { selection: null, reason: entry.unavailable ?? "unavailable" };
   if (effort === undefined) return { selection: entry.selection, reason: null };
   if (!entry.efforts.includes(effort))
     return { selection: null, reason: "unsupported_effort" };
-  const model = models[index];
-  if (!model) return { selection: null, reason: "unknown_model" };
-  const params = (entry.selection.params ?? []).filter(
-    (param) => param.id !== "reasoning_effort",
-  );
-  params.push({ id: "reasoning_effort", value: effort });
-  const { maxMode: _maxMode, ...base } = entry.selection;
-  return { selection: { ...base, params }, reason: null };
+  const model = models.find((candidate) => `cursor-${candidate.id}` === id);
+  const selection = model && selectionForEffort(model, entry.selection, effort);
+  return selection
+    ? { selection, reason: null }
+    : { selection: null, reason: "unsupported_effort" };
 };
 
-const toModel = (model: ModelListItem, duplicate: boolean): CursorModel => {
-  const unavailable = duplicate
-    ? "duplicate_id"
-    : !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model.id)
-      ? "invalid_id"
-      : null;
+const toModel = (
+  model: CursorCatalogModel,
+  duplicate: boolean,
+): CursorModel => {
+  const id = `cursor-${model.id}`;
+  if (duplicate)
+    return {
+      id,
+      displayName: model.displayName,
+      selection: null,
+      efforts: [],
+      unavailable: "duplicate_id",
+    };
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model.id))
+    return {
+      id,
+      displayName: model.displayName,
+      selection: null,
+      efforts: [],
+      unavailable: "invalid_id",
+    };
+
   const defaults = (model.variants ?? []).filter(
     (variant) => variant.isDefault,
   );
@@ -56,20 +76,18 @@ const toModel = (model: ModelListItem, duplicate: boolean): CursorModel => {
     defaults.length === 1
       ? (defaults[0]?.params.map((param) => ({ ...param })) ?? [])
       : [];
-  const ambiguous =
+  if (
     defaults.length > 1 ||
-    new Set(params.map((param) => param.id)).size !== params.length;
-  const effortParams = (model.parameters ?? []).filter(
-    (parameter) => parameter.id === "reasoning_effort",
-  );
-  const values =
-    effortParams.length === 1
-      ? (effortParams[0]?.values.map((value) => value.value) ?? [])
-      : [];
-  const efforts = values.filter(
-    (value) =>
-      EFFORTS.has(value) && values.indexOf(value) === values.lastIndexOf(value),
-  );
+    new Set(params.map((param) => param.id)).size !== params.length
+  )
+    return {
+      id,
+      displayName: model.displayName,
+      selection: null,
+      efforts: [],
+      unavailable: "ambiguous_default",
+    };
+
   if (model.id === "auto-smart") {
     const parameters = (model.parameters ?? []).filter(
       (parameter) => parameter.id === "optimize_for",
@@ -80,7 +98,7 @@ const toModel = (model: ModelListItem, duplicate: boolean): CursorModel => {
         : 0;
     if (costs !== 1)
       return {
-        id: `cursor-${model.id}`,
+        id,
         displayName: model.displayName,
         selection: null,
         efforts: [],
@@ -88,29 +106,86 @@ const toModel = (model: ModelListItem, duplicate: boolean): CursorModel => {
       };
     const rest = params.filter((param) => param.id !== "optimize_for");
     rest.push({ id: "optimize_for", value: "cost" });
+    const selection = { id: model.id, params: rest };
     return {
-      id: `cursor-${model.id}`,
+      id,
       displayName: `${model.displayName} (Cost)`,
-      selection:
-        unavailable || ambiguous ? null : { id: model.id, params: rest },
-      efforts,
-      unavailable: unavailable ?? (ambiguous ? "ambiguous_default" : null),
+      selection,
+      efforts: availableEfforts(model, selection),
+      unavailable: null,
     };
   }
 
+  const selection: ModelSelection = {
+    id: model.id,
+    ...(params.length > 0 ? { params } : {}),
+    ...(defaults[0]?.isMaxMode ? { maxMode: true } : {}),
+  };
   return {
-    id: `cursor-${model.id}`,
+    id,
     displayName: model.displayName,
-    selection:
-      unavailable || ambiguous
-        ? null
-        : {
-            id: model.id,
-            ...(params.length > 0 ? { params } : {}),
-            ...(defaults[0]?.isMaxMode ? { maxMode: true } : {}),
-          },
-    efforts,
-    unavailable: unavailable ?? (ambiguous ? "ambiguous_default" : null),
+    selection,
+    efforts: availableEfforts(model, selection),
+    unavailable: null,
+  };
+};
+
+const availableEfforts = (
+  model: CursorCatalogModel,
+  selection: ModelSelection,
+) => {
+  const parameters = (model.parameters ?? []).filter(
+    (parameter) => parameter.id === "reasoning_effort",
+  );
+  const values =
+    parameters.length === 1
+      ? (parameters[0]?.values.map((value) => value.value) ?? [])
+      : [];
+  return values.filter(
+    (value) =>
+      EFFORTS.has(value) &&
+      values.indexOf(value) === values.lastIndexOf(value) &&
+      selectionForEffort(model, selection, value) !== null,
+  );
+};
+
+const selectionForEffort = (
+  model: CursorCatalogModel,
+  selection: ModelSelection,
+  effort: string,
+): ModelSelection | null => {
+  const params = (selection.params ?? []).filter(
+    (param) => param.id !== "reasoning_effort",
+  );
+  params.push({ id: "reasoning_effort", value: effort });
+  const variants = model.variants ?? [];
+  if (variants.length === 0) {
+    // Without variants, only a lone reasoning parameter has a supported combination.
+    return params.length === 1 &&
+      (model.parameters ?? []).every(
+        (parameter) => parameter.id === "reasoning_effort",
+      )
+      ? { id: selection.id, params }
+      : null;
+  }
+
+  const matches = variants.filter(
+    (variant) =>
+      variant.params.length === params.length &&
+      params.every((param) =>
+        variant.params.some(
+          (candidate) =>
+            candidate.id === param.id && candidate.value === param.value,
+        ),
+      ) &&
+      new Set(variant.params.map((param) => param.id)).size ===
+        variant.params.length,
+  );
+  if (matches.length !== 1) return null;
+  return {
+    id: selection.id,
+    params,
+    ...(matches[0]?.isMaxMode ? { maxMode: true } : {}),
   };
 };
 

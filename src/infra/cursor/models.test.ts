@@ -62,7 +62,10 @@ describe("cursorModels", () => {
           {
             displayName: "Default",
             isDefault: true,
-            params: [{ id: "fast", value: "false" }],
+            params: [
+              { id: "fast", value: "false" },
+              { id: "reasoning_effort", value: "low" },
+            ],
           },
         ],
       },
@@ -88,13 +91,111 @@ describe("cursorModels", () => {
     });
   });
 
+  test("allows a standalone reasoning parameter without variants", () => {
+    const models = [
+      {
+        id: "model",
+        displayName: "Model",
+        parameters: [
+          {
+            id: "reasoning_effort",
+            values: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+      },
+    ];
+    expect(cursorModels(models)[0]?.efforts).toEqual(["low", "high"]);
+    expect(selectCursorModel(models, "cursor-model", "high")).toEqual({
+      selection: {
+        id: "model",
+        params: [{ id: "reasoning_effort", value: "high" }],
+      },
+      reason: null,
+    });
+  });
+
+  test("offers only efforts compatible with the default variant's other parameters", () => {
+    const models = [
+      {
+        id: "model",
+        displayName: "Model",
+        parameters: [
+          {
+            id: "reasoning_effort",
+            values: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+          },
+        ],
+        variants: [
+          {
+            displayName: "Default",
+            isDefault: true,
+            params: [
+              { id: "fast", value: "false" },
+              { id: "reasoning_effort", value: "low" },
+            ],
+          },
+          {
+            displayName: "Medium",
+            isMaxMode: true,
+            params: [
+              { id: "fast", value: "false" },
+              { id: "reasoning_effort", value: "medium" },
+            ],
+          },
+          {
+            displayName: "Fast",
+            params: [
+              { id: "fast", value: "true" },
+              { id: "reasoning_effort", value: "high" },
+            ],
+          },
+        ],
+      },
+    ];
+    expect(cursorModels(models)[0]?.efforts).toEqual(["low", "medium"]);
+    expect(selectCursorModel(models, "cursor-model", "high")).toEqual({
+      selection: null,
+      reason: "unsupported_effort",
+    });
+    expect(selectCursorModel(models, "cursor-model", "medium")).toEqual({
+      selection: {
+        id: "model",
+        params: [
+          { id: "fast", value: "false" },
+          { id: "reasoning_effort", value: "medium" },
+        ],
+        maxMode: true,
+      },
+      reason: null,
+    });
+  });
+
+  test("rejects duplicate auto-smart IDs even when cost is unavailable", () => {
+    const models = [
+      { id: "auto-smart", displayName: "Auto" },
+      { id: "auto-smart", displayName: "Auto" },
+    ];
+    expect(cursorModels(models)).toEqual([
+      {
+        id: "cursor-auto-smart",
+        displayName: "Auto",
+        selection: null,
+        efforts: [],
+        unavailable: "duplicate_id",
+      },
+    ]);
+    expect(selectCursorModel(models, "cursor-auto-smart")).toEqual({
+      selection: null,
+      reason: "duplicate_id",
+    });
+  });
+
   test("rejects duplicate model identifiers", () => {
     const models = [
       { id: "model", displayName: "One" },
       { id: "model", displayName: "Two" },
     ];
     expect(cursorModels(models).map((entry) => entry.unavailable)).toEqual([
-      "duplicate_id",
       "duplicate_id",
     ]);
     expect(selectCursorModel(models, "cursor-model")).toEqual({

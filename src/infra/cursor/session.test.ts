@@ -53,6 +53,19 @@ describe("cursorSession", () => {
     ).not.toContain(fake.state.key);
   });
 
+  test("rejects an empty backend override before changing the previous login", async () => {
+    const { dir, fake, session } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const overridden = cursorSession({
+      env: { XDG_CONFIG_HOME: dir, CURSOR_BACKEND_URL: "" },
+      loadSdk: fake.loadSdk,
+    });
+    const rejected = await overridden.login(2);
+    expect(rejected.isErr() && rejected.error.kind).toBe("configuration");
+    const result = await session.models();
+    expect(result.isOk() && result.value.identity.teamId).toBe(1);
+  });
+
   test("rejects an unrecognized catalog shape", async () => {
     const { session, fake } = await fixture();
     expect((await session.login(null)).isOk()).toBe(true);
@@ -79,13 +92,49 @@ describe("cursorSession", () => {
     const { session, fake } = await fixture();
     expect((await session.login(1)).isOk()).toBe(true);
     expect((await session.logout()).isOk()).toBe(true);
-    expect((await session.models()).isErr()).toBe(true);
+    const loggedOut = await session.models();
+    expect(loggedOut.isErr() && loggedOut.error.kind).toBe("logged_out");
     expect((await session.login(null)).isOk()).toBe(true);
     expect((await session.models()).isOk()).toBe(true);
     expect(fake.calls.at(-1)).toEqual({
       operation: "models",
       apiKey: fake.state.key,
     });
+  });
+
+  test("keeps a failed logout disabled", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    fake.state.logoutFails = true;
+    expect((await session.logout()).isErr()).toBe(true);
+    const result = await session.models();
+    expect(result.isErr() && result.error.kind).toBe("configuration");
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login"]);
+  });
+
+  test("uses the login reference when the user ID is absent", async () => {
+    const { session, fake } = await fixture();
+    delete fake.state.userId;
+    expect((await session.login(null)).isOk()).toBe(true);
+    const result = await session.models();
+    expect(result.isOk() && result.value.identity).toEqual({
+      userId: null,
+      loginId: expect.any(String),
+      teamId: null,
+    });
+  });
+
+  test.each([
+    { name: "null response", user: null },
+    { name: "string user ID", user: { userId: "42" } },
+    { name: "invalid numeric user ID", user: { userId: -1 } },
+  ])("rejects $name before retrieving models", async ({ user }) => {
+    const { session, fake } = await fixture();
+    fake.state.userResponse = user;
+    expect((await session.login(null)).isOk()).toBe(true);
+    const result = await session.models();
+    expect(result.isErr() && result.error.kind).toBe("sdk");
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login", "me"]);
   });
 
   test("refuses a key whose settings no longer match", async () => {
@@ -136,6 +185,8 @@ describe("cursorSession", () => {
   test.each([
     { name: "backend", env: { CURSOR_BACKEND_URL: "https://example.invalid" } },
     { name: "website", env: { CURSOR_WEBSITE_URL: "https://example.invalid" } },
+    { name: "empty backend", env: { CURSOR_BACKEND_URL: "" } },
+    { name: "empty website", env: { CURSOR_WEBSITE_URL: "" } },
     {
       name: "API base",
       env: { CURSOR_API_BASE_URL: "https://example.invalid" },

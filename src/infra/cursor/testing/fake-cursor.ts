@@ -2,6 +2,7 @@ import type {
   ModelListItem,
   SdkCredentialStore,
   StoredSdkCredentials,
+  SDKUser,
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
@@ -15,11 +16,14 @@ export const fakeCursor = () => {
     userId?: number;
     models: ModelListItem[];
     loginFails: boolean;
+    logoutFails: boolean;
+    userResponse?: unknown;
   } = {
     key: "synthetic-cursor-key",
     userId: 42,
     models: [],
     loginFails: false,
+    logoutFails: false,
   };
   class Store implements SdkCredentialStore {
     constructor(private path?: string) {}
@@ -64,6 +68,9 @@ export const fakeCursor = () => {
             : { status: "logged-out" };
         },
         logout: async (options) => {
+          if (state.logoutFails)
+            // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports logout failure by throwing.
+            throw new Error("synthetic logout failure");
           await options?.store?.clear();
         },
       },
@@ -75,6 +82,7 @@ export const fakeCursor = () => {
             : {}),
           ...(options?.teamId !== undefined ? { teamId: options.teamId } : {}),
         });
+        if ("userResponse" in state) return state.userResponse as SDKUser;
         return {
           apiKeyName: "synthetic",
           createdAt: "2020-01-01",

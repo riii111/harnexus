@@ -10,6 +10,7 @@ import { connectionSettingsPath } from "../../lib/connection-settings.boundary.t
 import {
   prepareDirectory,
   readTextFileIfExists,
+  removeFile,
   writeFileAtomic,
 } from "../../lib/fs.boundary.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
@@ -21,6 +22,7 @@ import {
   type CursorSdk,
   loadCursorSdk,
   validateCursorModels,
+  validateCursorUserId,
 } from "./sdk.boundary.ts";
 
 const SETTINGS = z.strictObject({
@@ -111,9 +113,14 @@ export const cursorSession = (deps: Deps) => {
       if (pending.isErr()) return Result.err(cursorFailure("storage"));
       const loaded = await load();
       if (loaded.isErr()) return loaded;
-      return cursorCall(() =>
+      const cleared = await cursorCall(() =>
         loaded.value.api.Cursor.auth.logout({ store: loaded.value.store }),
       );
+      if (cleared.isErr()) return cleared;
+      const removed = await removeFile(settingsPath);
+      return removed.isErr()
+        ? Result.err(cursorFailure("storage"))
+        : Result.ok();
     });
 
   const withSession = <T>(
@@ -148,8 +155,10 @@ export const cursorSession = (deps: Deps) => {
       };
       const user = await cursorCall(() => api.Cursor.me(options));
       if (user.isErr()) return user;
+      const userId = validateCursorUserId(user.value);
+      if (userId.isErr()) return Result.err(userId.error);
       const identity = {
-        userId: user.value.userId ?? null,
+        userId: userId.value,
         loginId: settings.data.loginId,
         teamId: settings.data.teamId,
       };
@@ -201,5 +210,5 @@ const digest = (key: string, loginId: string, teamId: number | null) =>
     .digest("hex");
 const safeEnvironment = (env: Record<string, string | undefined>) =>
   ["CURSOR_BACKEND_URL", "CURSOR_WEBSITE_URL", "CURSOR_API_BASE_URL"].every(
-    (key) => !env[key],
+    (key) => env[key] === undefined,
   );

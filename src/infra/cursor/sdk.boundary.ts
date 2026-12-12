@@ -1,4 +1,4 @@
-import type { Cursor, ModelListItem, SdkCredentialStore } from "@cursor/sdk";
+import type { Cursor, SdkCredentialStore } from "@cursor/sdk";
 import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 
@@ -8,12 +8,7 @@ export type CursorSdk = {
 };
 
 export class CursorFailure extends TaggedError("CursorFailure")<{
-  kind:
-    | "sdk"
-    | "storage"
-    | "configuration"
-    | "logged_out"
-    | "invalid_selection";
+  kind: "sdk" | "storage" | "configuration" | "logged_out";
 }> {}
 
 export const cursorFailure = (kind: CursorFailure["kind"]) =>
@@ -66,11 +61,26 @@ const MODEL_CATALOG = z.array(
   }),
 );
 
+export type CursorCatalogModel = z.infer<typeof MODEL_CATALOG>[number];
+
 export const validateCursorModels = (
   value: unknown,
-): Result<ModelListItem[], CursorFailure> => {
+): Result<CursorCatalogModel[], CursorFailure> => {
   const parsed = MODEL_CATALOG.safeParse(value);
   return parsed.success
-    ? Result.ok(value as ModelListItem[])
+    ? Result.ok(parsed.data)
+    : Result.err(cursorFailure("sdk"));
+};
+
+const CURSOR_USER = z.object({
+  userId: z.number().int().positive().safe().optional(),
+});
+
+export const validateCursorUserId = (
+  value: unknown,
+): Result<number | null, CursorFailure> => {
+  const parsed = CURSOR_USER.safeParse(value);
+  return parsed.success
+    ? Result.ok(parsed.data.userId ?? null)
     : Result.err(cursorFailure("sdk"));
 };
