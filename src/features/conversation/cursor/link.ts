@@ -1,6 +1,7 @@
 import type { SDKCustomTool, SDKJsonValue } from "@cursor/sdk";
 import { z } from "zod";
 
+import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { createCodexLink } from "../../link/codex-link.ts";
 
 const THREAD_TOOLS = [
@@ -14,11 +15,23 @@ const WRITE_TOOLS = new Set<string>([
   "create_thread",
   "send_message_to_thread",
 ]);
-const AUTONOMY_TOOLS = [
-  "autonomy_event",
-  "autonomy_continue",
-  "autonomy_delegate",
-] as const;
+const AUTONOMY_TOOLS = {
+  autonomy_event: {
+    description:
+      "Send a result or question to the directly delegated parent using the original generation and a stable eventId. An unknown outcome must not be resent.",
+    required: ["generation", "eventId", "threadId", "prompt"],
+  },
+  autonomy_continue: {
+    description:
+      "Continue a directly delegated child using the original generation and a stable eventId. An unknown outcome must not be resent.",
+    required: ["generation", "eventId", "threadId", "prompt"],
+  },
+  autonomy_delegate: {
+    description:
+      "Delegate a new child with create_thread arguments under the original generation and a stable eventId. An unknown outcome must not be resent.",
+    required: ["generation", "eventId", "arguments"],
+  },
+} as const;
 
 export const cursorLink = ({
   threadId,
@@ -34,22 +47,36 @@ export const cursorLink = ({
   approve: (
     name: string,
     args: Record<string, SDKJsonValue>,
+    signal?: AbortSignal,
   ) => Promise<boolean>;
 }) => {
   let stopped = false;
   if (mode === "plan") link.stopWrites();
-  const invoke = async (name: string, args: Record<string, SDKJsonValue>) => {
-    if (stopped)
+  const invoke = async (
+    name: string,
+    args: Record<string, SDKJsonValue>,
+    signal?: AbortSignal,
+  ) => {
+    if (stopped || signal?.aborted)
       return JSON.stringify({
         outcome: "not_sent",
         message: "The turn has ended.",
       });
-    if (WRITE_TOOLS.has(name) && !(await approve(name, args)))
-      return JSON.stringify({
-        outcome: "not_sent",
-        message: "The operation was not approved.",
-      });
-    if (stopped)
+    if (WRITE_TOOLS.has(name)) {
+      const approval = approve(name, args, signal);
+      const allowed =
+        signal === undefined
+          ? await approval
+          : await waitForAbort(approval, signal);
+
+      if (allowed === ABORTED || !allowed)
+        return JSON.stringify({
+          outcome: "not_sent",
+          message: "The operation was not approved.",
+        });
+    }
+
+    if (stopped || signal?.aborted)
       return JSON.stringify({
         outcome: "not_sent",
         message: "The turn has ended.",
@@ -70,15 +97,14 @@ export const cursorLink = ({
         string,
         SDKJsonValue
       >,
-      execute: (args) => invoke(name, args),
+      execute: (args, context) => invoke(name, args, context.signal),
     };
   }
 
-  for (const name of AUTONOMY_TOOLS) {
+  for (const [name, spec] of Object.entries(AUTONOMY_TOOLS)) {
     if (mode === "plan") continue;
     tools[name] = {
-      description:
-        "Use the existing autonomy grant and its fixed generation to deliver or delegate work.",
+      description: spec.description,
       inputSchema: {
         type: "object",
         properties: {
@@ -91,10 +117,10 @@ export const cursorLink = ({
           model: { type: "string" },
           thinking: { type: "string" },
         },
-        required: ["generation", "eventId"],
+        required: [...spec.required],
         additionalProperties: false,
       },
-      execute: (args) => invoke(name, args),
+      execute: (args, context) => invoke(name, args, context.signal),
     };
   }
 

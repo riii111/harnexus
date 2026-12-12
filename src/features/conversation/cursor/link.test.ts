@@ -82,6 +82,28 @@ describe("cursorLink", () => {
     expect(calls).toEqual([]);
   });
 
+  test("does not send when the SDK cancels a pending approval", async () => {
+    const calls: unknown[] = [];
+    let answer!: (allowed: boolean) => void;
+    const link = fixture(
+      "thread",
+      calls,
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const controller = new AbortController();
+    const pending = link.tools.send_message_to_thread!.execute(
+      { threadId: "parent", prompt: "hi" },
+      { signal: controller.signal },
+    );
+    controller.abort();
+    expect(JSON.parse((await pending) as string).outcome).toBe("not_sent");
+    answer(true);
+    expect(calls).toEqual([]);
+  });
+
   test("drops an approved write if the turn stops while approval is pending", async () => {
     const calls: unknown[] = [];
     let answer!: (allowed: boolean) => void;
