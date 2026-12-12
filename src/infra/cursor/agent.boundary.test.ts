@@ -35,6 +35,16 @@ describe("createCursorAgents", () => {
       model: { id: "model" },
       cwd: "/work",
       mode: "plan" as const,
+      approval: {
+        tools: ["read"],
+        local: {
+          autoReview: true,
+          onToolApproval: async () => ({
+            kind: "rejected" as const,
+            reason: "denied",
+          }),
+        },
+      },
     };
     expect((await agents.open({ ...options, agentId: null })).isOk()).toBe(
       true,
@@ -47,8 +57,13 @@ describe("createCursorAgents", () => {
       teamId: 7,
       model: { id: "model" },
       mode: "plan",
-      tools: [],
-      local: { cwd: "/work", store, settingSources: ["team", "mdm"] },
+      tools: options.approval.tools,
+      local: {
+        ...options.approval.local,
+        cwd: "/work",
+        store,
+        settingSources: ["team", "mdm"],
+      },
     };
     expect(calls).toEqual([
       { kind: "create", options: expected },
@@ -72,6 +87,7 @@ describe("createCursorAgents", () => {
       cwd: "/work",
       mode: "agent",
       agentId: "bc-cloud",
+      approval: { tools: [], local: {} },
     });
     expect(result.isErr() && result.error.kind).toBe("configuration");
     expect(loaded).toBe(false);

@@ -124,6 +124,32 @@ export const readRegularTextFile = (path: string) =>
       new FileReadFailed({ path, cause, message: `cannot read ${path}` }),
   });
 
+export const readRegularTextFileIfExists = (path: string) =>
+  Result.tryPromise({
+    try: async () => {
+      let file;
+      try {
+        file = await open(
+          path,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+      } catch (cause) {
+        if (isMissingFile(cause)) return null;
+        throw cause;
+      }
+
+      try {
+        if (!(await file.stat()).isFile())
+          throw new Error(`${path} is not a regular file`);
+        return await file.readFile("utf8");
+      } finally {
+        await file.close();
+      }
+    },
+    catch: (cause) =>
+      new FileReadFailed({ path, cause, message: `cannot read ${path}` }),
+  });
+
 export const readRegularFileBytesWithin = (path: string, limit: number) =>
   Result.tryPromise({
     try: async () => {

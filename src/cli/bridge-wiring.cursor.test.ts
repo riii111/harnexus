@@ -27,6 +27,10 @@ describe("Cursor bridge wiring", () => {
     const rig = await fixture();
     try {
       const { dir, fake, sdk, sent, send, open, store, skillPath } = rig;
+      await writeFile(
+        join(dir, "AGENTS.md"),
+        "Synthetic workspace instructions",
+      );
       sdk.state.deltas = ["Synthetic ", "answer"];
       sdk.state.messages = [
         {
@@ -106,11 +110,14 @@ describe("Cursor bridge wiring", () => {
       expect(sdk.calls[0]?.options).toMatchObject({
         apiKey: fake.state.key,
         teamId: 7,
-        tools: [],
+        tools: ["read", "grep", "glob", "ls"],
         local: { cwd: dir, settingSources: ["team", "mdm"] },
       });
       expect(
         sdk.calls[1]?.text?.match(/Synthetic skill instructions/g),
+      ).toHaveLength(1);
+      expect(
+        sdk.calls[1]?.text?.match(/Synthetic workspace instructions/g),
       ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain('"totalTokens":13');
       expect(JSON.stringify(sent)).toContain('"reasoningOutputTokens":2');
@@ -175,6 +182,9 @@ describe("Cursor bridge wiring", () => {
         "wait",
         "close",
       ]);
+      expect(
+        sdk.calls[5]?.text?.match(/Synthetic workspace instructions/g),
+      ).toHaveLength(1);
     } finally {
       rig.close();
     }
