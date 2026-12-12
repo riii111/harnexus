@@ -4,6 +4,7 @@ import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
 import { AUTONOMY_USAGE, runAutonomy } from "./autonomy-command.ts";
 import { type ClientAnswer, callV1, EXIT, exitOf } from "./call-client.ts";
+import { runCursor } from "./cursor-command.ts";
 import { OBSERVER_USAGE, runObserver } from "./observer-command.ts";
 import { runState, STATE_USAGE } from "./state-command.ts";
 
@@ -22,6 +23,7 @@ const USAGE = `usage:
   ${NAME} doctor
   ${NAME} feedback [--since TIME] [--until TIME]
   ${NAME} cloud (--link SESSION_OR_URL | --prompt-file FILE) [--project PROJECT_ID] [--title TITLE] [--model MODEL] [--thinking THINKING]
+  ${NAME} cursor login [--team-id ID] | models --json | logout
   ${NAME} call < REQUEST_JSON
 ${AUTONOMY_USAGE}${OBSERVER_USAGE}${STATE_USAGE}`;
 
@@ -33,6 +35,7 @@ export const runHarnexus = async (
   const [command, ...rest] = argv;
   if (command === "-h" || command === "--help")
     return { code: 0, stdout: USAGE, stderr: "" };
+  if (command === "cursor") return runCursor(rest, deps.env);
   if (command === "cloud") return cloud(rest, deps);
   if (command === "call") return call(rest, deps);
   if (command === "autonomy") return runAutonomy(rest, deps);

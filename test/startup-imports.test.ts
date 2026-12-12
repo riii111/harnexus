@@ -4,15 +4,17 @@ import { join } from "node:path";
 const SRC = join(import.meta.dir, "..", "src");
 
 describe("bridge startup imports", () => {
-  test("loads no Claude Agent SDK module before a Claude session starts", async () => {
+  test("loads no agent SDK module before a session starts", async () => {
     const modules = [
       "cli/bridge-wiring.ts",
+      "cli/harnexus-command.ts",
+      "infra/cursor/session.ts",
       "infra/claude/session.ts",
       "features/link/codex-link.ts",
     ].map((path) => join(SRC, path));
     const script = `
       for (const path of ${JSON.stringify(modules)}) await import(path);
-      console.log(JSON.stringify(Object.keys(require.cache).filter((key) => key.includes("claude-agent-sdk"))));
+      console.log(JSON.stringify(Object.keys(require.cache).filter((key) => key.includes("claude-agent-sdk") || key.includes("@cursor/sdk"))));
     `;
 
     const proc = Bun.spawn(
