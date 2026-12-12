@@ -70,6 +70,7 @@ export const createCallGateway = ({
   autonomyStatePath,
   projectedReadState,
   isClaudeThread,
+  isCursorThread = () => false,
   openLink,
   sessionLink = () => undefined,
   request,
@@ -82,6 +83,7 @@ export const createCallGateway = ({
   autonomyStatePath?: string;
   projectedReadState?: ProjectedReadState;
   isClaudeThread: (threadId: string) => boolean;
+  isCursorThread?: (threadId: string) => boolean;
   // The chat a Cloud session is linked to, however it was linked.
   cloudOwner?: (cloudSessionId: string) => string | undefined;
   // The chats cloud_open opened, by Cloud session.
@@ -226,6 +228,11 @@ export const createCallGateway = ({
     tool: Tool,
     args: Record<string, unknown>,
   ): Promise<GatewayAnswer> => {
+    if (isCursorThread(threadId) && sessionLink(threadId) === undefined)
+      return {
+        outcome: "not_sent",
+        message: "The Cursor turn is not running.",
+      };
     if (tool === "name_thread") return nameThread(threadId, args);
     if (tool === "cloud_chat") {
       const sessionId = args.sessionId;
@@ -238,10 +245,23 @@ export const createCallGateway = ({
     }
 
     if (tool === "create_thread") {
-      return creates.run(threadId, () => createThread(threadId, args));
+      const runningCursor = isCursorThread(threadId)
+        ? sessionLink(threadId)
+        : undefined;
+      return creates.run(threadId, () => {
+        if (
+          runningCursor !== undefined &&
+          sessionLink(threadId) !== runningCursor
+        )
+          return Promise.resolve({
+            outcome: "not_sent",
+            message: "The Cursor turn has ended.",
+          } as GatewayAnswer);
+        return createThread(threadId, args);
+      });
     }
 
-    if (isClaudeThread(threadId)) {
+    if (isClaudeThread(threadId) || isCursorThread(threadId)) {
       const result = await linkOf(threadId).call(tool, args);
       return {
         outcome: result.isError === true ? "tool_error" : "done",
@@ -295,7 +315,12 @@ export const createCallGateway = ({
     threadId: string,
     args: Record<string, unknown>,
   ): Promise<GatewayAnswer> => {
-    if (isClaudeThread(threadId)) {
+    if (isCursorThread(threadId) && sessionLink(threadId) === undefined)
+      return {
+        outcome: "not_sent",
+        message: "The Cursor turn is not running.",
+      };
+    if (isClaudeThread(threadId) || isCursorThread(threadId)) {
       const created = await linkOf(threadId).createChecked(args);
       return created.busy ? BUSY : createdAnswer(created);
     }

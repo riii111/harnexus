@@ -6,6 +6,7 @@ import type {
   Run,
   SDKAgent,
   SDKMessage,
+  SDKCustomTool,
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
@@ -31,6 +32,7 @@ type OpenOptions = {
   cwd: string;
   mode: "plan" | "agent";
   agentId: string | null;
+  customTools?: Record<string, SDKCustomTool>;
   approval: {
     tools: NonNullable<AgentOptions["tools"]>;
     local: Pick<
@@ -58,6 +60,7 @@ export const createCursorAgents = ({
     mode,
     agentId,
     approval,
+    customTools,
   }: OpenOptions) => {
     if (agentId !== null && (agentId === "" || agentId.startsWith("bc-")))
       return Result.err(cursorFailure("configuration"));
@@ -67,9 +70,13 @@ export const createCursorAgents = ({
       ...credentials,
       model,
       mode,
-      tools: approval.tools,
+      tools:
+        customTools === undefined
+          ? approval.tools
+          : [...approval.tools, "get_mcp_tools_tool_call", "mcp_tool_call"],
       local: {
         ...approval.local,
+        ...(customTools !== undefined && { customTools }),
         cwd,
         store: loaded.value.store,
         settingSources: ["team", "mdm"],

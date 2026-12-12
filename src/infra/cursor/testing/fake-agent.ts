@@ -6,6 +6,7 @@ import type {
   SDKAgent,
   SDKMessage,
   SendOptions,
+  SteerAckOutcome,
   TokenUsage,
 } from "@cursor/sdk";
 import { Result } from "better-result";
@@ -27,6 +28,7 @@ export const fakeCursorAgent = () => {
     usage?: TokenUsage;
     wait?: () => Promise<void>;
     beforeSend?: () => Promise<void>;
+    steer?: (text: string) => Promise<SteerAckOutcome>;
     sendFails: boolean;
     resumeBusy: boolean;
     runError?: { code?: string; message: string };
@@ -92,6 +94,14 @@ export const fakeCursorAgent = () => {
         const run = {
           id: runId,
           agentId,
+          get steer() {
+            const steer = state.steer;
+            if (steer === undefined) return undefined;
+            return (text: string) => {
+              calls.push({ operation: "steer", text });
+              return steer(text);
+            };
+          },
           stream: async function* () {
             for (const message of state.messages) yield message;
           },

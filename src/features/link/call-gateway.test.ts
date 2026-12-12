@@ -270,6 +270,119 @@ describe("createCallGateway", () => {
   });
 });
 
+describe("createCallGateway Cursor sessions", () => {
+  test("routes a live Cursor caller through its own link and rejects calls after the session ends", async () => {
+    const calls: string[] = [];
+    let active = true;
+    const link = {
+      call: async (tool: string) => {
+        calls.push(tool);
+        return { content: [{ type: "text", text: "sent" }] };
+      },
+      createChecked: async () => ({
+        result: { content: [{ type: "text", text: "created" }] },
+        firstTurn: {
+          threadId: "child",
+          expected: { model: "m", effort: null },
+          actual: { model: "m", effort: null },
+          refused: false,
+          refusal: null,
+        },
+        threadId: "child",
+        unknown: false,
+        busy: false,
+      }),
+      exclusive: async <T>(_label: string, run: () => Promise<T>) => ({
+        ran: await run(),
+      }),
+    };
+    const gateway = createCallGateway({
+      isClaudeThread: () => false,
+      isCursorThread: (id) => id === "cursor",
+      sessionLink: () => (active ? link : undefined),
+      openLink: () => link,
+      request: async () => {
+        calls.push("unexpected app call");
+        return Result.ok({});
+      },
+      delegations: createDelegationWatch(),
+      cloudLinks: createMemoryCloudLinks(),
+    });
+    const send = () =>
+      gateway.handle(
+        JSON.stringify({
+          version: 1,
+          threadId: "cursor",
+          tool: "send_message_to_thread",
+          arguments: { threadId: "parent", prompt: "hi" },
+        }),
+      );
+    expect(JSON.parse(await send()).outcome).toBe("done");
+    active = false;
+    expect(JSON.parse(await send()).outcome).toBe("not_sent");
+    expect(calls).toEqual(["send_message_to_thread"]);
+  });
+});
+
+describe("createCallGateway queued Cursor creation", () => {
+  test("does not move an old turn's queued creation to a replacement link", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let creations = 0;
+    const link = {
+      call: async () => ({ content: [] }),
+      createChecked: async () => {
+        creations += 1;
+        started();
+        await waiting;
+        return {
+          result: { content: [] },
+          firstTurn: null,
+          threadId: null,
+          unknown: false,
+          busy: false,
+        };
+      },
+      exclusive: async <T>(_label: string, run: () => Promise<T>) => ({
+        ran: await run(),
+      }),
+    };
+    let active = link;
+    const gateway = createCallGateway({
+      isClaudeThread: () => false,
+      isCursorThread: () => true,
+      sessionLink: () => active,
+      openLink: () => link,
+      request: async () => Result.ok({}),
+      delegations: createDelegationWatch(),
+      cloudLinks: createMemoryCloudLinks(),
+    });
+    const create = () =>
+      gateway.handle(
+        JSON.stringify({
+          version: 1,
+          threadId: "cursor",
+          tool: "create_thread",
+          arguments: { prompt: "hi" },
+        }),
+      );
+    const first = create();
+    await entered;
+    const second = create();
+    active = { ...link };
+    release();
+    await first;
+    expect(JSON.parse(await second).outcome).toBe("not_sent");
+    expect(creations).toBe(1);
+  });
+});
+
 describe("createCallGateway create_thread of a Codex thread", () => {
   test("answers with the real id when the first turn arrives after the tool answer", async () => {
     const { gateway, watch } = setup({

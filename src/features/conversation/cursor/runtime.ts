@@ -23,6 +23,7 @@ import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
 import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
+import type { createCodexLink } from "../../link/codex-link.ts";
 import { readSkills } from "../skills/skill-attachments.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { createTurnRecords } from "../turn/turn-records.ts";
@@ -33,7 +34,8 @@ import {
   renderTextDelta,
   renderToolProgress,
 } from "../turn/turn.view.ts";
-import { cursorApprovals } from "./approvals.ts";
+import { cursorApprovals, cursorLinkApproval } from "./approvals.ts";
+import { cursorLink } from "./link.ts";
 import { cursorSteering } from "./steering.ts";
 
 type CursorTag = "CursorFailed";
@@ -44,6 +46,7 @@ type Live = {
   abort: AbortController;
   steering: ReturnType<typeof cursorSteering>;
   pendingApprovals: number;
+  link: ReturnType<typeof cursorLink>["turnLink"] | null;
 };
 
 type Deps = {
@@ -52,6 +55,13 @@ type Deps = {
   store: ThreadStore;
   ownsThread?: (threadId: string) => Promise<boolean>;
   permissionMode?: "default" | "auto";
+  links?: {
+    open: (threadId: string) => {
+      link: ReturnType<typeof createCodexLink>;
+      close: () => void;
+    };
+    call: (line: string) => Promise<string>;
+  };
   send: (message: object) => void;
   now?: () => number;
 };
@@ -65,6 +75,7 @@ export const createCursorRuntime = <Tag extends string>(
     send,
     ownsThread = async () => true,
     permissionMode = "auto",
+    links,
     now = Date.now,
   }: Deps,
 ): TurnRuntime<Tag | CursorTag> => {
@@ -76,6 +87,7 @@ export const createCursorRuntime = <Tag extends string>(
     turn.model.startsWith("cursor-") || turn.record.cursor !== undefined;
   const stop = (held: Live) => {
     held.abort.abort();
+    held.link?.stopWrites();
     held.steering.stop();
   };
 
@@ -87,11 +99,13 @@ export const createCursorRuntime = <Tag extends string>(
     const held: Live = {
       turnId: turn.turnId,
       abort,
-      steering: cursorSteering(abort.signal, 30000, () => abort.abort()),
+      steering: cursorSteering(abort.signal, 30000, () => stop(held)),
       pendingApprovals: 0,
+      link: null,
     };
     live.set(turn.threadId, held);
     let agent: SDKAgent | null = null;
+    let closeLink: (() => void) | undefined;
     try {
       if (
         turn.compaction ||
@@ -182,24 +196,49 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const approval = cursorApprovals({
-        turn: {
-          ...turn,
-          ask: async (method, params, signal) => {
-            held.pendingApprovals++;
-            try {
-              return await turn.ask(method, params, signal);
-            } finally {
-              held.pendingApprovals--;
-            }
-          },
+      const approvalTurn = {
+        ...turn,
+        ask: async (
+          method: string,
+          params: Record<string, unknown>,
+          signal: AbortSignal,
+        ) => {
+          held.pendingApprovals++;
+          try {
+            return await turn.ask(method, params, signal);
+          } finally {
+            held.pendingApprovals--;
+          }
         },
+      };
+      const approval = cursorApprovals({
+        turn: approvalTurn,
         mode: turn.input.permissionMode,
         permissionMode,
         cwd: turn.record.worktree,
         signal: held.abort.signal,
       });
       const mode = approval.mode;
+      const openedLink = links?.open(turn.threadId);
+      closeLink = openedLink?.close;
+      const bridgeLink =
+        openedLink === undefined || links === undefined
+          ? undefined
+          : cursorLink({
+              threadId: turn.threadId,
+              mode: turn.input.permissionMode,
+              link: openedLink.link,
+              call: links.call,
+              approve: cursorLinkApproval({
+                turn: approvalTurn,
+                signal: held.abort.signal,
+              }),
+            });
+      if (bridgeLink !== undefined) {
+        held.link = bridgeLink.turnLink;
+        turn.useLink(bridgeLink.turnLink);
+      }
+
       const opened = await agents.open({
         credentials: options,
         model: selected.selection,
@@ -207,6 +246,7 @@ export const createCursorRuntime = <Tag extends string>(
         mode,
         agentId: prior?.agentId ?? null,
         approval,
+        ...(bridgeLink !== undefined && { customTools: bridgeLink.tools }),
       });
       if (opened.isErr()) {
         fail(turn, "The Cursor conversation could not be opened.");
@@ -601,6 +641,8 @@ export const createCursorRuntime = <Tag extends string>(
       }
     } finally {
       held.abort.abort();
+      held.link?.finishTurn();
+      closeLink?.();
       if (live.get(turn.threadId) === held) live.delete(turn.threadId);
       if (agent !== null) await closeCursor(agent);
     }

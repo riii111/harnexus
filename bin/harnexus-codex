@@ -61,6 +61,7 @@ sub start_sidecar {
     close $server_stdin;
     close $ready_read;
     place_fds([$from_server, 3], [$to_server, 4], [$ready_write, 5]);
+    delete $ENV{CODEX_THREAD_ID};
     $ENV{DO_NOT_TRACK} = "1";
     $ENV{HARNEXUS_SERVER_PID} = $server_pid;
     exec { $bun } bun_command($bun) or do {

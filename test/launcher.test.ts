@@ -405,6 +405,39 @@ describe("startup fallback", () => {
 
 describe("app-server", () => {
   test(
+    "removes the inherited thread ID only from the bridge child",
+    async () => {
+      const bridge = join(dir, "capture-bridge.pl");
+      const bridgeReport = join(dir, "bridge-thread-id.txt");
+      await writeFile(
+        bridge,
+        `#!/usr/bin/perl
+open(my $out, ">", $ENV{FAKE_BRIDGE_REPORT}) or die $!;
+print $out defined $ENV{CODEX_THREAD_ID} ? $ENV{CODEX_THREAD_ID} : "absent";
+close $out;
+open(my $ready, ">&=5") or die $!;
+print $ready '{"ready":false}';
+close $ready;
+`,
+      );
+      await chmod(bridge, 0o755);
+      const { env, reportPath } = setup({
+        HARNEXUS_BUN_PATH: bridge,
+        FAKE_BRIDGE_REPORT: bridgeReport,
+        CODEX_THREAD_ID: "inherited-thread",
+      });
+
+      await finish(launch(["app-server"], env));
+
+      expect(await Bun.file(bridgeReport).text()).toBe("absent");
+      expect((await readReport(reportPath)).env.CODEX_THREAD_ID).toBe(
+        "inherited-thread",
+      );
+    },
+    TIMEOUT,
+  );
+
+  test(
     "keeps Codex as the started process and relays through the bridge beside it",
     async () => {
       const { env, reportPath } = setup({ FAKE_CODEX_EXIT: "3" });

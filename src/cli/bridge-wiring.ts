@@ -216,6 +216,7 @@ export const connectClaudeThreads = ({
     ...(autonomyStatePath !== undefined && { autonomyStatePath }),
     ...(projectedReadState !== undefined && { projectedReadState }),
     isClaudeThread: threads.isSavedClaudeThread,
+    isCursorThread: threads.isCursorThread,
     openLink,
     sessionLink: (threadId) => sessionLinks.get(threadId),
     request,
@@ -329,6 +330,20 @@ export const connectClaudeThreads = ({
           store,
           send,
           permissionMode,
+          links: {
+            open: (threadId) => {
+              const link = openLink(threadId);
+              sessionLinks.set(threadId, link);
+              return {
+                link,
+                close: () => {
+                  if (sessionLinks.get(threadId) === link)
+                    sessionLinks.delete(threadId);
+                },
+              };
+            },
+            call: callGateway.handle,
+          },
           ownsThread: async (threadId) => {
             if (external === undefined) return true;
             const state = await external.store.read();

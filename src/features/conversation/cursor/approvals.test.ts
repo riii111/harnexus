@@ -22,15 +22,6 @@ describe("cursorApprovals", () => {
     },
     { name: "delete", request: { kind: "delete", path: "/work/a" } },
     { name: "read", request: { kind: "read", path: "/other/a" } },
-    {
-      name: "mcp",
-      request: {
-        kind: "mcp",
-        serverName: "server",
-        toolName: "tool",
-        args: { key: "value" },
-      },
-    },
   ] satisfies { name: string; request: ToolApprovalRequest }[])(
     "asks for $name and executes once only when allowed",
     async ({ request }) => {
@@ -47,14 +38,24 @@ describe("cursorApprovals", () => {
       expect(executions).toBe(1);
       expect(JSON.stringify(shown)).toContain(request.kind);
       expect(JSON.stringify(shown)).toContain(
-        request.kind === "shell"
-          ? "pwd"
-          : request.kind === "mcp"
-            ? "server"
-            : request.path,
+        request.kind === "shell" ? "pwd" : request.path,
       );
     },
   );
+
+  test("rejects external MCP requests without asking", async () => {
+    let asked = false;
+    const options = setup(async () => {
+      asked = true;
+      return answer("Allow");
+    });
+    const result = await options.local!.onToolApproval!(
+      { kind: "mcp", serverName: "server", toolName: "tool", args: {} },
+      { signal: new AbortController().signal },
+    );
+    expect(result.kind).toBe("rejected");
+    expect(asked).toBe(false);
+  });
 
   test.each([
     { name: "a refusal", response: answer("Deny") },
