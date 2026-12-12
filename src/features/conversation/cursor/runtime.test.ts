@@ -107,7 +107,7 @@ describe("Cursor runtime", () => {
   });
 
   test("accepts a steer before its acknowledgement and sends an explicitly reverted followup once", async () => {
-    const rig = await fixture();
+    const rig = await fixture(true);
     const stream = deferred();
     const acknowledgement = deferredValue<SteerAckOutcome>();
     rig.beforeStream = () => stream.promise;
@@ -127,8 +127,69 @@ describe("Cursor runtime", () => {
     expect(rig.unknown()).toBe(false);
   });
 
+  test("does not send a reverted followup when a thread write is unconfirmed", async () => {
+    const rig = await fixture(true);
+    const initial = deferred();
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () => "revert_to_followup";
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    rig.unsettled = true;
+    initial.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.linkStopped()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
+  test("stops an acquired queued run when an earlier followup cannot be sent", async () => {
+    const rig = await fixture(true);
+    const initial = deferred();
+    let cancelled = 0;
+    let calls = 0;
+    const queued = {
+      id: "queued",
+      agentId: "agent-1",
+      stream: async function* () {
+        yield {
+          type: "status",
+          agent_id: "agent-1",
+          run_id: "queued",
+          status: "RUNNING",
+        };
+      },
+      wait: async () => ({ id: "queued", status: "finished" }),
+      cancel: async () => {
+        cancelled++;
+      },
+    } as unknown as Run;
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () =>
+      ++calls === 1 ? "revert_to_followup" : { outcome: "queued", run: queued };
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "one", images: [] }),
+    ).toBeNull();
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "two", images: [] }),
+    ).toBeNull();
+    rig.unsettled = true;
+    initial.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(cancelled).toBe(1);
+    expect(rig.unknown()).toBe(true);
+  });
+
   test("reads a queued followup without sending again and stops that run", async () => {
-    const rig = await fixture();
+    const rig = await fixture(true);
     const initial = deferred();
     const followed = deferred();
     const blocked = deferred();
@@ -162,6 +223,7 @@ describe("Cursor runtime", () => {
     expect(
       await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
     ).toBeNull();
+    rig.unsettled = true;
     initial.resolve();
     await followed.promise;
     rig.runtime.interrupt(rig.turn, false);
@@ -464,7 +526,7 @@ const deferredValue = <T>() => {
   return { promise, resolve };
 };
 
-const fixture = async () => {
+const fixture = async (withLink = false) => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-runtime-"));
   dirs.push(dir);
   const openedStore = await openThreadStore(join(dir, "threads.json"));
@@ -482,6 +544,7 @@ const fixture = async () => {
   const output: string[] = [];
   const failureMessages: string[] = [];
   let unknown = false;
+  let stoppedLink = false;
   let approval: Pick<AgentOptions, "tools" | "local"> | undefined;
   let state = renderTurnStarted({
     threadId: "thread",
@@ -512,6 +575,7 @@ const fixture = async () => {
     canResume: async () => true,
     followupRun: undefined as Run | undefined,
     firstRun: undefined as Run | undefined,
+    unsettled: false,
     waitStatus: "finished" as "finished" | "cancelled",
     steer: undefined as
       | ((text: string) => Promise<SteerAckOutcome>)
@@ -616,6 +680,23 @@ const fixture = async () => {
     agents: agents as never,
     store,
     send: () => {},
+    ...(withLink && {
+      links: {
+        open: () => ({
+          link: {
+            server: { tools: [] },
+            hasUnsettledWrite: () => rig.unsettled,
+            archiveAfterTurn: () => {},
+            stopWrites: () => {
+              stoppedLink = true;
+            },
+            finishTurn: () => {},
+          } as never,
+          close: () => {},
+        }),
+        call: async () => "{}",
+      },
+    }),
   });
   const turn: RunningTurn<"CursorFailed"> = {
     threadId: "thread",
@@ -658,6 +739,7 @@ const fixture = async () => {
     runtime,
     turn,
     initialRun: () => run,
+    linkStopped: () => stoppedLink,
     unknown: () => unknown,
     approval: () => approval,
     get beforeOpen() {
@@ -713,6 +795,12 @@ const fixture = async () => {
     },
     set firstRun(value) {
       rig.firstRun = value;
+    },
+    get unsettled() {
+      return rig.unsettled;
+    },
+    set unsettled(value) {
+      rig.unsettled = value;
     },
     get waitStatus() {
       return rig.waitStatus;

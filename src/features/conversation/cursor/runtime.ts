@@ -407,6 +407,16 @@ export const createCursorRuntime = <Tag extends string>(
           return;
         }
 
+        if ("text" in nextRun && held.link?.hasUnsettledWrite()) {
+          turn.markOutcomeUnknown();
+          stop(held);
+          fail(
+            turn,
+            "A Cursor thread write is unconfirmed; inspect its outcome before continuing.",
+          );
+          return;
+        }
+
         const next =
           "run" in nextRun
             ? Result.ok(nextRun.run)
