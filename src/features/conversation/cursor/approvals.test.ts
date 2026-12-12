@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 
 import type { ToolApprovalRequest } from "@cursor/sdk";
 
@@ -183,12 +184,15 @@ describe("cursorApprovals", () => {
     },
   );
 
-  test("uses the requested workspace as the primary directory", () => {
-    const options = setup(async () => answer("Allow"));
-    expect(process.cwd()).not.toBe("/work");
-    expect(options.local!.cwd).toBe("/work");
-    expect(options.local!.dirs).toBeUndefined();
-  });
+  test.each([{ mode: "plan" }, { mode: "default" }] as const)(
+    "uses the requested workspace as the primary directory in $mode mode",
+    ({ mode }) => {
+      const cwd = join(process.cwd(), "another-workspace");
+      const options = setup(async () => answer("Allow"), { mode, cwd });
+      expect(options.local!.cwd).toBe(cwd);
+      expect(options.local!.dirs).toBeUndefined();
+    },
+  );
 
   test.each([
     { name: "default", auto: false },
@@ -225,6 +229,7 @@ const setup = (
   overrides: {
     mode?: "plan" | "default";
     permissionMode?: "default" | "auto";
+    cwd?: string;
     signal?: AbortSignal;
     isOpen?: () => boolean;
   } = {},
@@ -238,6 +243,6 @@ const setup = (
     },
     mode: overrides.mode ?? "default",
     permissionMode: overrides.permissionMode ?? "default",
-    cwd: "/work",
+    cwd: overrides.cwd ?? "/work",
     signal: overrides.signal ?? new AbortController().signal,
   });
