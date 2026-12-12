@@ -141,6 +141,16 @@ describe("createHistoryRequests.answer", () => {
     },
   );
 
+  test("describes an unknown history cursor without naming an agent", async () => {
+    const { ask } = setup();
+    const page = await ask("thread/items/list", 7, { cursor: "at:missing" });
+
+    expect(page.error).toEqual({
+      code: -32602,
+      message: "The cursor does not name a page of this thread.",
+    });
+  });
+
   test("reads the record once for history pages asked for together and again for a later page", async () => {
     const records = { "th-claude": conversation() };
     const { ask, reads } = setup({ records });

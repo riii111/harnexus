@@ -65,17 +65,27 @@ export const pageItems = (
     limit: number | null;
     sortDirection: SortDirection;
   },
-): Page<HistoryItem> | null =>
-  page(
+): Page<HistoryItem> | null => {
+  // The newest-item cursor starts at the beginning of a descending page, so no other turn's items need to be expanded.
+  const fromStart =
+    request.cursor === null ||
+    (request.sortDirection === "desc" &&
+      request.cursor === resumeCursors(history).itemsBackwardsCursor);
+  const turns =
+    fromStart && request.turnId !== null
+      ? history.filter(({ turn }) => turn.id === request.turnId)
+      : history;
+  return page(
     ordered(
-      history.flatMap((entry) => entry.items),
+      turns.flatMap((entry) => entry.items),
       request.sortDirection,
     ),
     (entry) => entry.item.id,
     // The app starts every turn's item pages from the thread's newest item, so a cursor may name an item of another turn and the turn filter applies after it.
     (entry) => request.turnId === null || entry.turnId === request.turnId,
-    request,
+    fromStart ? { ...request, cursor: null } : request,
   );
+};
 
 export const itemAnchorCursor = (itemId: string) =>
   // An item anchor is exclusive in the asked direction, so it starts the page as a next cursor after that item does.

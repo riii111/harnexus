@@ -107,6 +107,25 @@ describe("pageItems", () => {
     expect(pageFrom(question, "asc")).toEqual([answer]);
     expect(pageFrom(answer, "desc")).toEqual([question]);
   });
+
+  test("locates another turn's cursor before filtering and rejects an unknown cursor", () => {
+    const history = threeTurns();
+    const cursor = history[1]!.items[0]!.item.id;
+    const request = {
+      turnId: T1,
+      cursor: `after:${cursor}`,
+      limit: 1,
+      sortDirection: "desc" as const,
+    };
+
+    const page = pageItems(history, request);
+    expect(page?.data.map((entry) => entry.item.id)).toEqual([
+      history[0]!.items[1]!.item.id,
+    ]);
+    expect(page?.nextCursor).toBe(`after:${history[0]!.items[1]!.item.id}`);
+    expect(pageItems(history, { ...request, turnId: T3 })?.data).toEqual([]);
+    expect(pageItems(history, { ...request, cursor: "at:missing" })).toBeNull();
+  });
 });
 
 describe("pageTimeline", () => {
