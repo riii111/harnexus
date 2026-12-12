@@ -39,6 +39,16 @@ describe("createCursorAgents", () => {
       model: { id: "model" },
       cwd: "/work",
       mode: "plan" as const,
+      approval: {
+        tools: ["read"],
+        local: {
+          autoReview: true,
+          onToolApproval: async () => ({
+            kind: "rejected" as const,
+            reason: "denied",
+          }),
+        },
+      },
     };
     expect((await agents.open({ ...options, agentId: null })).isOk()).toBe(
       true,
@@ -51,8 +61,13 @@ describe("createCursorAgents", () => {
       teamId: 7,
       model: { id: "model" },
       mode: "plan",
-      tools: [],
-      local: { cwd: "/work", store, settingSources: ["team", "mdm"] },
+      tools: options.approval.tools,
+      local: {
+        ...options.approval.local,
+        cwd: "/work",
+        store,
+        settingSources: ["team", "mdm"],
+      },
     };
     expect(calls).toEqual([
       { kind: "create", options: expected },
@@ -76,6 +91,7 @@ describe("createCursorAgents", () => {
       cwd: "/work",
       mode: "agent",
       agentId: "bc-cloud",
+      approval: { tools: [], local: {} },
     });
     expect(result.isErr() && result.error.kind).toBe("configuration");
     expect(loaded).toBe(false);
@@ -106,6 +122,7 @@ describe("createCursorAgents", () => {
       cwd: "/work",
       mode: "agent",
       agentId: "local-id",
+      approval: { tools: [], local: {} },
     });
     expect(result.isErr()).toBe(true);
     expect(received).toEqual({
@@ -213,6 +230,22 @@ describe("createCursorAgents", () => {
             events.map((event) => event.runId),
           ]),
       ).toEqual([["run", ["run"]]]);
+      const found = await agents.hasRun("agent", dir, "run");
+      const ready = await agents.canResume("agent", dir);
+      expect(found.isOk() && found.value).toBe(true);
+      expect(ready.isOk() && ready.value).toBe(true);
+      await store.runs.create({
+        run: {
+          runId: "active",
+          agentId: "agent",
+          turnNumber: 2,
+          status: "running",
+          createdAt: 3,
+          updatedAt: 3,
+        },
+      });
+      const busy = await agents.canResume("agent", dir);
+      expect(busy.isOk() && busy.value).toBe(false);
     } finally {
       await store.dispose();
       await rm(dir, { recursive: true, force: true });

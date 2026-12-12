@@ -796,7 +796,14 @@ export const createTurnController = <Tag extends string>({
     if (recovered)
       apply(
         active,
-        renderNotice(active.state, RECOVERY_NOTICE, "commentary", now()),
+        renderNotice(
+          active.state,
+          record.cursor !== undefined || model.startsWith("cursor-")
+            ? RECOVERY_NOTICE.replace("Claude", "Cursor")
+            : RECOVERY_NOTICE,
+          "commentary",
+          now(),
+        ),
       );
     const pending = turnsInFlight.get(threadId)?.get(request.turnId);
     if (pending !== undefined) {

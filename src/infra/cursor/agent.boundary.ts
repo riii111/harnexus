@@ -31,6 +31,13 @@ type OpenOptions = {
   cwd: string;
   mode: "plan" | "agent";
   agentId: string | null;
+  approval: {
+    tools: NonNullable<AgentOptions["tools"]>;
+    local: Pick<
+      NonNullable<AgentOptions["local"]>,
+      "autoReview" | "onToolApproval"
+    >;
+  };
 };
 
 export const createCursorAgents = ({
@@ -50,6 +57,7 @@ export const createCursorAgents = ({
     cwd,
     mode,
     agentId,
+    approval,
   }: OpenOptions) => {
     if (agentId !== null && (agentId === "" || agentId.startsWith("bc-")))
       return Result.err(cursorFailure("configuration"));
@@ -59,8 +67,9 @@ export const createCursorAgents = ({
       ...credentials,
       model,
       mode,
-      tools: [],
+      tools: approval.tools,
       local: {
+        ...approval.local,
         cwd,
         store: loaded.value.store,
         settingSources: ["team", "mdm"],
@@ -92,6 +101,46 @@ export const createCursorAgents = ({
         return false;
       const run = await loaded.value.store.runs.get({ agentId, runId });
       return run !== null && run.agentId === agentId && run.runId === runId;
+    });
+  };
+
+  const canResume = async (agentId: string, cwd: string) => {
+    if (!agentId || agentId.startsWith("bc-"))
+      return Result.err(cursorFailure("configuration"));
+    const loaded = await getBackend();
+    if (loaded.isErr()) return loaded;
+    return cursorCall(async () => {
+      const { store } = loaded.value;
+      const agent = await store.agents.get({ agentId });
+      if (
+        agent === null ||
+        agent.agentId !== agentId ||
+        agent.cwd !== cwd ||
+        agent.status !== "idle"
+      )
+        return false;
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await store.runs.list({
+          filter: { agentIds: [agentId], ...(cursor && { cursor }) },
+        });
+        if (
+          page.items.some(
+            (run) =>
+              run.agentId !== agentId ||
+              !["finished", "cancelled", "error", "expired"].includes(
+                run.status,
+              ),
+          )
+        )
+          return false;
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor)) return false;
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+
+      return true;
     });
   };
 
@@ -147,7 +196,7 @@ export const createCursorAgents = ({
     });
   };
 
-  return { open, hasRun, history, dispose };
+  return { open, canResume, hasRun, history, dispose };
 };
 
 const loadBackend: Loader = async (stateRoot, workspaceRef) => {

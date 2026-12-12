@@ -190,7 +190,7 @@ describe("cursorApprovals", () => {
       const cwd = join(process.cwd(), "another-workspace");
       const options = setup(async () => answer("Allow"), { mode, cwd });
       expect(options.local!.cwd).toBe(cwd);
-      expect(options.local!.dirs).toBeUndefined();
+      expect("dirs" in options.local).toBe(false);
     },
   );
 

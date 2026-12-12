@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import type { SDKAgent, SDKMessage, TokenUsage } from "@cursor/sdk";
 import { Result } from "better-result";
 
@@ -19,9 +21,11 @@ import {
 } from "../../../infra/cursor/sdk.boundary.ts";
 import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
+import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import { createTurnRecords } from "../claude/turn-records.ts";
 import { readSkills } from "../skills/skill-attachments.ts";
+import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
 import {
   finishTextDelta,
@@ -29,6 +33,7 @@ import {
   renderTextDelta,
   renderToolProgress,
 } from "../turn/turn.view.ts";
+import { cursorApprovals } from "./approvals.ts";
 import { cursorSteering } from "./steering.ts";
 
 type CursorTag = "CursorFailed";
@@ -44,6 +49,7 @@ type Deps = {
   agents: ReturnType<typeof createCursorAgents>;
   store: ThreadStore;
   ownsThread?: (threadId: string) => Promise<boolean>;
+  permissionMode?: "default" | "auto";
   send: (message: object) => void;
   now?: () => number;
 };
@@ -56,6 +62,7 @@ export const createCursorRuntime = <Tag extends string>(
     store,
     send,
     ownsThread = async () => true,
+    permissionMode = "auto",
     now = Date.now,
   }: Deps,
 ): TurnRuntime<Tag | CursorTag> => {
@@ -133,10 +140,10 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       if (turn.recovering) {
-        const history = prior
-          ? await agents.history(prior.agentId, turn.record.worktree)
+        const available = prior
+          ? await agents.canResume(prior.agentId, turn.record.worktree)
           : null;
-        if (history === null || history.isErr() || history.value.length === 0) {
+        if (available === null || available.isErr() || !available.value) {
           turn.markOutcomeUnknown();
           fail(
             turn,
@@ -173,13 +180,31 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const mode = turn.input.permissionMode === "plan" ? "plan" : "agent";
+      const approval = cursorApprovals({
+        turn: {
+          ...turn,
+          ask: async (method, params, signal) => {
+            held.pendingApprovals++;
+            try {
+              return await turn.ask(method, params, signal);
+            } finally {
+              held.pendingApprovals--;
+            }
+          },
+        },
+        mode: turn.input.permissionMode,
+        permissionMode,
+        cwd: turn.record.worktree,
+        signal: held.abort.signal,
+      });
+      const mode = approval.mode;
       const opened = await agents.open({
         credentials: options,
         model: selected.selection,
         cwd: turn.record.worktree,
         mode,
         agentId: prior?.agentId ?? null,
+        approval,
       });
       if (opened.isErr()) {
         fail(turn, "The Cursor conversation could not be opened.");
@@ -187,7 +212,11 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       agent = opened.value;
-      if (!agent.agentId || agent.agentId.startsWith("bc-")) {
+      if (
+        !agent.agentId ||
+        agent.agentId.startsWith("bc-") ||
+        (prior && agent.agentId !== prior.agentId)
+      ) {
         fail(turn, "Cursor returned an invalid local conversation identifier.");
         return;
       }
@@ -213,9 +242,25 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
+      const instructions = await readRegularTextFileIfExists(
+        join(turn.record.worktree, "AGENTS.md"),
+      );
+      if (instructions.isErr()) {
+        fail(turn, "The workspace instructions could not be read.");
+        return;
+      }
+
       const skills = await readSkills(turn.input.text);
       const text = [
         turn.input.text,
+        ...(turn.recovering
+          ? [RECOVERY_CONTEXT.replace("Claude", "Cursor")]
+          : []),
+        ...(instructions.value === null
+          ? []
+          : [
+              `<workspace_instructions>\n${instructions.value}\n</workspace_instructions>`,
+            ]),
         ...skills.skills.map((skill) => skill.block),
       ].join("\n\n");
       if (held.abort.signal.aborted) {
@@ -239,6 +284,21 @@ export const createCursorRuntime = <Tag extends string>(
       if (held.abort.signal.aborted) {
         turn.finish({ status: "interrupted" }, null);
         return;
+      }
+
+      if (turn.recovering) {
+        const available = await agents.canResume(
+          agent.agentId,
+          turn.record.worktree,
+        );
+        if (available.isErr() || !available.value) {
+          turn.markOutcomeUnknown();
+          fail(
+            turn,
+            "Cursor recovery cannot be verified; inspect the previous result before continuing.",
+          );
+          return;
+        }
       }
 
       const started = await sendCursor(agent, text, selected.selection, mode);
@@ -509,6 +569,7 @@ export const createCursorRuntime = <Tag extends string>(
         }
       }
     } finally {
+      held.abort.abort();
       if (live.get(turn.threadId) === held) live.delete(turn.threadId);
       if (agent !== null) await closeCursor(agent);
     }

@@ -24,9 +24,13 @@ afterEach(async () => {
 
 describe("Cursor bridge wiring", () => {
   test("displays streamed fragments once and resumes with the same conversation", async () => {
-    const rig = await fixture();
+    const rig = await fixture("default");
     try {
       const { dir, fake, sdk, sent, send, open, store, skillPath } = rig;
+      await writeFile(
+        join(dir, "AGENTS.md"),
+        "Synthetic workspace instructions",
+      );
       sdk.state.deltas = ["Synthetic ", "answer"];
       sdk.state.messages = [
         {
@@ -106,11 +110,14 @@ describe("Cursor bridge wiring", () => {
       expect(sdk.calls[0]?.options).toMatchObject({
         apiKey: fake.state.key,
         teamId: 7,
-        tools: [],
-        local: { cwd: dir, settingSources: ["team", "mdm"] },
+        tools: ["read", "grep", "glob", "ls"],
+        local: { cwd: dir, settingSources: ["team", "mdm"], autoReview: false },
       });
       expect(
         sdk.calls[1]?.text?.match(/Synthetic skill instructions/g),
+      ).toHaveLength(1);
+      expect(
+        sdk.calls[1]?.text?.match(/Synthetic workspace instructions/g),
       ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain('"totalTokens":13');
       expect(JSON.stringify(sent)).toContain('"reasoningOutputTokens":2');
@@ -175,6 +182,10 @@ describe("Cursor bridge wiring", () => {
         "wait",
         "close",
       ]);
+      expect(sdk.calls[4]?.options?.local?.autoReview).toBe(false);
+      expect(
+        sdk.calls[5]?.text?.match(/Synthetic workspace instructions/g),
+      ).toHaveLength(1);
     } finally {
       rig.close();
     }
@@ -219,7 +230,42 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
-  test("refuses manual recovery before sending after an unknown outcome", async () => {
+  test("sends a new manual recovery prompt once after verifying the idle conversation", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
+      sdk.state.sendFails = true;
+      await send(
+        turn(30, "thread", "uncertain", {
+          clientUserMessageId: "unknown-1",
+          turnTrigger: "composer",
+        }),
+      );
+      await until(() => store.get("thread")?.runState === "outcomeUnknown");
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      sdk.state.sendFails = false;
+      await send(
+        turn(31, "thread", "inspect and continue", {
+          clientUserMessageId: "recovery-1",
+          turnTrigger: "composer",
+        }),
+      );
+      await until(
+        () => completed(sent) === 2 && store.get("thread")?.runState === "idle",
+      );
+      const sends = sdk.calls.filter((call) => call.operation === "send");
+      expect(sends).toHaveLength(2);
+      expect(sends[1]?.text).toContain("inspect and continue");
+      expect(sends[1]?.text).toContain("<harnexus_recovery>");
+    } finally {
+      rig.close();
+    }
+  });
+
+  test("refuses manual recovery while another owner is active", async () => {
     const rig = await fixture();
     try {
       const { sdk, sent, send, open, store } = rig;
@@ -238,6 +284,7 @@ describe("Cursor bridge wiring", () => {
         sdk.calls.filter((call) => call.operation === "send"),
       ).toHaveLength(1);
       sdk.state.sendFails = false;
+      sdk.state.resumeBusy = true;
       expect(
         await send(
           turn(31, "thread", "manual recovery", {
@@ -338,7 +385,7 @@ describe("Cursor bridge wiring", () => {
   });
 });
 
-const fixture = async () => {
+const fixture = async (permissionMode: "default" | "auto" = "auto") => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
   dirs.push(dir);
   const skillDir = join(dir, "skills", "demo");
@@ -367,6 +414,7 @@ const fixture = async () => {
   const catalog = createModelCatalog();
   const threads = connectClaudeThreads({
     store,
+    permissionMode,
     cursor: { session, agents, models: () => modelList.value.models },
     cloudLinks: createMemoryCloudLinks(),
     request: async () => Result.ok({}),

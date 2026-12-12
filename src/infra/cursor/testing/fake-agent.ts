@@ -28,16 +28,27 @@ export const fakeCursorAgent = () => {
     wait?: () => Promise<void>;
     beforeSend?: () => Promise<void>;
     sendFails: boolean;
+    resumeBusy: boolean;
     runError?: { code?: string; message: string };
     cancelled: boolean;
-  } = { messages: [], deltas: [], sendFails: false, cancelled: false };
+  } = {
+    messages: [],
+    deltas: [],
+    sendFails: false,
+    resumeBusy: false,
+    cancelled: false,
+  };
   const savedAgents = new Map<string, { agentId: string; cwd: string }>();
   const savedRuns = new Map<string, LocalAgentRunDocument>();
   let runNumber = 0;
   const store = {
     agents: {
-      get: async ({ agentId }: { agentId: string }) =>
-        savedAgents.get(agentId) ?? null,
+      get: async ({ agentId }: { agentId: string }) => {
+        const agent = savedAgents.get(agentId);
+        return agent
+          ? { ...agent, status: state.resumeBusy ? "running" : "idle" }
+          : null;
+      },
     },
     runs: {
       get: async ({ agentId, runId }: { agentId: string; runId: string }) => {

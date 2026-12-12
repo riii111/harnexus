@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Run, SDKAgent, SDKMessage, SteerAckOutcome } from "@cursor/sdk";
+import type {
+  AgentOptions,
+  Run,
+  SDKAgent,
+  SDKMessage,
+  SteerAckOutcome,
+} from "@cursor/sdk";
 import { Result } from "better-result";
 
 import { openThreadStore } from "../../../infra/thread-store.ts";
@@ -228,6 +234,54 @@ describe("Cursor runtime", () => {
     expect(rig.calls).toEqual([]);
     expect(rig.terminal).toEqual(["failed"]);
   });
+
+  test("does not send when workspace instructions are a symbolic link", async () => {
+    const rig = await fixture();
+    const target = join(tmpdir(), `cursor-instructions-${crypto.randomUUID()}`);
+    await writeFile(target, "outside workspace");
+    dirs.push(target);
+    await symlink(target, join(rig.turn.record.worktree, "AGENTS.md"));
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual(["open", "close"]);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
+  test("rejects a late app approval after the run is interrupted", async () => {
+    const rig = await fixture();
+    const streamGate = deferred();
+    const waitGate = deferred();
+    const asked = deferred();
+    let reply!: (value: unknown) => void;
+    rig.turn.ask = () => {
+      asked.resolve();
+      return new Promise((resolve) => {
+        reply = resolve;
+      });
+    };
+
+    rig.beforeStream = () => streamGate.promise;
+    rig.beforeWait = () => waitGate.promise;
+    rig.onCancel = () => waitGate.resolve();
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    const approval = rig.approval()?.local?.onToolApproval;
+    if (!approval) return expect.unreachable("approval handler missing");
+
+    const decision = approval(
+      { kind: "read", path: "/outside/file" },
+      { signal: new AbortController().signal },
+    );
+    await asked.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBe("approvals_not_steerable");
+    rig.runtime.interrupt(rig.turn, false);
+    reply({ answers: { approval: { answers: ["Allow"] } } });
+    expect((await decision).kind).toBe("rejected");
+    await running;
+    streamGate.resolve();
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+  });
 });
 
 const deferred = () => {
@@ -263,6 +317,7 @@ const fixture = async () => {
   const terminal: string[] = [];
   const output: string[] = [];
   let unknown = false;
+  let approval: Pick<AgentOptions, "tools" | "local"> | undefined;
   let state = renderTurnStarted({
     threadId: "thread",
     turnId: "turn",
@@ -359,10 +414,12 @@ const fixture = async () => {
       }),
   };
   const agents = {
-    history: async () =>
-      Result.ok([{ run: { runId: "previous" }, events: [] }]),
+    canResume: async () => Result.ok(true),
     hasRun: async () => Result.ok(true),
-    open: async () => {
+    open: async (options: {
+      approval: Pick<AgentOptions, "tools" | "local">;
+    }) => {
+      approval = options.approval;
       calls.push("open");
       opened.resolve();
       await rig.beforeOpen();
@@ -424,6 +481,7 @@ const fixture = async () => {
     runtime,
     turn,
     unknown: () => unknown,
+    approval: () => approval,
     get beforeOpen() {
       return rig.beforeOpen;
     },

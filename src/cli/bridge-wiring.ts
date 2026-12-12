@@ -328,6 +328,7 @@ export const connectClaudeThreads = ({
           agents: cursor.agents,
           store,
           send,
+          permissionMode,
           ownsThread: async (threadId) => {
             if (external === undefined) return true;
             const state = await external.store.read();
