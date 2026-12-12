@@ -316,6 +316,245 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
+  test.each([
+    { kind: "Codex", claude: false },
+    { kind: "Claude", claude: true },
+  ])(
+    "connects a $kind parent to a Cursor worker and reviewer through an autonomous round trip",
+    async ({ claude }) => {
+      let rig!: Awaited<ReturnType<typeof fixture>>;
+      let nextRequest = 200;
+      const sent: {
+        threadId: string;
+        tool: string;
+        arguments: Record<string, unknown>;
+      }[] = [];
+      const request: ServerRequest = async (method, value, options) => {
+        if (method !== "mcpServer/tool/call") return Result.ok({});
+        const entry = value as (typeof sent)[number];
+        let permitted = false;
+        const forward = () => {
+          permitted = true;
+          sent.push(entry);
+        };
+
+        if (options.guardWrite) options.guardWrite(forward);
+        else forward();
+        if (!permitted)
+          return Result.err({
+            _tag: "ServerRequestNotSent",
+            message: "not sent",
+          } as never);
+        const target =
+          entry.tool === "create_thread"
+            ? entry.threadId === "parent"
+              ? "worker"
+              : "reviewer"
+            : entry.arguments.threadId;
+        if (target === "worker" || target === "reviewer") {
+          await rig.send({
+            id: nextRequest++,
+            method: "turn/start",
+            params: {
+              threadId: target,
+              model: "cursor-model",
+              cwd: rig.dir,
+              input: [],
+              toolOutput: {
+                name: entry.tool,
+                namespace: "codex_app",
+                output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+              },
+            },
+          });
+        }
+
+        return Result.ok({
+          content: [{ type: "text", text: "accepted" }],
+          ...(entry.tool === "create_thread" && {
+            structuredContent: { threadId: "provisional" },
+          }),
+        });
+      };
+
+      rig = await fixture("default", request, true);
+      const gates = Array.from({ length: 5 }, () =>
+        Promise.withResolvers<void>(),
+      );
+      let runIndex = 0;
+      try {
+        if (claude)
+          expect(
+            (
+              await rig.store.register({
+                threadId: "parent",
+                model: "claude-test",
+                worktree: rig.dir,
+              })
+            ).isOk(),
+          ).toBe(true);
+        const path = join(rig.dir, "threads.json");
+        const grant = lifecycle(path, "start", "parent", {
+          purpose: "test",
+          scope: "test",
+          repositories: ["demo"],
+        });
+        if (!("value" in grant)) return expect.unreachable("grant unavailable");
+        const generation = (grant.value as { generation: string }).generation;
+        rig.sdk.state.wait = () => gates[runIndex++]!.promise;
+        await rig.open("worker", 180);
+        await rig.open("reviewer", 181);
+        const call = async (threadId: string, tool: string, args: object) =>
+          JSON.parse(
+            await rig.gateway.handle(
+              JSON.stringify({ version: 1, threadId, tool, arguments: args }),
+            ),
+          );
+        const target = {
+          type: "project",
+          projectId: "p",
+          environment: { type: "local" },
+        };
+        const created = await call("parent", "autonomy_delegate", {
+          generation,
+          eventId: "start-worker",
+          arguments: { target, model: "cursor-model", prompt: "Perform work" },
+        });
+        expect(created).toMatchObject({
+          outcome: "done",
+          threadId: "worker",
+          bound: true,
+          acknowledgement: "first_turn",
+        });
+        await until(
+          () =>
+            rig.sdk.calls.filter((entry) => entry.operation === "send")
+              .length === 1,
+        );
+        const firstTools = rig.sdk.calls.find(
+          (entry) => entry.operation === "create",
+        )?.options?.local?.customTools;
+        if (!firstTools?.autonomy_event)
+          return expect.unreachable("worker tools missing");
+        const workerEvent = {
+          threadId: "parent",
+          generation,
+          eventId: "worker-result",
+          prompt: "work result",
+        };
+        expect(
+          JSON.parse(
+            (await firstTools.autonomy_event.execute(
+              workerEvent,
+              {},
+            )) as string,
+          ),
+        ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
+        gates[0]!.resolve();
+        await until(() => completed(rig.sent) === 1);
+        const continued = await call("parent", "autonomy_continue", {
+          threadId: "worker",
+          generation,
+          eventId: "continue-worker",
+          prompt: "Review the result",
+        });
+        expect(continued).toMatchObject({
+          outcome: "done",
+          acknowledgement: "tool_only",
+        });
+        await until(
+          () =>
+            rig.sdk.calls.filter((entry) => entry.operation === "send")
+              .length === 2,
+        );
+        const workerResume = rig.sdk.calls.find(
+          (entry) => entry.operation === "resume",
+        );
+        expect(workerResume?.id).toBe("local-agent");
+        expect(workerResume?.text).toBeUndefined();
+        expect(
+          rig.sdk.calls.filter((entry) => entry.operation === "send")[1]?.text,
+        ).toContain("Review the result");
+        const workerTools = workerResume?.options?.local?.customTools;
+        if (!workerTools?.autonomy_delegate)
+          return expect.unreachable("worker continuation tools missing");
+        const review = JSON.parse(
+          (await workerTools.autonomy_delegate.execute(
+            {
+              parentThreadId: "parent",
+              generation,
+              eventId: "start-reviewer",
+              arguments: {
+                target,
+                model: "cursor-model",
+                prompt: "Review base-sha to head-sha",
+              },
+            },
+            {},
+          )) as string,
+        );
+        expect(review).toMatchObject({
+          outcome: "done",
+          threadId: "reviewer",
+          bound: true,
+          acknowledgement: "first_turn",
+        });
+        await until(
+          () =>
+            rig.sdk.calls.filter((entry) => entry.operation === "send")
+              .length === 3,
+        );
+        const reviewerTools = rig.sdk.calls.filter(
+          (entry) => entry.operation === "create",
+        )[1]?.options?.local?.customTools;
+        if (!reviewerTools?.autonomy_event)
+          return expect.unreachable("reviewer tools missing");
+        const report = {
+          parentThreadId: "parent",
+          threadId: "worker",
+          generation,
+          eventId: "review-result",
+          prompt: "LGTM base-sha head-sha",
+        };
+        expect(
+          JSON.parse(
+            (await reviewerTools.autonomy_event.execute(
+              { ...report, threadId: "parent", eventId: "wrong-target" },
+              {},
+            )) as string,
+          ).outcome,
+        ).toBe("rejected");
+        gates[1]!.resolve();
+        await until(() => completed(rig.sent) === 2);
+        expect(
+          JSON.parse(
+            (await reviewerTools.autonomy_event.execute(report, {})) as string,
+          ),
+        ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
+        await until(
+          () =>
+            rig.sdk.calls.filter((entry) => entry.operation === "send")
+              .length === 4,
+        );
+        expect(
+          rig.sdk.calls.filter((entry) => entry.operation === "send")[3]?.text,
+        ).toContain("LGTM base-sha head-sha");
+        expect(
+          sent
+            .filter((entry) => entry.tool === "send_message_to_thread")
+            .map((entry) => [entry.threadId, entry.arguments.threadId]),
+        ).toEqual([
+          ["worker", "parent"],
+          ["parent", "worker"],
+          ["reviewer", "worker"],
+        ]);
+      } finally {
+        for (const gate of gates) gate.resolve();
+        rig.close();
+      }
+    },
+  );
+
   test("delivers concurrent autonomous events with the correct caller and blocks unknown and stale delivery", async () => {
     const forwarded: {
       threadId: string;

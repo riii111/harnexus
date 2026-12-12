@@ -48,35 +48,7 @@ export const cursorApprovals = <Tag extends string>({
       return rejected();
     }
 
-    const prompt = promptFor(
-      {
-        toolName: request.kind,
-        input,
-        item: null,
-        title: `Allow Cursor to use ${request.kind}?`,
-        reason: undefined,
-        defaultToNo: false,
-        suggestions: [],
-        suppressAlwaysAllow: true,
-      },
-      {
-        threadId: turn.threadId,
-        turnId: turn.turnId,
-        itemId: `${turn.turnId}-${crypto.randomUUID()}`,
-        now: Date.now(),
-      },
-    );
-    const answer = await waitForAbort(
-      turn.ask(prompt.method, prompt.params, stopped),
-      stopped,
-    );
-    const values = answerValuesOf(answer, "approval");
-    return answer !== ABORTED &&
-      !stopped.aborted &&
-      turn.isOpen() &&
-      values.length === 1 &&
-      typeof values[0] === "string" &&
-      prompt.decide(answer).behavior === "allow"
+    return (await askApproval(turn, request.kind, input, stopped))
       ? { kind: "approved" }
       : rejected();
   };
@@ -158,36 +130,45 @@ export const cursorLinkApproval =
   ) => {
     const stopped =
       toolSignal === undefined ? signal : AbortSignal.any([signal, toolSignal]);
-    if (stopped.aborted || !turn.isOpen()) return false;
-    const prompt = promptFor(
-      {
-        toolName: name,
-        input: args,
-        item: null,
-        title: `Allow Cursor to use ${name}?`,
-        reason: undefined,
-        defaultToNo: false,
-        suggestions: [],
-        suppressAlwaysAllow: true,
-      },
-      {
-        threadId: turn.threadId,
-        turnId: turn.turnId,
-        itemId: `${turn.turnId}-${crypto.randomUUID()}`,
-        now: Date.now(),
-      },
-    );
-    const answer = await waitForAbort(
-      turn.ask(prompt.method, prompt.params, stopped),
-      stopped,
-    );
-    const values = answerValuesOf(answer, "approval");
-    return (
-      answer !== ABORTED &&
-      !stopped.aborted &&
-      turn.isOpen() &&
-      values.length === 1 &&
-      typeof values[0] === "string" &&
-      prompt.decide(answer).behavior === "allow"
-    );
+    return askApproval(turn, name, args, stopped);
   };
+
+const askApproval = async <Tag extends string>(
+  turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">,
+  name: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal,
+) => {
+  if (signal.aborted || !turn.isOpen()) return false;
+  const prompt = promptFor(
+    {
+      toolName: name,
+      input,
+      item: null,
+      title: `Allow Cursor to use ${name}?`,
+      reason: undefined,
+      defaultToNo: false,
+      suggestions: [],
+      suppressAlwaysAllow: true,
+    },
+    {
+      threadId: turn.threadId,
+      turnId: turn.turnId,
+      itemId: `${turn.turnId}-${crypto.randomUUID()}`,
+      now: Date.now(),
+    },
+  );
+  const answer = await waitForAbort(
+    turn.ask(prompt.method, prompt.params, signal),
+    signal,
+  );
+  const values = answerValuesOf(answer, "approval");
+  return (
+    answer !== ABORTED &&
+    !signal.aborted &&
+    turn.isOpen() &&
+    values.length === 1 &&
+    typeof values[0] === "string" &&
+    prompt.decide(answer).behavior === "allow"
+  );
+};
