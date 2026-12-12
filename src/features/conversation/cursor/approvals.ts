@@ -40,6 +40,7 @@ export const cursorApprovals = <Tag extends string>({
     const input = approvalInput(request);
     if (
       input === null ||
+      request.kind === "mcp" ||
       (mode === "plan" && request.kind !== "read") ||
       stopped.aborted ||
       !turn.isOpen()
@@ -141,3 +142,52 @@ const rejected = () => ({
   kind: "rejected" as const,
   reason: "The operation was not approved in the app.",
 });
+
+export const cursorLinkApproval =
+  <Tag extends string>({
+    turn,
+    signal,
+  }: {
+    turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
+    signal: AbortSignal;
+  }) =>
+  async (
+    name: string,
+    args: Record<string, unknown>,
+    toolSignal?: AbortSignal,
+  ) => {
+    const stopped =
+      toolSignal === undefined ? signal : AbortSignal.any([signal, toolSignal]);
+    if (stopped.aborted || !turn.isOpen()) return false;
+    const prompt = promptFor(
+      {
+        toolName: name,
+        input: args,
+        item: null,
+        title: `Allow Cursor to use ${name}?`,
+        reason: undefined,
+        defaultToNo: false,
+        suggestions: [],
+        suppressAlwaysAllow: true,
+      },
+      {
+        threadId: turn.threadId,
+        turnId: turn.turnId,
+        itemId: `${turn.turnId}-${crypto.randomUUID()}`,
+        now: Date.now(),
+      },
+    );
+    const answer = await waitForAbort(
+      turn.ask(prompt.method, prompt.params, stopped),
+      stopped,
+    );
+    const values = answerValuesOf(answer, "approval");
+    return (
+      answer !== ABORTED &&
+      !stopped.aborted &&
+      turn.isOpen() &&
+      values.length === 1 &&
+      typeof values[0] === "string" &&
+      prompt.decide(answer).behavior === "allow"
+    );
+  };

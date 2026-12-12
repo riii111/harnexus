@@ -5,7 +5,9 @@ import { join } from "node:path";
 
 import { Result } from "better-result";
 
+import { lifecycle } from "../infra/autonomy.boundary.ts";
 import { createModelCatalog, effortRule } from "../infra/claude/models.ts";
+import type { ServerRequest } from "../infra/codex/server-requests.ts";
 import { createMemoryCronRecord } from "../infra/codex/testing/cron-record.ts";
 import { createCursorAgents } from "../infra/cursor/agent.boundary.ts";
 import { cursorSession } from "../infra/cursor/session.ts";
@@ -110,7 +112,14 @@ describe("Cursor bridge wiring", () => {
       expect(sdk.calls[0]?.options).toMatchObject({
         apiKey: fake.state.key,
         teamId: 7,
-        tools: ["read", "grep", "glob", "ls"],
+        tools: [
+          "read",
+          "grep",
+          "glob",
+          "ls",
+          "get_mcp_tools_tool_call",
+          "mcp_tool_call",
+        ],
         local: { cwd: dir, settingSources: ["team", "mdm"], autoReview: false },
       });
       expect(
@@ -187,6 +196,226 @@ describe("Cursor bridge wiring", () => {
         sdk.calls[5]?.text?.match(/Synthetic workspace instructions/g),
       ).toHaveLength(1);
     } finally {
+      rig.close();
+    }
+  });
+
+  test("accepts a delegated first turn and returns a message through the Cursor tools", async () => {
+    const calls: {
+      threadId: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+    }[] = [];
+    let rig!: Awaited<ReturnType<typeof fixture>>;
+    const request: ServerRequest = async (_method, value, options) => {
+      const entry = value as {
+        threadId: string;
+        tool: string;
+        arguments: Record<string, unknown>;
+      };
+      options.guardWrite?.(() => {});
+      calls.push(entry);
+      if (entry.tool === "create_thread") {
+        await rig.send({
+          id: 70,
+          method: "turn/start",
+          params: {
+            threadId: "worker",
+            model: "cursor-model",
+            cwd: rig.dir,
+            input: [],
+            toolOutput: {
+              name: "create_thread",
+              namespace: "codex_app",
+              output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+            },
+          },
+        });
+        return Result.ok({
+          content: [{ type: "text", text: "created" }],
+          structuredContent: { threadId: "provisional" },
+        });
+      }
+
+      return Result.ok({ content: [{ type: "text", text: "delivered" }] });
+    };
+
+    rig = await fixture("default", request);
+    const release = Promise.withResolvers<void>();
+    try {
+      rig.sdk.state.wait = () => release.promise;
+      await rig.open("worker", 69);
+      const created = JSON.parse(
+        await rig.gateway.handle(
+          JSON.stringify({
+            version: 1,
+            threadId: "parent",
+            tool: "create_thread",
+            arguments: { prompt: "Perform work", model: "cursor-model" },
+          }),
+        ),
+      );
+      expect(created).toMatchObject({
+        outcome: "done",
+        threadId: "worker",
+        model: "cursor-model",
+      });
+      await until(() =>
+        rig.sdk.calls.some((call) => call.operation === "send"),
+      );
+      expect(
+        rig.sdk.calls.find((call) => call.operation === "send")?.text,
+      ).toContain("<source_thread_id>parent</source_thread_id>");
+      expect(JSON.stringify(rig.sent)).toContain("functionCallOutput");
+      const options = rig.sdk.calls.find(
+        (call) => call.operation === "create",
+      )?.options;
+      const tools = options?.local?.customTools;
+      if (!tools?.send_message_to_thread || !tools.current_thread_id)
+        return expect.unreachable("Cursor tools missing");
+      expect(await tools.current_thread_id.execute({}, {})).toBe("worker");
+      const reply = tools.send_message_to_thread.execute(
+        { threadId: "parent", prompt: "finished" },
+        {},
+      );
+      await until(() =>
+        rig.sent.some(
+          (message) =>
+            "method" in message &&
+            message.method === "item/tool/requestUserInput",
+        ),
+      );
+      const question = rig.sent.find(
+        (message) =>
+          "method" in message &&
+          message.method === "item/tool/requestUserInput",
+      ) as { id: string };
+      await rig.send({
+        id: question.id,
+        result: { answers: { approval: { answers: ["Allow"] } } },
+      });
+      expect(JSON.parse((await reply) as string).outcome).toBe("done");
+      expect(calls.at(-1)).toMatchObject({
+        threadId: "worker",
+        tool: "send_message_to_thread",
+        arguments: { threadId: "parent", prompt: "finished" },
+      });
+      release.resolve();
+      await until(() => completed(rig.sent) === 1);
+      expect(
+        JSON.parse(
+          (await tools.send_message_to_thread.execute(
+            { threadId: "parent", prompt: "late" },
+            {},
+          )) as string,
+        ).outcome,
+      ).toBe("not_sent");
+    } finally {
+      release.resolve();
+      rig.close();
+    }
+  });
+
+  test("delivers concurrent autonomous events with the correct caller and blocks unknown and stale delivery", async () => {
+    const forwarded: {
+      threadId: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+    }[] = [];
+    let loseAnswer = false;
+    const request: ServerRequest = async (method, value, options) => {
+      if (method !== "mcpServer/tool/call") return Result.ok({});
+      let delivered = false;
+      const write = () => {
+        delivered = true;
+        forwarded.push(value as (typeof forwarded)[number]);
+      };
+
+      if (options.guardWrite) options.guardWrite(write);
+      else write();
+      if (!delivered)
+        return Result.err({
+          _tag: "ServerRequestNotSent",
+          message: "not sent",
+        } as never);
+      if (loseAnswer)
+        return Result.err({
+          _tag: "ServerRequestUnanswered",
+          message: "unknown",
+        } as never);
+      return Result.ok({ content: [{ type: "text", text: "delivered" }] });
+    };
+
+    const rig = await fixture("default", request, true);
+    const release = Promise.withResolvers<void>();
+    try {
+      const path = join(rig.dir, "threads.json");
+      const grant = lifecycle(path, "start", "parent", {
+        purpose: "test",
+        scope: "test",
+        repositories: ["demo"],
+      });
+      if (!("value" in grant)) return expect.unreachable("grant unavailable");
+      const generation = (grant.value as { generation: string }).generation;
+      for (const sourceThreadId of ["worker-a", "worker-b"])
+        expect(
+          lifecycle(path, "bind", "parent", { generation, sourceThreadId }),
+        ).toHaveProperty("value");
+      rig.sdk.state.wait = () => release.promise;
+      await rig.open("worker-a", 80);
+      await rig.open("worker-b", 81);
+      await rig.send(turn(82, "worker-a", "work"));
+      await rig.send(turn(83, "worker-b", "work"));
+      await until(
+        () =>
+          rig.sdk.calls.filter((call) => call.operation === "send").length ===
+          2,
+      );
+      const providers = rig.sdk.calls
+        .filter((call) => call.operation === "create")
+        .map((call) => call.options?.local?.customTools);
+      if (!providers[0]?.autonomy_event || !providers[1]?.autonomy_event)
+        return expect.unreachable("autonomy tools missing");
+      const input = {
+        threadId: "parent",
+        generation,
+        eventId: "event-a",
+        prompt: "result",
+      };
+      const answers = await Promise.all([
+        providers[0].autonomy_event.execute(input, {}),
+        providers[1].autonomy_event.execute(
+          { ...input, eventId: "event-b" },
+          {},
+        ),
+      ]);
+      expect(
+        answers.map((answer) => JSON.parse(answer as string).outcome),
+      ).toEqual(["done", "done"]);
+      expect(forwarded.map((entry) => entry.threadId).sort()).toEqual([
+        "worker-a",
+        "worker-b",
+      ]);
+      loseAnswer = true;
+      const unknown = await providers[0].autonomy_event.execute(
+        { ...input, eventId: "unknown" },
+        {},
+      );
+      expect(JSON.parse(unknown as string).outcome).toBe("unknown");
+      const afterUnknown = await providers[0].autonomy_event.execute(
+        { ...input, eventId: "after-unknown" },
+        {},
+      );
+      expect(JSON.parse(afterUnknown as string).outcome).toBe("not_sent");
+      lifecycle(path, "stop", "parent", { generation });
+      const stale = await providers[1].autonomy_event.execute(
+        { ...input, eventId: "stale" },
+        {},
+      );
+      expect(JSON.parse(stale as string).outcome).toBe("rejected");
+      expect(forwarded).toHaveLength(3);
+    } finally {
+      release.resolve();
       rig.close();
     }
   });
@@ -349,7 +578,11 @@ describe("Cursor bridge wiring", () => {
   });
 });
 
-const fixture = async (permissionMode: "default" | "auto" = "auto") => {
+const fixture = async (
+  permissionMode: "default" | "auto" = "auto",
+  request?: ServerRequest,
+  autonomy = false,
+) => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
   dirs.push(dir);
   const skillDir = join(dir, "skills", "demo");
@@ -379,9 +612,10 @@ const fixture = async (permissionMode: "default" | "auto" = "auto") => {
   const threads = connectClaudeThreads({
     store,
     permissionMode,
+    ...(autonomy && { autonomyStatePath: join(dir, "threads.json") }),
     cursor: { session, agents, models: () => modelList.value.models },
     cloudLinks: createMemoryCloudLinks(),
-    request: async () => Result.ok({}),
+    request: request ?? (async () => Result.ok({})),
     startSession: async () =>
       expect.unreachable("Cursor must not run on Claude"),
     findSession: async () => Result.ok(false),
@@ -431,6 +665,7 @@ const fixture = async (permissionMode: "default" | "auto" = "auto") => {
     open,
     store,
     skillPath,
+    gateway: threads.callGateway,
     close: threads.closeAll,
   };
 };
