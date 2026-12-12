@@ -158,7 +158,7 @@ export const connectClaudeThreads = ({
       : createProjectedReadState({
           path: autonomyStatePath,
           send,
-          isProjected: threads.isClaudeThread,
+          isProjected: threads.isBridgeThread,
         });
   const appThreads = createThreadRequests(request);
   const subagents = createSubagents({ send });
