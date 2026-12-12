@@ -27,6 +27,7 @@ export const fakeCursorAgent = () => {
     wait?: () => Promise<void>;
     beforeSend?: () => Promise<void>;
     sendFails: boolean;
+    runError?: { code?: string; message: string };
     cancelled: boolean;
   } = { messages: [], deltas: [], sendFails: false, cancelled: false };
   const store = {
@@ -57,7 +58,12 @@ export const fakeCursorAgent = () => {
             await state.wait?.();
             return {
               id: "run",
-              status: state.cancelled ? "cancelled" : "finished",
+              status: state.cancelled
+                ? "cancelled"
+                : state.runError
+                  ? "error"
+                  : "finished",
+              ...(state.runError && { error: state.runError }),
               model: { id: "model" },
               ...(state.usage && { usage: state.usage }),
             };

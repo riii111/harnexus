@@ -23,162 +23,80 @@ afterEach(async () => {
 });
 
 describe("Cursor bridge wiring", () => {
-  test("routes a text turn and a resumed turn through the fake SDK", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
-    dirs.push(dir);
-    const skillDir = join(dir, "skills", "demo");
-    await mkdir(skillDir, { recursive: true });
-    const skillPath = join(skillDir, "SKILL.md");
-    await writeFile(skillPath, "Synthetic skill instructions\n");
-    const fake = fakeCursor();
-    fake.state.models = [{ id: "model", displayName: "Cursor model" }];
-    const session = cursorSession({
-      env: { XDG_CONFIG_HOME: dir },
-      loadSdk: fake.loadSdk,
-    });
-    expect((await session.login(7)).isOk()).toBe(true);
-    const modelList = await session.models();
-    if (modelList.isErr()) return expect.unreachable("catalog missing");
-    const sdk = fakeCursorAgent();
-    sdk.state.deltas = ["Synthetic ", "answer"];
-    sdk.state.messages = [
-      {
-        type: "thinking",
-        agent_id: "local-agent",
-        run_id: "run",
-        text: "private thinking",
-      },
-      {
-        type: "summary",
-        agent_id: "local-agent",
-        run_id: "run",
-        status: "error",
-      },
-      {
-        type: "tool_call",
-        agent_id: "local-agent",
-        run_id: "run",
-        call_id: "call-1",
-        name: "read",
-        status: "running",
-        args: { secret: "hidden args" },
-      },
-      {
-        type: "tool_call",
-        agent_id: "local-agent",
-        run_id: "run",
-        call_id: "call-1",
-        name: "read",
-        status: "completed",
-        result: { secret: "hidden result" },
-      },
-      {
-        type: "assistant",
-        agent_id: "local-agent",
-        run_id: "run",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "Synthetic " }],
-        },
-      },
-      {
-        type: "assistant",
-        agent_id: "local-agent",
-        run_id: "run",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "answer" }],
-        },
-      },
-    ];
-    sdk.state.usage = {
-      inputTokens: 8,
-      outputTokens: 5,
-      cacheReadTokens: 2,
-      cacheWriteTokens: 1,
-      totalTokens: 13,
-      reasoningTokens: 2,
-    };
-    const agents = createCursorAgents({
-      stateRoot: join(dir, "cursor"),
-      workspaceRef: dir,
-      load: sdk.load,
-    });
-    const opened = await openThreadStore(join(dir, "threads.json"));
-    if (opened.isErr()) return expect.unreachable("store unavailable");
-    const sent: object[] = [];
-    const catalog = createModelCatalog();
-    const threads = connectClaudeThreads({
-      store: opened.value,
-      cursor: { session, agents, models: () => modelList.value.models },
-      cloudLinks: createMemoryCloudLinks(),
-      request: async () => Result.ok({}),
-      startSession: async () =>
-        expect.unreachable("Cursor must not run on Claude"),
-      findSession: async () => Result.ok(false),
-      listConversations: async () => Result.ok([]),
-      lastRecordOf: async () => Result.ok(null),
-      readSession: async () => Result.ok([]),
-      readSubagents: async () => Result.ok([]),
-      effortRule: (model, picked) =>
-        model.startsWith("cursor-")
-          ? picked
-          : effortRule({}, catalog.effortsOf)(model, picked),
-      claudeModels: catalog.models,
-      codexHome: dir,
-      cronRecord: createMemoryCronRecord(),
-      send: (message) => sent.push(message),
-      log: () => {},
-    });
-    const send = (message: object) =>
-      threads.router.fromApp(Buffer.from(`${JSON.stringify(message)}\n`));
+  test("displays streamed fragments once and resumes with the same conversation", async () => {
+    const rig = await fixture();
     try {
-      await send({ id: 10, method: "model/list", params: {} });
-      await threads.router.fromServer(
-        Buffer.from(
-          `${JSON.stringify({ id: 10, result: { data: [{ id: "gpt" }], nextCursor: null } })}\n`,
-        ),
-      );
-      const start = await send({
-        id: 1,
-        method: "thread/start",
-        params: { cwd: dir, model: "cursor-model" },
-      });
+      const { dir, fake, sdk, sent, send, open, store, skillPath } = rig;
+      sdk.state.deltas = ["Synthetic ", "answer"];
+      sdk.state.messages = [
+        {
+          type: "thinking",
+          agent_id: "local-agent",
+          run_id: "run",
+          text: "private thinking",
+        },
+        {
+          type: "summary",
+          agent_id: "local-agent",
+          run_id: "run",
+          status: "error",
+        },
+        {
+          type: "tool_call",
+          agent_id: "local-agent",
+          run_id: "run",
+          call_id: "call-1",
+          name: "read",
+          status: "running",
+          args: { secret: "hidden args" },
+        },
+        {
+          type: "tool_call",
+          agent_id: "local-agent",
+          run_id: "run",
+          call_id: "call-1",
+          name: "read",
+          status: "completed",
+          result: { secret: "hidden result" },
+        },
+        {
+          type: "assistant",
+          agent_id: "local-agent",
+          run_id: "run",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Synthetic " }],
+          },
+        },
+        {
+          type: "assistant",
+          agent_id: "local-agent",
+          run_id: "run",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "answer" }],
+          },
+        },
+      ];
+      sdk.state.usage = {
+        inputTokens: 8,
+        outputTokens: 5,
+        cacheReadTokens: 2,
+        cacheWriteTokens: 1,
+        totalTokens: 13,
+        reasoningTokens: 2,
+      };
+      await open("thread", 1);
       expect(
-        start && JSON.parse(start.toString()).params.model,
-      ).toBeUndefined();
-      const answer = await threads.router.fromServer(
-        Buffer.from(
-          `${JSON.stringify({ id: 1, result: { thread: { id: "thread", cwd: dir, model: "gpt" }, cwd: dir, model: "gpt" } })}\n`,
-        ),
-      );
-      expect(JSON.parse(answer.toString()).result.model).toBe("cursor-model");
-      expect(
-        await send({
-          id: 2,
-          method: "turn/start",
-          params: {
-            threadId: "thread",
+        await send(
+          turn(2, "thread", `Use [$demo](${skillPath})`, {
             model: "cursor-model",
             effort: "medium",
             cwd: dir,
-            input: [
-              {
-                type: "text",
-                text: `Use [$demo](${skillPath})`,
-                text_elements: [],
-              },
-            ],
-          },
-        }),
+          }),
+        ),
       ).toBeNull();
-      await until(
-        () =>
-          sent.filter(
-            (message) =>
-              "method" in message && message.method === "turn/completed",
-          ).length === 1,
-      );
+      await until(() => completed(sent) === 1);
       expect(sdk.calls.map((call) => call.operation)).toEqual([
         "create",
         "send",
@@ -196,7 +114,12 @@ describe("Cursor bridge wiring", () => {
       ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain('"totalTokens":13');
       expect(JSON.stringify(sent)).toContain('"reasoningOutputTokens":2');
-      expect(JSON.stringify(sent)).toContain("Synthetic answer");
+      expect(JSON.stringify(sent)).toContain(
+        "actual model used by Cursor is unknown",
+      );
+      expect(JSON.stringify(sent)).not.toContain("private thinking");
+      expect(JSON.stringify(sent)).not.toContain("hidden args");
+      expect(JSON.stringify(sent)).not.toContain("hidden result");
       expect(
         sent.filter(
           (message) =>
@@ -232,12 +155,6 @@ describe("Cursor bridge wiring", () => {
             : [],
         ),
       ).toEqual(["Synthetic answer"]);
-      expect(JSON.stringify(sent)).not.toContain("private thinking");
-      expect(JSON.stringify(sent)).not.toContain("hidden args");
-      expect(JSON.stringify(sent)).not.toContain("hidden result");
-      expect(JSON.stringify(sent)).toContain(
-        "actual model used by Cursor is unknown",
-      );
       expect(
         sent.filter(
           (message) =>
@@ -245,23 +162,9 @@ describe("Cursor bridge wiring", () => {
             message.method === "thread/tokenUsage/updated",
         ),
       ).toHaveLength(1);
-      expect(
-        await send({
-          id: 3,
-          method: "turn/start",
-          params: {
-            threadId: "thread",
-            input: [{ type: "text", text: "follow up", text_elements: [] }],
-          },
-        }),
-      ).toBeNull();
-      await until(
-        () =>
-          sent.filter(
-            (message) =>
-              "method" in message && message.method === "turn/completed",
-          ).length === 2,
-      );
+      expect(store.get("thread")?.cursor?.agentId).toBe("local-agent");
+      expect(await send(turn(3, "thread", "follow up"))).toBeNull();
+      await until(() => completed(sent) === 2);
       expect(sdk.calls.map((call) => call.operation)).toEqual([
         "create",
         "send",
@@ -272,17 +175,17 @@ describe("Cursor bridge wiring", () => {
         "wait",
         "close",
       ]);
+    } finally {
+      rig.close();
+    }
+  });
 
-      await send({
-        id: 20,
-        method: "thread/start",
-        params: { cwd: dir, model: "cursor-model" },
-      });
-      await threads.router.fromServer(
-        Buffer.from(
-          `${JSON.stringify({ id: 20, result: { thread: { id: "thread-2", cwd: dir, model: "gpt" }, cwd: dir, model: "gpt" } })}\n`,
-        ),
-      );
+  test("runs two threads while their identity checks and runs overlap", async () => {
+    const rig = await fixture();
+    try {
+      const { fake, sdk, sent, send, open } = rig;
+      await open("thread", 1);
+      await open("thread-2", 2);
       const bothChecking = Promise.withResolvers<void>();
       const releaseChecks = Promise.withResolvers<void>();
       const releaseRuns = Promise.withResolvers<void>();
@@ -296,22 +199,8 @@ describe("Cursor bridge wiring", () => {
       };
 
       sdk.state.wait = () => releaseRuns.promise;
-      await send({
-        id: 21,
-        method: "turn/start",
-        params: {
-          threadId: "thread",
-          input: [{ type: "text", text: "concurrent one", text_elements: [] }],
-        },
-      });
-      await send({
-        id: 22,
-        method: "turn/start",
-        params: {
-          threadId: "thread-2",
-          input: [{ type: "text", text: "concurrent two", text_elements: [] }],
-        },
-      });
+      expect(await send(turn(21, "thread", "one"))).toBeNull();
+      expect(await send(turn(22, "thread-2", "two"))).toBeNull();
       const overlapped = await Promise.race([
         bothChecking.promise.then(() => true),
         Bun.sleep(2000).then(() => false),
@@ -320,76 +209,238 @@ describe("Cursor bridge wiring", () => {
       expect(overlapped).toBe(true);
       await until(
         () =>
-          sdk.calls.filter((call) => call.operation === "send").length === 4,
+          sdk.calls.filter((call) => call.operation === "send").length === 2,
       );
-      expect(
-        sent.filter(
-          (message) =>
-            "method" in message && message.method === "turn/completed",
-        ),
-      ).toHaveLength(2);
+      expect(completed(sent)).toBe(0);
       releaseRuns.resolve();
-      await until(
-        () =>
-          sent.filter(
-            (message) =>
-              "method" in message && message.method === "turn/completed",
-          ).length === 4,
-      );
+      await until(() => completed(sent) === 2);
+    } finally {
+      rig.close();
+    }
+  });
+
+  test("refuses manual recovery before sending after an unknown outcome", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
       sdk.state.sendFails = true;
-      await send({
-        id: 30,
-        method: "turn/start",
-        params: {
-          threadId: "thread",
-          clientUserMessageId: "unknown-1",
-          turnTrigger: "composer",
-          input: [{ type: "text", text: "may have sent", text_elements: [] }],
-        },
-      });
-      await until(
-        () => opened.value.get("thread")?.runState === "outcomeUnknown",
-      );
-      const sendsBeforeRecovery = sdk.calls.filter(
-        (call) => call.operation === "send",
-      ).length;
+      expect(
+        await send(
+          turn(30, "thread", "may have sent", {
+            clientUserMessageId: "unknown-1",
+            turnTrigger: "composer",
+          }),
+        ),
+      ).toBeNull();
+      await until(() => store.get("thread")?.runState === "outcomeUnknown");
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
       sdk.state.sendFails = false;
-      await send({
-        id: 31,
-        method: "turn/start",
-        params: {
-          threadId: "thread",
-          clientUserMessageId: "recovery-1",
-          turnTrigger: "composer",
-          input: [{ type: "text", text: "manual recovery", text_elements: [] }],
-        },
-      });
-      await until(() =>
-        sent.some((message) => "id" in message && message.id === 31),
-      );
+      expect(
+        await send(
+          turn(31, "thread", "manual recovery", {
+            clientUserMessageId: "recovery-1",
+            turnTrigger: "composer",
+          }),
+        ),
+      ).toBeNull();
       await until(
         () =>
-          sent.filter(
-            (message) =>
-              "method" in message && message.method === "turn/completed",
-          ).length === 6,
-      );
-      await until(
-        () => opened.value.get("thread")?.runState === "outcomeUnknown",
+          completed(sent) === 2 &&
+          store.get("thread")?.runState === "outcomeUnknown",
       );
       expect(
         sdk.calls.filter((call) => call.operation === "send"),
-      ).toHaveLength(sendsBeforeRecovery);
-      expect(opened.value.get("thread")?.runState).toBe("outcomeUnknown");
+      ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain(
         "Cursor recovery is not available yet",
       );
     } finally {
-      threads.closeAll();
+      rig.close();
+    }
+  });
+
+  test("keeps a disconnected run unknown and refuses a later ordinary message", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
+      sdk.state.runError = {
+        code: "unavailable",
+        message: "synthetic disconnect",
+      };
+      expect(
+        await send(
+          turn(40, "thread", "request", {
+            clientUserMessageId: "disconnect-1",
+          }),
+        ),
+      ).toBeNull();
+      await until(() => store.get("thread")?.runState === "outcomeUnknown");
+      expect(completed(sent)).toBe(1);
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      expect(
+        await send(
+          turn(41, "thread", "later", { clientUserMessageId: "later-1" }),
+        ),
+      ).toBeNull();
+      await until(() =>
+        sent.some((message) => "id" in message && message.id === 41),
+      );
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      expect(store.get("thread")?.runState).toBe("outcomeUnknown");
+    } finally {
+      rig.close();
+    }
+  });
+
+  test("clears the running marker for a documented terminal limit failure", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
+      sdk.state.runError = {
+        code: "run_limit_reached",
+        message: "synthetic limit",
+      };
+      expect(
+        await send(
+          turn(50, "thread", "request", { clientUserMessageId: "limit-1" }),
+        ),
+      ).toBeNull();
+      await until(
+        () => completed(sent) === 1 && store.get("thread")?.runState === "idle",
+      );
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(1);
+      delete sdk.state.runError;
+      expect(
+        await send(
+          turn(51, "thread", "next", { clientUserMessageId: "limit-2" }),
+        ),
+      ).toBeNull();
+      await until(
+        () => completed(sent) === 2 && store.get("thread")?.runState === "idle",
+      );
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(2);
+    } finally {
+      rig.close();
     }
   });
 });
 
+const fixture = async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
+  dirs.push(dir);
+  const skillDir = join(dir, "skills", "demo");
+  await mkdir(skillDir, { recursive: true });
+  const skillPath = join(skillDir, "SKILL.md");
+  await writeFile(skillPath, "Synthetic skill instructions\n");
+  const fake = fakeCursor();
+  fake.state.models = [{ id: "model", displayName: "Cursor model" }];
+  const session = cursorSession({
+    env: { XDG_CONFIG_HOME: dir },
+    loadSdk: fake.loadSdk,
+  });
+  expect((await session.login(7)).isOk()).toBe(true);
+  const modelList = await session.models();
+  if (modelList.isErr()) return expect.unreachable("catalog missing");
+  const sdk = fakeCursorAgent();
+  const agents = createCursorAgents({
+    stateRoot: join(dir, "cursor"),
+    workspaceRef: dir,
+    load: sdk.load,
+  });
+  const opened = await openThreadStore(join(dir, "threads.json"));
+  if (opened.isErr()) return expect.unreachable("store unavailable");
+  const store = opened.value;
+  const sent: object[] = [];
+  const catalog = createModelCatalog();
+  const threads = connectClaudeThreads({
+    store,
+    cursor: { session, agents, models: () => modelList.value.models },
+    cloudLinks: createMemoryCloudLinks(),
+    request: async () => Result.ok({}),
+    startSession: async () =>
+      expect.unreachable("Cursor must not run on Claude"),
+    findSession: async () => Result.ok(false),
+    listConversations: async () => Result.ok([]),
+    lastRecordOf: async () => Result.ok(null),
+    readSession: async () => Result.ok([]),
+    readSubagents: async () => Result.ok([]),
+    effortRule: (model, picked) =>
+      model.startsWith("cursor-")
+        ? picked
+        : effortRule({}, catalog.effortsOf)(model, picked),
+    claudeModels: catalog.models,
+    codexHome: dir,
+    cronRecord: createMemoryCronRecord(),
+    send: (message) => sent.push(message),
+    log: () => {},
+  });
+  const send = (message: object) =>
+    threads.router.fromApp(Buffer.from(`${JSON.stringify(message)}\n`));
+  await send({ id: 10, method: "model/list", params: {} });
+  await threads.router.fromServer(
+    Buffer.from(
+      `${JSON.stringify({ id: 10, result: { data: [{ id: "gpt" }], nextCursor: null } })}\n`,
+    ),
+  );
+  const open = async (threadId: string, id: number) => {
+    const start = await send({
+      id,
+      method: "thread/start",
+      params: { cwd: dir, model: "cursor-model" },
+    });
+    expect(start && JSON.parse(start.toString()).params.model).toBeUndefined();
+    const response = await threads.router.fromServer(
+      Buffer.from(
+        `${JSON.stringify({ id, result: { thread: { id: threadId, cwd: dir, model: "gpt" }, cwd: dir, model: "gpt" } })}\n`,
+      ),
+    );
+    expect(JSON.parse(response.toString()).result.model).toBe("cursor-model");
+  };
+
+  return {
+    dir,
+    fake,
+    sdk,
+    sent,
+    send,
+    open,
+    store,
+    skillPath,
+    close: threads.closeAll,
+  };
+};
+
+const turn = (
+  id: number,
+  threadId: string,
+  text: string,
+  extra: object = {},
+) => ({
+  id,
+  method: "turn/start",
+  params: {
+    threadId,
+    input: [{ type: "text", text, text_elements: [] }],
+    ...extra,
+  },
+});
+const completed = (sent: object[]) =>
+  sent.filter(
+    (message) => "method" in message && message.method === "turn/completed",
+  ).length;
 const until = async (condition: () => boolean) => {
   for (let tries = 0; !condition(); tries++) {
     if (tries > 1000) return expect.unreachable("turn did not complete");

@@ -372,7 +372,17 @@ export const createCursorRuntime = <Tag extends string>(
         turn.finish({ status: "interrupted" }, null);
       else if (result.status === "finished")
         turn.finish({ status: "completed" }, null);
-      else fail(turn, "The Cursor run failed.");
+      else {
+        if (!isKnownTerminalFailure(result.error?.code)) {
+          turn.markOutcomeUnknown();
+          fail(
+            turn,
+            "The Cursor result is unknown; check it before continuing.",
+          );
+        } else {
+          fail(turn, "The Cursor run failed.");
+        }
+      }
     } finally {
       if (live.get(turn.threadId) === held) live.delete(turn.threadId);
       if (agent !== null) await closeCursor(agent);
@@ -399,6 +409,11 @@ export const createCursorRuntime = <Tag extends string>(
     },
   };
 };
+
+const isKnownTerminalFailure = (code: string | undefined) =>
+  code === "run_limit_reached" ||
+  code === "structured_output_not_json" ||
+  code === "structured_output_schema_mismatch";
 
 const reportUsage = (
   turn: { threadId: string; turnId: string },
