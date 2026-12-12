@@ -24,7 +24,7 @@ afterEach(async () => {
 
 describe("Cursor bridge wiring", () => {
   test("displays streamed fragments once and resumes with the same conversation", async () => {
-    const rig = await fixture();
+    const rig = await fixture("default");
     try {
       const { dir, fake, sdk, sent, send, open, store, skillPath } = rig;
       await writeFile(
@@ -111,7 +111,7 @@ describe("Cursor bridge wiring", () => {
         apiKey: fake.state.key,
         teamId: 7,
         tools: ["read", "grep", "glob", "ls"],
-        local: { cwd: dir, settingSources: ["team", "mdm"] },
+        local: { cwd: dir, settingSources: ["team", "mdm"], autoReview: false },
       });
       expect(
         sdk.calls[1]?.text?.match(/Synthetic skill instructions/g),
@@ -182,6 +182,7 @@ describe("Cursor bridge wiring", () => {
         "wait",
         "close",
       ]);
+      expect(sdk.calls[4]?.options?.local?.autoReview).toBe(false);
       expect(
         sdk.calls[5]?.text?.match(/Synthetic workspace instructions/g),
       ).toHaveLength(1);
@@ -348,7 +349,7 @@ describe("Cursor bridge wiring", () => {
   });
 });
 
-const fixture = async () => {
+const fixture = async (permissionMode: "default" | "auto" = "auto") => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
   dirs.push(dir);
   const skillDir = join(dir, "skills", "demo");
@@ -377,6 +378,7 @@ const fixture = async () => {
   const catalog = createModelCatalog();
   const threads = connectClaudeThreads({
     store,
+    permissionMode,
     cursor: { session, agents, models: () => modelList.value.models },
     cloudLinks: createMemoryCloudLinks(),
     request: async () => Result.ok({}),

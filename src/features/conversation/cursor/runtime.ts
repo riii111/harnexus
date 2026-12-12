@@ -175,7 +175,6 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const mode = turn.input.permissionMode === "plan" ? "plan" : "agent";
       const approval = cursorApprovals({
         turn: {
           ...turn,
@@ -193,6 +192,7 @@ export const createCursorRuntime = <Tag extends string>(
         cwd: turn.record.worktree,
         signal: held.abort.signal,
       });
+      const mode = approval.mode;
       const opened = await agents.open({
         credentials: options,
         model: selected.selection,
