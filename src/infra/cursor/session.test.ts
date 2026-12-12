@@ -1,0 +1,172 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { cursorSession } from "./session.ts";
+import { fakeCursor } from "./testing/fake-cursor.ts";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  );
+});
+
+const fixture = async (env: Record<string, string> = {}) => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-session-"));
+  dirs.push(dir);
+  const fake = fakeCursor();
+  const session = cursorSession({
+    env: { XDG_CONFIG_HOME: dir, ...env },
+    loadSdk: fake.loadSdk,
+  });
+  return { dir, fake, session };
+};
+
+describe("cursorSession", () => {
+  test("makes no SDK calls without a dedicated login", async () => {
+    const { session, fake } = await fixture({ CURSOR_API_KEY: "another-key" });
+    const result = await session.models();
+    expect(result.isErr() && result.error.kind).toBe("logged_out");
+    expect(fake.calls).toEqual([]);
+  });
+
+  test("uses the dedicated key and selected team for identity and catalog", async () => {
+    const { session, fake, dir } = await fixture({
+      CURSOR_API_KEY: "another-key",
+      GROK_BUILD_API_KEY: "different-key",
+    });
+    fake.state.models = [{ id: "new-family", displayName: "New" }];
+    expect((await session.login(123)).isOk()).toBe(true);
+    const result = await session.models();
+    expect(result.isOk() && result.value.models[0]?.selection).toEqual({
+      id: "new-family",
+    });
+    expect(fake.calls).toEqual([
+      { operation: "login" },
+      { operation: "me", apiKey: fake.state.key, teamId: 123 },
+      { operation: "models", apiKey: fake.state.key, teamId: 123 },
+    ]);
+    expect(
+      await readFile(join(dir, "harnexus", "cursor.json"), "utf8"),
+    ).not.toContain(fake.state.key);
+  });
+
+  test("rejects an unrecognized catalog shape", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(null)).isOk()).toBe(true);
+    fake.state.models = [
+      { id: "model", displayName: null as unknown as string },
+    ];
+    const result = await session.models();
+    expect(result.isErr() && result.error.kind).toBe("sdk");
+  });
+
+  test("a failed re-login cannot pair the old key with a new team", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    fake.state.loginFails = true;
+    expect((await session.login(2)).isErr()).toBe(true);
+    expect((await session.models()).isErr()).toBe(true);
+    expect(fake.calls.map((call) => call.operation)).toEqual([
+      "login",
+      "login",
+    ]);
+  });
+
+  test("logout and a login without a team clear the previous team", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    expect((await session.logout()).isOk()).toBe(true);
+    expect((await session.models()).isErr()).toBe(true);
+    expect((await session.login(null)).isOk()).toBe(true);
+    expect((await session.models()).isOk()).toBe(true);
+    expect(fake.calls.at(-1)).toEqual({
+      operation: "models",
+      apiKey: fake.state.key,
+    });
+  });
+
+  test("refuses a key whose settings no longer match", async () => {
+    const { session, fake, dir } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const path = join(dir, "harnexus", "cursor-auth.json");
+    const stored = fake.stores.get(path);
+    expect(stored).toBeDefined();
+    if (stored) fake.stores.set(path, { ...stored, apiKey: "different-key" });
+    expect((await session.models()).isErr()).toBe(true);
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login"]);
+  });
+
+  test("rejects expired credentials before catalog calls", async () => {
+    const { session, fake, dir } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const path = join(dir, "harnexus", "cursor-auth.json");
+    const stored = fake.stores.get(path);
+    expect(stored).toBeDefined();
+    if (stored)
+      fake.stores.set(path, { ...stored, apiKeyExpiresAtMs: Date.now() - 1 });
+    const result = await session.models();
+    expect(result.isErr() && result.error.kind).toBe("logged_out");
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login"]);
+  });
+
+  test("rejects a team changed independently of the login", async () => {
+    const { session, fake, dir } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const path = join(dir, "harnexus", "cursor.json");
+    const settings = JSON.parse(await readFile(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    await writeFile(path, JSON.stringify({ ...settings, teamId: 2 }));
+    expect((await session.models()).isErr()).toBe(true);
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login"]);
+  });
+
+  test("rejects inconsistent settings before calling the SDK", async () => {
+    const { session, fake, dir } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    await writeFile(join(dir, "harnexus", "cursor.json"), "{}");
+    expect((await session.models()).isErr()).toBe(true);
+    expect(fake.calls.map((call) => call.operation)).toEqual(["login"]);
+  });
+
+  test.each([
+    { name: "backend", env: { CURSOR_BACKEND_URL: "https://example.invalid" } },
+    { name: "website", env: { CURSOR_WEBSITE_URL: "https://example.invalid" } },
+    {
+      name: "API base",
+      env: { CURSOR_API_BASE_URL: "https://example.invalid" },
+    },
+  ])("rejects an overridden $name before login", async ({ env }) => {
+    const { session, fake } = await fixture(env);
+    expect((await session.login(null)).isErr()).toBe(true);
+    expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("official Cursor credential store", () => {
+  test("loads and clears synthetic credentials without authentication", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cursor-sdk-store-"));
+    dirs.push(dir);
+    const { Cursor, FileCredentialStore } = await import("@cursor/sdk");
+    const store = new FileCredentialStore(join(dir, "auth.json"));
+    expect(await Cursor.auth.status({ store })).toEqual({
+      status: "logged-out",
+    });
+    await store.save({
+      version: 1,
+      backendUrl: "https://api2.cursor.sh",
+      apiKey: "synthetic-key",
+      createdAtMs: Date.now(),
+      apiKeyExpiresAtMs: Date.now() + 60000,
+    });
+    expect((await Cursor.auth.status({ store })).status).toBe("logged-in");
+    await Cursor.auth.logout({ store });
+    expect(await Cursor.auth.status({ store })).toEqual({
+      status: "logged-out",
+    });
+  });
+});
