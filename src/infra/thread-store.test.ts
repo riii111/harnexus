@@ -30,8 +30,12 @@ afterEach(async () => {
 describe("openThreadStore", () => {
   test("restores a Cursor binding and prevents another thread from taking it", async () => {
     const store = await openStore();
-    await store.register(ENTRY);
-    await store.register({ ...ENTRY, threadId: "thread-2" });
+    await store.register({ ...ENTRY, model: "cursor-model" });
+    await store.register({
+      ...ENTRY,
+      model: "cursor-model",
+      threadId: "thread-2",
+    });
     const cursor = {
       agentId: "agent-1",
       loginId: "login-1",

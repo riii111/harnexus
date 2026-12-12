@@ -29,6 +29,7 @@ import {
   completeToolItem,
   declineToolItem,
   singleCallOutput,
+  startGenericToolItem,
   startToolItem,
 } from "./tools.view.ts";
 
@@ -214,6 +215,56 @@ export const renderToolRequest = (
   withDraft(state, (draft) => {
     // A permission request can reach the bridge before the message carrying its tool call, and the app's prompt points at the tool's item, so the item starts here; the later tool call is skipped as already started.
     startTool(draft, block, now, closesText);
+  });
+
+export const renderTextDelta = (
+  state: TurnState,
+  text: string,
+  now: number,
+): Rendered =>
+  withDraft(state, (draft) => {
+    if (draft.openBlocks[0] === undefined) startBlock(draft, 0, "text", now);
+    appendBlock(draft, 0, { type: "text_delta", text }, now);
+  });
+
+export const finishTextDelta = (
+  state: TurnState,
+  phase: "commentary" | "final_answer",
+  now: number,
+): Rendered =>
+  withDraft(state, (draft) => {
+    stopBlock(draft, 0, now);
+    flushPending(draft, phase, now);
+  });
+
+export const renderToolProgress = (
+  state: TurnState,
+  call: { id: string; name: string; status: "running" | "completed" | "error" },
+  now: number,
+): Rendered =>
+  withDraft(state, (draft) => {
+    if (draft.tools[call.id] === undefined) {
+      flushPending(draft, "commentary", now);
+      const item = startGenericToolItem(nextItemId(draft), call.name, "Cursor");
+      draft.tools[call.id] = { state: "running", item, startedAtMs: now };
+      itemStarted(draft, item, now);
+    }
+
+    if (call.status === "running") return;
+    const tool = draft.tools[call.id];
+    if (tool?.state !== "running") return;
+    const item = completeToolItem(tool.item, {
+      content: call.status === "error" ? "Tool failed" : null,
+      isError: call.status === "error",
+      declined: false,
+      output: undefined,
+      durationMs: now - tool.startedAtMs,
+    });
+    draft.tools[call.id] =
+      item.status === "failed"
+        ? { state: "failed", item }
+        : { state: "closed" };
+    itemCompleted(draft, item, now);
   });
 
 const withDraft = (

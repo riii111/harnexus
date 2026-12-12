@@ -9,6 +9,7 @@ import {
   type ClaudeLogEvent,
   createClaudeRuntime,
 } from "../features/conversation/claude/runtime.ts";
+import { createCursorRuntime } from "../features/conversation/cursor/runtime.ts";
 import {
   createExternalConversations,
   type ExternalLogEvent,
@@ -53,6 +54,9 @@ import type { readClaudeSubagents } from "../infra/claude/session.ts";
 import type { CloudLinkReservations } from "../infra/cloud-links.ts";
 import type { ServerRequest } from "../infra/codex/server-requests.ts";
 import { createThreadRequests } from "../infra/codex/thread-requests.ts";
+import type { createCursorAgents } from "../infra/cursor/agent.boundary.ts";
+import type { CursorModel } from "../infra/cursor/models.ts";
+import type { cursorSession } from "../infra/cursor/session.ts";
 import {
   type SideChatStore,
   unsavedSideChats,
@@ -84,6 +88,7 @@ export const connectClaudeThreads = ({
   cloudLinks,
   cloudSkills = [],
   external,
+  cursor,
   sideChatStore = unsavedSideChats(),
   send,
   log,
@@ -117,6 +122,11 @@ export const connectClaudeThreads = ({
     adapter: { settings: AdapterSettings; spawn: SpawnAdapter } | null;
     bridgeId: string;
     store: ExternalStateStore;
+  };
+  cursor?: {
+    session: ReturnType<typeof cursorSession>;
+    agents: ReturnType<typeof createCursorAgents>;
+    models: () => readonly CursorModel[];
   };
   // The side chats of Claude threads that the server keeps through a restart and that have sent no message yet.
   sideChatStore?: SideChatStore;
@@ -235,6 +245,7 @@ export const connectClaudeThreads = ({
           call: callGateway.handle,
           isCaller: threads.isSavedClaudeThread,
           holdsConversation: (threadId) =>
+            threads.isCursorThread(threadId) ||
             threads.sessionIdOf(threadId) !== null ||
             threads.cloudOf(threadId) !== null,
           cloudOwner: (sessionId) => store.cloudOwner(sessionId),
@@ -306,11 +317,35 @@ export const connectClaudeThreads = ({
           );
     },
   });
+  const externalRuntime = createExternalRuntime(runtime, conversations);
+  const turnRuntime =
+    cursor === undefined
+      ? externalRuntime
+      : createCursorRuntime(externalRuntime, {
+          session: cursor.session,
+          agents: cursor.agents,
+          store,
+          send,
+          ownsThread: async (threadId) => {
+            if (external === undefined) return true;
+            const state = await external.store.read();
+            return (
+              state !== null &&
+              !state.bindings.some(
+                (binding) => binding.threadId === threadId,
+              ) &&
+              conversations?.isBound(threadId) !== true
+            );
+          },
+        });
   const turns = createTurnController({
     store,
     threads,
-    runtime: createExternalRuntime(runtime, conversations),
-    materializeThread: (threadId) => appThreads.inject(threadId, [THREAD_NOTE]),
+    runtime: turnRuntime,
+    materializeThread: (threadId) =>
+      appThreads.inject(threadId, [
+        threads.isCursorThread(threadId) ? CURSOR_THREAD_NOTE : THREAD_NOTE,
+      ]),
     send: (message) => {
       let historyId: string | undefined;
       if (
@@ -387,6 +422,25 @@ export const connectClaudeThreads = ({
     delegations,
     history,
     claudeModels,
+    ...(cursor !== undefined && {
+      cursorModels: () => {
+        const current = cursor.models();
+        const present = new Set(current.map((model) => model.id));
+        return [
+          ...current,
+          ...store
+            .cursorModelIds()
+            .filter((id) => !present.has(id))
+            .map((id) => ({
+              id,
+              displayName: id,
+              selection: null,
+              efforts: [],
+              unavailable: "retired",
+            })),
+        ];
+      },
+    }),
     effortRule,
     subagents: subagentRequests,
     ...(projectedReadState !== undefined && {
@@ -420,6 +474,17 @@ const THREAD_NOTE = {
     {
       type: "input_text",
       text: "This thread runs on Claude through Harnexus; its conversation is kept in Claude's session record.",
+    },
+  ],
+};
+
+const CURSOR_THREAD_NOTE = {
+  type: "message",
+  role: "developer",
+  content: [
+    {
+      type: "input_text",
+      text: "This thread runs on Cursor through Harnexus; its conversation is kept in Cursor's local session store.",
     },
   ],
 };

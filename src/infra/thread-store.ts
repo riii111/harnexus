@@ -368,6 +368,14 @@ const createThreadStore = (
         .filter((mapping) => mapping.cloud !== undefined && !mapping.archived)
         .map((mapping) => mapping.threadId),
 
+    cursorModelIds: () => [
+      ...new Set(
+        [...mappings.values()]
+          .filter((mapping) => mapping.model.startsWith("cursor-"))
+          .map((mapping) => mapping.model),
+      ),
+    ],
+
     archivedCloudThreadIds: () =>
       [...mappings.values()]
         .filter((mapping) => mapping.cloud !== undefined && mapping.archived)
@@ -651,6 +659,8 @@ const isThreadMapping = (value: unknown): value is ThreadMapping =>
         isPositiveInteger(value.cursor.userId)) &&
       (value.cursor.teamId === null ||
         isPositiveInteger(value.cursor.teamId)) &&
+      typeof value.model === "string" &&
+      value.model.startsWith("cursor-") &&
       value.sessionId === null &&
       value.cloud === undefined &&
       value.rewind === undefined)) &&

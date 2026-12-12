@@ -3,6 +3,7 @@ import type { Result } from "better-result";
 
 import { type EffortRule, isClaudeEffort } from "../../infra/claude/models.ts";
 import type { CloudLink, ThreadStore } from "../../infra/thread-store.ts";
+import { isCursorModel } from "./model-target.ts";
 import type { Mode, Thread } from "./thread-request.ts";
 import type { ErrorTag, ThreadEnd } from "./turn/turn-runtime.ts";
 
@@ -103,10 +104,21 @@ export const createThreadValues = (
   };
 
   const isClaudeThread = (threadId: unknown) =>
-    typeof threadId === "string" && threadOf(threadId) !== undefined;
+    typeof threadId === "string" &&
+    threadOf(threadId) !== undefined &&
+    !isCursorModel(threadOf(threadId)?.model) &&
+    store.get(threadId)?.cursor === undefined;
+
+  const isCursorThread = (threadId: unknown) =>
+    typeof threadId === "string" &&
+    (isCursorModel(threadOf(threadId)?.model) ||
+      store.get(threadId)?.cursor !== undefined);
+
+  const isBridgeThread = (threadId: unknown) =>
+    isClaudeThread(threadId) || isCursorThread(threadId);
 
   const isSavedClaudeThread = (threadId: string) =>
-    store.get(threadId) !== undefined;
+    store.get(threadId) !== undefined && !isCursorThread(threadId);
 
   const effortOf = (threadId: string) => {
     const model = threadOf(threadId)?.model;
@@ -388,6 +400,8 @@ export const createThreadValues = (
   return {
     threadOf,
     isClaudeThread,
+    isCursorThread,
+    isBridgeThread,
     isSavedClaudeThread,
     pickedEffortOf,
     effortOf,

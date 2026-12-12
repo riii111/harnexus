@@ -1,4 +1,5 @@
 import type { EffortRule, ModelCatalog } from "../../infra/claude/models.ts";
+import type { CursorModel } from "../../infra/cursor/models.ts";
 import { isObject } from "../../lib/object.ts";
 import type { ProjectedReadState } from "../link/projected-read-state.ts";
 import {
@@ -15,7 +16,11 @@ import {
   withTurns,
 } from "./history/request.ts";
 import { encode } from "./json-line.ts";
-import { shownEffort, withClaudeModels } from "./model-list.ts";
+import {
+  shownEffort,
+  withClaudeModels,
+  withCursorModels,
+} from "./model-list.ts";
 import type { createCompatibility } from "./route-compatibility.ts";
 import type { createSideChats, Opened } from "./side-chat/side-chat.ts";
 import type { SubagentRequests } from "./subagents/requests.ts";
@@ -29,6 +34,7 @@ type SideChats = ReturnType<typeof createSideChats>;
 
 type ThreadOpen = {
   kind: "threadOpen";
+  createdByStart: boolean;
   createdModel: string | null;
   forkOf: string | null;
   history: ReturnType<History["load"]> | null;
@@ -40,7 +46,7 @@ type ThreadOpen = {
 // createdModel is the Claude model a thread/start asked for, which the server never sees; history is the Claude thread's record being read while the server opens the thread; shownModel is the Codex model a reopened side chat was switched to, which the response shows in place of the Claude thread's; sideChat is where the main conversation stood when a side chat of a Claude thread opened.
 export type Pending =
   | { kind: "initialize" }
-  | { kind: "modelList" }
+  | { kind: "modelList"; cursor: string | null }
   | ThreadOpen
   | {
       kind: "threadRead";
@@ -85,8 +91,15 @@ type Deps = {
   subagents: Pick<SubagentRequests, "withChildren" | "remember">;
   compatibility: ReturnType<typeof createCompatibility>;
   claudeModels: ModelCatalog["models"];
+  cursorModels?: () => readonly CursorModel[];
+  noteServerModels?: (
+    models: unknown[],
+    cursor: string | null,
+    nextCursor: unknown,
+  ) => void;
   effortRule: EffortRule;
   rememberCwd: (threadId: string, cwd: string) => void;
+  noteNewThread?: (threadId: string) => void;
   log: (event: ResponseEvent) => void;
 };
 
@@ -95,6 +108,7 @@ export const openingThread = (
   opened: Partial<Omit<ThreadOpen, "kind" | "params">> = {},
 ): ThreadOpen => ({
   kind: "threadOpen",
+  createdByStart: false,
   createdModel: null,
   forkOf: null,
   history: null,
@@ -111,8 +125,11 @@ export const createServerResponses = ({
   subagents,
   compatibility,
   claudeModels,
+  cursorModels = () => [],
+  noteServerModels = () => {},
   effortRule,
   rememberCwd,
+  noteNewThread = () => {},
   projectedReadState,
   log,
 }: Deps) => {
@@ -133,7 +150,7 @@ export const createServerResponses = ({
         projectedReadState?.initialized(result);
         return line;
       case "modelList":
-        return rewriteModelList(line, message, result);
+        return rewriteModelList(line, message, result, request.cursor);
       case "threadList": {
         const updated = withProjectedList(result);
         return updated === result
@@ -182,14 +199,20 @@ export const createServerResponses = ({
     line: Buffer,
     message: Record<string, unknown>,
     result: Record<string, unknown>,
+    cursor: string | null,
   ) => {
     if (compatibility.isIncompatible()) return line;
+    if (Array.isArray(result.data))
+      noteServerModels(result.data, cursor, result.nextCursor ?? null);
     const listed = withClaudeModels(result, claudeModels(), effortRule);
     for (const model of listed.collisions) {
       log({ event: "model_id_collision", model });
     }
 
-    return encode({ ...message, result: listed.result });
+    return encode({
+      ...message,
+      result: withCursorModels(listed.result, cursorModels()),
+    });
   };
 
   const rewriteThreadRead = (
@@ -248,6 +271,7 @@ export const createServerResponses = ({
     const thread = isObject(result.thread) ? result.thread : {};
     const threadId = thread.id;
     if (typeof threadId !== "string") return line;
+    if (request.createdByStart) noteNewThread(threadId);
     if (typeof result.cwd === "string") rememberCwd(threadId, result.cwd);
     if (request.sideChat !== null) {
       sideChats.remember(threadId, request.sideChat);

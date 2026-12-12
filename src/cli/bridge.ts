@@ -3,6 +3,7 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
+import { guardUnavailableCursor } from "../features/conversation/unavailable-cursor.ts";
 import { readBridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
 import { createObserverGateway } from "../features/link/observer-gateway.ts";
@@ -43,6 +44,9 @@ import {
   type RelayObserver,
   relayStreams,
 } from "../infra/codex/transport/relay.ts";
+import { createCursorAgents } from "../infra/cursor/agent.boundary.ts";
+import type { CursorModel } from "../infra/cursor/models.ts";
+import { cursorSession } from "../infra/cursor/session.ts";
 import {
   readExternalConversations,
   updateExternalConversations,
@@ -202,19 +206,33 @@ async function withClaude(relay: {
   serverOutput: Readable;
   observer: RelayObserver;
 }) {
-  const plain = {
-    streams: { appInput: process.stdin, appOutput: process.stdout, ...relay },
-    closeAll: () => {},
-    endObservation: () => {},
+  const plain = () => {
+    const injector = createLineInjector(process.stdout);
+    const rewriter = createLineRewriter(
+      guardUnavailableCursor((message) =>
+        injector.inject(`${JSON.stringify(message)}\n`),
+      ),
+    );
+    process.stdin.on("error", (error) => rewriter.destroy(error));
+    return {
+      streams: {
+        appInput: process.stdin.pipe(rewriter),
+        appOutput: injector.stream,
+        ...relay,
+      },
+      closeAll: () => {},
+      endObservation: () => {},
+    };
   };
+
   const statePath = loadStatePath(process.env);
   if (statePath.isErr()) {
     logger.log({ event: "claude_unavailable", reason: statePath.error._tag });
-    return plain;
+    return plain();
   }
 
   // A bridge an offline operation cannot see writes no state, so it relays everything as it would without its thread store.
-  if (!presence) return plain;
+  if (!presence) return plain();
 
   const [store, sideChatStore, settings] = await Promise.all([
     openThreadStore(statePath.value),
@@ -233,7 +251,7 @@ async function withClaude(relay: {
   // Without its thread store the bridge offers no Claude model and relays everything, so Codex threads keep working.
   if (store.isErr()) {
     logger.log({ event: "claude_unavailable", reason: store.error._tag });
-    return plain;
+    return plain();
   }
 
   // Which side chats were kept is unknown, so the router sends nothing to a thread that might be one.
@@ -259,10 +277,19 @@ async function withClaude(relay: {
       event: "claude_unavailable",
       reason: permissionMode.error._tag,
     });
-    return plain;
+    return plain();
   }
 
   const catalog = createModelCatalog();
+  const cursor = cursorSession({ env: process.env });
+  const cursorAgents = createCursorAgents({
+    stateRoot: join(dirname(statePath.value), "cursor"),
+    workspaceRef: dirname(statePath.value),
+  });
+  let cursorModels: readonly CursorModel[] = [];
+  void cursor.models().then((loaded) => {
+    if (loaded.isOk()) cursorModels = loaded.value.models;
+  });
   // Not awaited, since the app lists models before Claude Code can answer and holding that answer would hold every later server line; the app asks again later.
   void loadClaudeModels().then((loaded) => {
     if (loaded.isErr()) {
@@ -320,9 +347,16 @@ async function withClaude(relay: {
     readSession: (sessionId) => readClaudeSession(sessionId),
     readSubagents: (sessionId) => readClaudeSubagents(sessionId),
     effortRule: (model, picked) =>
-      // Unreadable settings leave threads with none picked on the model default, which is still the level the app shows.
-      effortRule(effortSettings, catalog.effortsOf)(model, picked),
+      model.startsWith("cursor-")
+        ? picked
+        : // Unreadable settings leave threads with none picked on the model default, which is still the level the app shows.
+          effortRule(effortSettings, catalog.effortsOf)(model, picked),
     claudeModels: catalog.models,
+    cursor: {
+      session: cursor,
+      agents: cursorAgents,
+      models: () => cursorModels,
+    },
     cloudLinks: openCloudLinkReservations(
       cloudLinksPath(dirname(statePath.value)),
     ),

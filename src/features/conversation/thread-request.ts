@@ -2,8 +2,8 @@ import { resolve } from "node:path";
 
 import { Result, TaggedError } from "better-result";
 
-import { isClaudeModel } from "../../infra/claude/models.ts";
 import { isObject } from "../../lib/object.ts";
+import { isBridgeModel, isCursorModel } from "./model-target.ts";
 
 export type Thread = { model: string; cwd: string };
 
@@ -17,7 +17,7 @@ export type Refusal = keyof typeof REFUSAL_MESSAGES;
 class ThreadRefused extends TaggedError("ThreadRefused")<{
   refusal: Extract<
     Refusal,
-    "codex_model" | "directory_change" | "directory_unknown"
+    "codex_model" | "backend_change" | "directory_change" | "directory_unknown"
   >;
   message: string;
 }> {}
@@ -48,7 +48,12 @@ export const checkThread = (
   fallbackCwd: string | undefined,
 ): Result<Thread, ThreadRefused> => {
   const model = requestedModel(params) ?? known?.model;
-  if (!isClaudeModel(model)) return refused("codex_model");
+  if (!isBridgeModel(model)) return refused("codex_model");
+  if (
+    known !== undefined &&
+    isCursorModel(known.model) !== isCursorModel(model)
+  )
+    return refused("backend_change");
   if (known !== undefined) {
     // A thread may move to another Claude model, but Claude keeps running where the thread started, so a new directory is refused.
     return typeof params.cwd === "string" &&
@@ -104,6 +109,11 @@ const collaborationMode = (params: Record<string, unknown>) =>
 const REFUSAL_MESSAGES = {
   missing_thread: "the request needs a threadId",
   codex_model: "a Claude thread cannot switch to a Codex model",
+  backend_change: "a conversation cannot switch between Claude and Cursor",
+  model_id_collision:
+    "this model ID is used by more than one provider, so the request was not sent",
+  cursor_model_unavailable:
+    "this Cursor model is unavailable; refresh the model list and check the Cursor login",
   directory_change:
     "changing the working directory of a Claude thread is not supported",
   directory_unknown: "the working directory of this thread is unknown",

@@ -6,6 +6,7 @@ import {
   type ModelCatalog,
 } from "../../infra/claude/models.ts";
 import type { readClaudeSubagents } from "../../infra/claude/session.ts";
+import type { CursorModel } from "../../infra/cursor/models.ts";
 import { isObject } from "../../lib/object.ts";
 import { type DelegationWatch, delegatedMessage } from "../link/delegations.ts";
 import type { ProjectedReadState } from "../link/projected-read-state.ts";
@@ -17,6 +18,7 @@ import {
   isHistoryMethod,
 } from "./history/request.ts";
 import { encode, encodeWithoutParams, parseMessage } from "./json-line.ts";
+import { isBridgeModel, isCursorModel } from "./model-target.ts";
 import {
   type CompatibilityLogEvent,
   createCompatibility,
@@ -98,6 +100,8 @@ type Turns = {
 type RouterThreads = Pick<
   ThreadValues,
   | "isClaudeThread"
+  | "isCursorThread"
+  | "isBridgeThread"
   | "threadOf"
   | "cloudOf"
   | "adopt"
@@ -119,6 +123,7 @@ type RouterDeps = {
   delegations: Pick<DelegationWatch, "observe" | "started">;
   history: History;
   claudeModels: ModelCatalog["models"];
+  cursorModels?: () => readonly CursorModel[];
   effortRule: EffortRule;
   subagents: Pick<
     SubagentRequests,
@@ -154,6 +159,7 @@ export const createRouter = ({
   delegations,
   history,
   claudeModels,
+  cursorModels,
   effortRule,
   subagents,
   revert,
@@ -162,9 +168,13 @@ export const createRouter = ({
   turnChanged,
 }: RouterDeps) => {
   const pending = new Map<AppRequest["id"], Pending>();
+  const cursorCollisions = new Set<string>();
+  let serverModelsComplete = false;
+  let nextModelCursor: string | null = null;
   const compatibility = createCompatibility(log);
   // A Codex thread switched to Claude by turn/start needs a working directory that the request itself may not carry.
   const cwds = new Map<string, string>();
+  const newThreads = new Set<string>();
   const responses = createServerResponses({
     turns,
     threads,
@@ -172,8 +182,30 @@ export const createRouter = ({
     subagents,
     compatibility,
     claudeModels,
+    ...(cursorModels !== undefined && { cursorModels }),
+    noteServerModels: (models, cursor, nextCursor) => {
+      if (cursor === null) {
+        cursorCollisions.clear();
+        serverModelsComplete = false;
+        nextModelCursor = null;
+      }
+
+      if (cursor !== nextModelCursor) {
+        serverModelsComplete = false;
+        return;
+      }
+
+      for (const model of models) {
+        if (isObject(model) && isCursorModel(model.id))
+          cursorCollisions.add(model.id);
+      }
+
+      serverModelsComplete = nextCursor === null;
+      nextModelCursor = typeof nextCursor === "string" ? nextCursor : null;
+    },
     effortRule,
     rememberCwd: (threadId, cwd) => cwds.set(threadId, cwd),
+    noteNewThread: (threadId) => newThreads.add(threadId),
     ...(projectedReadState !== undefined && { projectedReadState }),
     log,
   });
@@ -191,11 +223,47 @@ export const createRouter = ({
     if (typeof id !== "string" && typeof id !== "number") return line;
     const params = isObject(message.params) ? message.params : {};
     const request = { id, params };
+    const selected = requestedModel(params);
+    if (
+      isRefusedMethod(method) &&
+      selected !== undefined &&
+      cursorCollisions.has(selected)
+    ) {
+      if (method === "turn/start" && !noteDelegation(params, true)) {
+        refuse(method, request, "model_mismatch");
+        return null;
+      }
+
+      refuse(method, request, "model_id_collision");
+      if (method === "turn/start") noteStarted(params, "model_id_collision");
+      return null;
+    }
+
+    if (
+      isRefusedMethod(method) &&
+      isCursorModel(selected) &&
+      cursorModels !== undefined &&
+      (!serverModelsComplete ||
+        !cursorModels().some(
+          (model) => model.id === selected && model.selection !== null,
+        ))
+    ) {
+      if (method === "turn/start" && !noteDelegation(params, true)) {
+        refuse(method, request, "model_mismatch");
+        return null;
+      }
+
+      refuse(method, request, "cursor_model_unavailable");
+      if (method === "turn/start")
+        noteStarted(params, "cursor_model_unavailable");
+      return null;
+    }
+
     if (
       compatibility.isIncompatible() &&
       isRefusedMethod(method) &&
-      (isClaudeModel(requestedModel(params)) ||
-        threads.isClaudeThread(params.threadId) ||
+      (isBridgeModel(requestedModel(params)) ||
+        threads.isBridgeThread(params.threadId) ||
         subagents.isChild(params.threadId))
     ) {
       return refuseIncompatible(method, request);
@@ -272,7 +340,7 @@ export const createRouter = ({
   const forClaudeThread =
     (handle: AppHandler): AppHandler =>
     (call) =>
-      threads.isClaudeThread(call.request.params.threadId)
+      threads.isBridgeThread(call.request.params.threadId)
         ? handle(call)
         : call.line;
 
@@ -311,17 +379,35 @@ export const createRouter = ({
     return start();
 
     function start() {
+      const threadId =
+        typeof params.threadId === "string" ? params.threadId : undefined;
+      if (
+        isCursorModel(requestedModel(params)) &&
+        threadId !== undefined &&
+        threads.threadOf(threadId) === undefined &&
+        !newThreads.has(threadId)
+      ) {
+        refuse("turn/start", request, "backend_change");
+        return null;
+      }
+
       const claude =
-        isClaudeModel(requestedModel(params)) ||
-        threads.isClaudeThread(params.threadId);
+        isBridgeModel(requestedModel(params)) ||
+        threads.isBridgeThread(params.threadId);
       if (!noteDelegation(params, claude)) {
         refuse("turn/start", request, "model_mismatch");
         return null;
       }
 
-      if (!claude) return line;
+      if (!claude) {
+        if (threadId !== undefined) newThreads.delete(threadId);
+        return line;
+      }
+
       const prepared = projectedReadState?.prepare(params);
       const refused = turns.startTurn(request, cwdOf(params));
+      if (refused === null && threadId !== undefined)
+        newThreads.delete(threadId);
       noteStarted(params, refused);
       prepared?.(refused === null);
       return null;
@@ -335,7 +421,7 @@ export const createRouter = ({
       return null;
     }
 
-    if (!threads.isClaudeThread(params.threadId)) return line;
+    if (!threads.isBridgeThread(params.threadId)) return line;
     turns.steerTurn(request);
     return null;
   };
@@ -358,12 +444,12 @@ export const createRouter = ({
 
   const routeThreadRead = ({ line, request }: AppCall) => {
     const { id, params } = request;
-    if (!threads.isClaudeThread(params.threadId)) return line;
+    if (!threads.isBridgeThread(params.threadId)) return line;
     pending.set(id, {
       kind: "threadRead",
       threadId: String(params.threadId),
       history:
-        params.includeTurns === true
+        params.includeTurns === true && !threads.isCursorThread(params.threadId)
           ? history.load(String(params.threadId))
           : null,
     });
@@ -378,6 +464,15 @@ export const createRouter = ({
         : undefined;
     const known =
       threadId === undefined ? undefined : threads.threadOf(threadId);
+    if (
+      method === "thread/resume" &&
+      known === undefined &&
+      isCursorModel(requestedModel(request.params))
+    ) {
+      refuse("thread/resume", request, "backend_change");
+      return null;
+    }
+
     // A resumed Claude thread stays where it started, and the server is told that directory.
     const params =
       known === undefined
@@ -398,25 +493,35 @@ export const createRouter = ({
       }
     }
 
-    const created = method === "thread/start" && isClaudeModel(params.model);
+    const model = requestedModel(params);
+    const created = method === "thread/start" && isBridgeModel(model);
     const reopened = threadId !== undefined && known !== undefined;
     awaitResponse(
       call,
       openingThread(params, {
-        createdModel: created ? String(params.model) : null,
+        createdByStart: method === "thread/start",
+        createdModel: created ? String(model) : null,
         history:
-          reopened && chosen === undefined ? history.load(threadId) : null,
+          reopened && chosen === undefined && !threads.isCursorThread(threadId)
+            ? history.load(threadId)
+            : null,
         shownModel: chosen ?? null,
       }),
     );
-    if (!isClaudeModel(params.model)) {
+    if (!isBridgeModel(model)) {
       return params === request.params
         ? call.line
         : encode({ ...message, params });
     }
 
     // The server creates the thread on its default model, so a Claude model never reaches it.
-    return encodeWithoutParams(message, params, ["model"]);
+    return encodeWithoutParams(
+      message,
+      params,
+      isCursorModel(model)
+        ? ["model", "collaborationMode", "effort"]
+        : ["model"],
+    );
   };
 
   // Forks a thread, or opens a side chat from it.
@@ -432,6 +537,11 @@ export const createRouter = ({
         ? params.developerInstructions
         : null;
     const requested = requestedModel(params);
+    if (isCursorModel(requested) || threads.isCursorThread(params.threadId)) {
+      refuse("thread/fork", request, "unsupported_request");
+      return null;
+    }
+
     const fromTurn = params.lastTurnId != null || params.beforeTurnId != null;
     if (!threads.isClaudeThread(params.threadId)) {
       if (!ephemeral || fromTurn || typeof params.threadId !== "string") {
@@ -566,7 +676,16 @@ export const createRouter = ({
     }
 
     const known = threads.threadOf(threadId);
-    if (known === undefined && !isClaudeModel(requestedModel(params))) {
+    if (
+      known === undefined &&
+      isCursorModel(requestedModel(params)) &&
+      !newThreads.has(threadId)
+    ) {
+      refuse("thread/settings/update", request, "backend_change");
+      return null;
+    }
+
+    if (known === undefined && !isBridgeModel(requestedModel(params))) {
       return line;
     }
 
@@ -631,7 +750,17 @@ export const createRouter = ({
       ({ line, request }) =>
         projectedReadState?.update(request.id, request.params) ? null : line,
     ],
-    ["model/list", (call) => awaitResponse(call, { kind: "modelList" })],
+    [
+      "model/list",
+      (call) =>
+        awaitResponse(call, {
+          kind: "modelList",
+          cursor:
+            typeof call.request.params.cursor === "string"
+              ? call.request.params.cursor
+              : null,
+        }),
+    ],
     ["thread/start", routeThreadOpen],
     ["thread/resume", routeThreadOpen],
     ["thread/fork", routeFork],
@@ -651,6 +780,11 @@ export const createRouter = ({
     ...REVERT_METHODS.map((method): [string, AppHandler] => [
       method,
       forClaudeThread(({ request }) => {
+        if (threads.isCursorThread(request.params.threadId)) {
+          refuse(method, request, "unsupported_request");
+          return null;
+        }
+
         void revert(method, request);
         return null;
       }),
@@ -661,6 +795,11 @@ export const createRouter = ({
     [
       "thread/compact/start",
       forClaudeThread(({ request }) => {
+        if (threads.isCursorThread(request.params.threadId)) {
+          refuse("thread/compact/start", request, "unsupported_request");
+          return null;
+        }
+
         turns.compactThread(request);
         return null;
       }),
@@ -676,6 +815,11 @@ export const createRouter = ({
     ...HISTORY_METHODS.map((method): [string, AppHandler] => [
       method,
       forClaudeThread(({ request }) => {
+        if (threads.isCursorThread(request.params.threadId)) {
+          refuse(method, request, "unsupported_request");
+          return null;
+        }
+
         void history.answer(method, request);
         return null;
       }),
@@ -774,6 +918,11 @@ const REFUSED_METHODS = [
   "thread/settings/update",
   "review/start",
   "thread/compact/start",
+  "thread/revert",
+  "thread/rollback",
+  "thread/turns/list",
+  "thread/items/list",
+  "thread/timeline/list",
 ] as const;
 
 const REVERT_METHODS = ["thread/revert", "thread/rollback"] as const;

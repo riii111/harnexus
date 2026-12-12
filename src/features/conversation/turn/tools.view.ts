@@ -56,6 +56,12 @@ export const startToolItem = (
   return startMcpToolCall(id, use);
 };
 
+export const startGenericToolItem = (
+  id: string,
+  name: string,
+  server: string,
+): ToolItem => startMcpToolCall(id, { name, input: null }, server);
+
 export const completeToolItem = (
   item: ToolItem,
   result: ToolResult,
@@ -119,12 +125,16 @@ const startFileChange = (
   status: "inProgress",
 });
 
-const startMcpToolCall = (id: string, use: ToolUse): McpToolCallItem => {
+const startMcpToolCall = (
+  id: string,
+  use: ToolUse,
+  server?: string,
+): McpToolCallItem => {
   const mcp = MCP_TOOL_NAME.exec(use.name);
   return {
     type: "mcpToolCall",
     id,
-    server: mcp?.[1] ?? CLAUDE_TOOL_SERVER,
+    server: server ?? mcp?.[1] ?? CLAUDE_TOOL_SERVER,
     tool: mcp?.[2] ?? use.name,
     status: "inProgress",
     arguments: use.input,

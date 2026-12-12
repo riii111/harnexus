@@ -17,6 +17,7 @@ import type { ServerRequest } from "../../../infra/codex/server-requests.ts";
 import type { ThreadRecord } from "../../../infra/thread-store.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { BrowserTurn } from "../../link/browser-tabs.ts";
+import { readSkills } from "../skills/skill-attachments.ts";
 import type { Subagents } from "../subagents/subagents.ts";
 import { type Refusal, refusalMessage } from "../thread-request.ts";
 import type { ThreadValues } from "../thread-values.ts";
@@ -64,7 +65,6 @@ import {
   type StreamedMessage,
   type StreamedNext,
 } from "./session-slots.ts";
-import { readSkills } from "./skill-attachments.ts";
 import { createThreadDisplay } from "./thread-display.ts";
 import { createTurnRecords } from "./turn-records.ts";
 
