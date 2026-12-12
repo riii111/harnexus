@@ -324,38 +324,15 @@ describe("Cursor bridge wiring", () => {
   ])(
     "a Cursor parent creates and follows up with a $kind child after approval",
     async ({ model }) => {
-      const forwarded: {
-        threadId: string;
-        tool: string;
-        arguments: Record<string, unknown>;
-      }[] = [];
       let rig!: Awaited<ReturnType<typeof fixture>>;
-      const request: ServerRequest = async (method, value) => {
-        if (method !== "mcpServer/tool/call") return Result.ok({});
-        const entry = value as (typeof forwarded)[number];
-        forwarded.push(entry);
-        if (entry.tool === "create_thread") {
-          await rig.send({
-            id: 905,
-            method: "turn/start",
-            params: {
-              threadId: "child",
-              model,
-              cwd: rig.dir,
-              input: [],
-              toolOutput: {
-                name: "create_thread",
-                namespace: "codex_app",
-                output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
-              },
-            },
-          });
-        }
-
-        return Result.ok({ content: [{ type: "text", text: "accepted" }] });
-      };
-
-      rig = await fixture("default", request);
+      const app = parentApp(() => rig, "Child asks for clarification");
+      const { forwarded } = app;
+      rig = await fixture(
+        "default",
+        app.request,
+        false,
+        model.startsWith("claude-"),
+      );
       const release = Promise.withResolvers<void>();
       try {
         rig.sdk.state.wait = () => release.promise;
@@ -366,7 +343,11 @@ describe("Cursor bridge wiring", () => {
         );
         const tools = rig.sdk.calls.find((call) => call.operation === "create")
           ?.options?.local?.customTools;
-        if (!tools?.create_thread || !tools.send_message_to_thread)
+        if (
+          !tools?.create_thread ||
+          !tools.send_message_to_thread ||
+          !tools.read_thread
+        )
           return expect.unreachable("parent tools missing");
         const approve = async (index: number) => {
           await until(
@@ -406,18 +387,53 @@ describe("Cursor bridge wiring", () => {
           threadId: "child",
           model,
         });
+        expect(forwarded[0]?.arguments).toMatchObject({
+          model,
+          prompt: "Perform work",
+        });
+        const result = JSON.parse(
+          (await tools.read_thread.execute(
+            { threadId: "child" },
+            {},
+          )) as string,
+        );
+        expect(forwarded.at(-1)).toMatchObject({
+          threadId: "parent",
+          tool: "read_thread",
+          arguments: { threadId: "child" },
+        });
+        expect(result).toMatchObject({
+          outcome: "done",
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  threadId: "child",
+                  result: "Child asks for clarification",
+                }),
+              },
+            ],
+          },
+        });
         const follow = tools.send_message_to_thread.execute(
           { threadId: "child", prompt: "Continue work" },
           {},
         );
         await approve(1);
         expect(JSON.parse((await follow) as string).outcome).toBe("done");
+        expect(forwarded.at(-1)?.arguments).toMatchObject({
+          threadId: "child",
+          prompt: "Continue work",
+        });
         expect(
-          forwarded.map((entry) => [
-            entry.threadId,
-            entry.tool,
-            entry.arguments.threadId,
-          ]),
+          forwarded
+            .filter((entry) => entry.tool !== "read_thread")
+            .map((entry) => [
+              entry.threadId,
+              entry.tool,
+              entry.arguments.threadId,
+            ]),
         ).toEqual([
           ["parent", "create_thread", undefined],
           ["parent", "send_message_to_thread", "child"],
@@ -430,50 +446,10 @@ describe("Cursor bridge wiring", () => {
   );
 
   test("a Cursor parent delegates and continues only within its active grant", async () => {
-    const forwarded: {
-      threadId: string;
-      tool: string;
-      arguments: Record<string, unknown>;
-    }[] = [];
     let rig!: Awaited<ReturnType<typeof fixture>>;
-    const request: ServerRequest = async (method, value, options) => {
-      if (method !== "mcpServer/tool/call") return Result.ok({});
-      const entry = value as (typeof forwarded)[number];
-      let delivered = false;
-      const forward = () => {
-        delivered = true;
-        forwarded.push(entry);
-      };
-
-      if (options.guardWrite) options.guardWrite(forward);
-      else forward();
-      if (!delivered)
-        return Result.err({
-          _tag: "ServerRequestNotSent",
-          message: "not sent",
-        } as never);
-      if (entry.tool === "create_thread") {
-        await rig.send({
-          id: 900,
-          method: "turn/start",
-          params: {
-            threadId: "child",
-            model: "gpt",
-            cwd: rig.dir,
-            input: [],
-            toolOutput: {
-              name: "create_thread",
-              namespace: "codex_app",
-              output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
-            },
-          },
-        });
-      }
-
-      return Result.ok({ content: [{ type: "text", text: "accepted" }] });
-    };
-
-    rig = await fixture("default", request, true);
+    const app = parentApp(() => rig, "Work complete");
+    const { forwarded } = app;
+    rig = await fixture("default", app.request, true);
     const release = Promise.withResolvers<void>();
     try {
       const path = join(rig.dir, "threads.json");
@@ -495,7 +471,8 @@ describe("Cursor bridge wiring", () => {
       if (
         !tools?.autonomy_delegate ||
         !tools.autonomy_continue ||
-        !tools.create_thread
+        !tools.create_thread ||
+        !tools.read_thread
       )
         return expect.unreachable("parent tools missing");
       const target = {
@@ -538,6 +515,8 @@ describe("Cursor bridge wiring", () => {
           (await tools.autonomy_delegate.execute(delegate, {})) as string,
         ),
       ).toMatchObject({ outcome: "done", threadId: "child", bound: true });
+      expect(forwarded[0]?.arguments).toMatchObject({ model: "gpt" });
+      expect(forwarded[0]?.arguments.prompt).toContain("Perform work");
       const report = {
         threadId: "parent",
         generation,
@@ -559,6 +538,28 @@ describe("Cursor bridge wiring", () => {
       expect(await reportFrom("child")).toMatchObject({
         outcome: "done",
         acknowledgement: "tool_only",
+      });
+      const result = JSON.parse(
+        (await tools.read_thread.execute({ threadId: "child" }, {})) as string,
+      );
+      expect(forwarded.at(-1)).toMatchObject({
+        threadId: "parent",
+        tool: "read_thread",
+        arguments: { threadId: "child" },
+      });
+      expect(result).toMatchObject({
+        outcome: "done",
+        result: {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                threadId: "child",
+                result: "Work complete",
+              }),
+            },
+          ],
+        },
       });
       expect(
         JSON.parse(
@@ -586,6 +587,8 @@ describe("Cursor bridge wiring", () => {
           )) as string,
         ),
       ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
+      expect(forwarded.at(-1)?.arguments).toMatchObject({ threadId: "child" });
+      expect(forwarded.at(-1)?.arguments.prompt).toContain("Continue");
       lifecycle(path, "stop", "parent", { generation });
       expect(
         JSON.parse(
@@ -601,11 +604,13 @@ describe("Cursor bridge wiring", () => {
         ).outcome,
       ).toBe("rejected");
       expect(
-        forwarded.map((entry) => [
-          entry.threadId,
-          entry.tool,
-          entry.arguments.threadId,
-        ]),
+        forwarded
+          .filter((entry) => entry.tool !== "read_thread")
+          .map((entry) => [
+            entry.threadId,
+            entry.tool,
+            entry.arguments.threadId,
+          ]),
       ).toEqual([
         ["parent", "create_thread", undefined],
         ["child", "send_message_to_thread", "parent"],
@@ -1118,10 +1123,67 @@ describe("Cursor bridge wiring", () => {
   });
 });
 
+const parentApp = (
+  getRig: () => Awaited<ReturnType<typeof fixture>>,
+  result: string,
+) => {
+  const forwarded: {
+    threadId: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+  }[] = [];
+  const request: ServerRequest = async (method, value, options) => {
+    if (method !== "mcpServer/tool/call") return Result.ok({});
+    const entry = value as (typeof forwarded)[number];
+    let delivered = false;
+    const forward = () => {
+      delivered = true;
+      forwarded.push(entry);
+    };
+
+    if (options.guardWrite) options.guardWrite(forward);
+    else forward();
+    if (!delivered)
+      return Result.err({
+        _tag: "ServerRequestNotSent",
+        message: "not sent",
+      } as never);
+    if (entry.tool === "create_thread") {
+      const rig = getRig();
+      await rig.send({
+        id: 900,
+        method: "turn/start",
+        params: {
+          threadId: "child",
+          model: entry.arguments.model,
+          cwd: rig.dir,
+          input: [],
+          toolOutput: {
+            name: "create_thread",
+            namespace: "codex_app",
+            output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+          },
+        },
+      });
+    }
+
+    if (entry.tool === "read_thread")
+      return Result.ok({
+        content: [
+          { type: "text", text: JSON.stringify({ threadId: "child", result }) },
+        ],
+      });
+    return Result.ok({ content: [{ type: "text", text: "accepted" }] });
+  };
+
+  return { request, forwarded };
+};
+
 const fixture = async (
   permissionMode: "default" | "auto" = "auto",
   request?: ServerRequest,
   autonomy = false,
+  allowClaude = false,
 ) => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
   dirs.push(dir);
@@ -1157,13 +1219,15 @@ const fixture = async (
     cloudLinks: createMemoryCloudLinks(),
     request: request ?? (async () => Result.ok({})),
     startSession: async (settings) =>
-      startClaudeSession(
-        settings,
-        fakeClaude({
-          subscriptionType: "Claude Max",
-          apiProvider: "firstParty",
-        }).runtime,
-      ),
+      allowClaude
+        ? startClaudeSession(
+            settings,
+            fakeClaude({
+              subscriptionType: "Claude Max",
+              apiProvider: "firstParty",
+            }).runtime,
+          )
+        : expect.unreachable("Cursor must not run on Claude"),
     findSession: async () => Result.ok(false),
     listConversations: async () => Result.ok([]),
     lastRecordOf: async () => Result.ok(null),
