@@ -9,6 +9,7 @@ import {
   isClaudeTurnEvent,
   serializeClaudeTurnEvent,
 } from "../features/conversation/claude/runtime.ts";
+import type { CursorLogEvent } from "../features/conversation/cursor/diagnostics.ts";
 import {
   type ExternalLogEvent,
   serializeExternalEvent,
@@ -70,6 +71,7 @@ type LogEvent =
   | ClaudeLogEvent
   | CloudLogEvent
   | ExternalLogEvent
+  | CursorLogEvent
   | { event: "external_state_unavailable" }
   | { event: "side_chat_state_unavailable" }
   | RouteEvent;
@@ -196,6 +198,8 @@ const serializeLogEvent = (entry: LogEvent) => {
       return serializeCloudEvent(entry);
     case "external_adapter":
       return serializeExternalEvent(entry);
+    case "cursor_diagnostic":
+      return { event: entry.event, kind: entry.kind };
     case "external_state_unavailable":
     case "side_chat_state_unavailable":
       return { event: entry.event };

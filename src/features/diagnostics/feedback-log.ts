@@ -67,6 +67,7 @@ export type LogSelection = {
   omitted: number;
   messages: Map<string, number>;
   shapes: RecordedShape[];
+  cursor?: Map<string, number>;
 };
 
 // Lines a bridge writes once at start, so one started before the window still shows what it runs and what it found.
@@ -122,6 +123,7 @@ export const selectLog = (
   },
 ): LogSelection => {
   const messages = new Map<string, number>();
+  const cursor = new Map<string, number>();
   const inWindow: LogLine[] = [];
   // Every line in the window names a bridge that was there, a relayed message included, so a bridge that has since ended still gets its startup lines.
   const pids = new Set<number | null>(runningPids);
@@ -137,6 +139,13 @@ export const selectLog = (
     }
 
     if (line.event === "rpc_shape") continue;
+    if (line.event === "cursor_diagnostic") {
+      const kind = line.fields.kind;
+      if (typeof kind === "string" && CURSOR_KINDS.has(kind))
+        cursor.set(kind, (cursor.get(kind) ?? 0) + 1);
+      continue;
+    }
+
     if (line.event === "rpc_message") {
       const method =
         typeof line.fields.method === "string" ? line.fields.method : "unknown";
@@ -169,6 +178,7 @@ export const selectLog = (
     window: kept.map(({ text }) => text),
     omitted: rows.length - kept.length + startup.length - context.length,
     messages,
+    cursor,
     shapes: shapesOf(lines, pids, untilMs),
   };
 };
@@ -287,6 +297,12 @@ const stringOrNull = (value: unknown) =>
 const LEFT_OUT = Symbol("left out");
 
 const keepField = (event: string, key: string, value: unknown): unknown => {
+  if (event === "cursor_diagnostic")
+    return key === "kind" &&
+      typeof value === "string" &&
+      CURSOR_KINDS.has(value)
+      ? value
+      : LEFT_OUT;
   if (key === "settings") return keepSettings(value);
   if (key === "paths" && event === "rpc_shape")
     return Array.isArray(value)
@@ -391,5 +407,28 @@ const SETTING_KEYS = new Set([
 ]);
 
 const REDACTED = "<redacted>";
+const CURSOR_KINDS = new Set([
+  "steer_delivered",
+  "steer_queued",
+  "steer_followup",
+  "steer_unconfirmed",
+  "approval_read_approved",
+  "approval_read_rejected",
+  "approval_write_approved",
+  "approval_write_rejected",
+  "approval_delete_approved",
+  "approval_delete_rejected",
+  "approval_shell_approved",
+  "approval_shell_rejected",
+  "approval_mcp_approved",
+  "approval_mcp_rejected",
+  "approval_unknown_approved",
+  "approval_unknown_rejected",
+  "recovery_started",
+  "recovery_unconfirmed",
+  "stop_requested",
+  "unknown_stream_item",
+  "history_incomplete",
+]);
 const MAX_ITEMS = 64;
 const MAX_PATHS = 400;

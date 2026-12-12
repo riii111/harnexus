@@ -437,6 +437,9 @@ const logSection = ({ log, sinceMs }: FeedbackFacts): string[] => {
   const messages = [...selection.messages]
     .sort(([, a], [, b]) => b - a)
     .map(([method, count]) => `${method} ${count}`);
+  const cursor = [...(selection.cursor ?? [])]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([kind, count]) => `${kind} ${count}`);
   return [
     `${log.path} ${coverage}`,
     ...(log.unreadable > 0
@@ -448,6 +451,7 @@ const logSection = ({ log, sinceMs }: FeedbackFacts): string[] => {
     ...(messages.length > 0
       ? [`Relayed messages by method: ${messages.join(", ")}`]
       : []),
+    ...(cursor.length > 0 ? [`Cursor events: ${cursor.join(", ")}`] : []),
     "",
     "-- Startup lines written before the window by bridges in it --",
     ...(selection.context.length > 0 ? selection.context : ["none"]),

@@ -24,8 +24,9 @@ export const cursorHistory = (
     events: readonly LocalAgentRunEventDocument[];
   }[],
   thread: { threadId: string; cwd: string },
-): HistoryTurn[] =>
-  [...entries]
+): { turns: HistoryTurn[]; incomplete: number } => {
+  let incompleteTurns = 0;
+  const turns = [...entries]
     .sort((a, b) => a.run.turnNumber - b.run.turnNumber)
     .map(({ run, events }) => {
       const id = historyTurnId(run.runId);
@@ -118,7 +119,8 @@ export const cursorHistory = (
         run.status === "queued" ||
         run.status === "running" ||
         run.status === "expired"
-      )
+      ) {
+        incompleteTurns++;
         collect(
           renderNotice(
             state,
@@ -127,6 +129,8 @@ export const cursorHistory = (
             run.updatedAt,
           ),
         );
+      }
+
       const outcome =
         run.status === "finished"
           ? { status: "completed" as const }
@@ -140,3 +144,5 @@ export const cursorHistory = (
       noteItems(items, closed.notifications);
       return { turn: closed.turn, items: [...items.values()] };
     });
+  return { turns, incomplete: incompleteTurns };
+};

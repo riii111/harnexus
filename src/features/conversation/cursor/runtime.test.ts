@@ -66,6 +66,7 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
     expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
     expect(rig.terminal).toHaveLength(1);
+    expect(rig.diagnostics).toEqual(["stop_requested"]);
   });
 
   test("keeps the outcome unknown when sending fails", async () => {
@@ -543,6 +544,7 @@ const fixture = async (withLink = false) => {
   const terminal: string[] = [];
   const output: string[] = [];
   const failureMessages: string[] = [];
+  const diagnostics: string[] = [];
   let unknown = false;
   let stoppedLink = false;
   let approval: Pick<AgentOptions, "tools" | "local"> | undefined;
@@ -680,6 +682,7 @@ const fixture = async (withLink = false) => {
     agents: agents as never,
     store,
     send: () => {},
+    log: ({ kind }) => diagnostics.push(kind),
     ...(withLink && {
       links: {
         open: () => ({
@@ -736,6 +739,7 @@ const fixture = async (withLink = false) => {
   };
   return {
     ...rig,
+    diagnostics,
     runtime,
     turn,
     initialRun: () => run,

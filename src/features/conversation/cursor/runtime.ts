@@ -35,6 +35,7 @@ import {
   renderToolProgress,
 } from "../turn/turn.view.ts";
 import { cursorApprovals, cursorLinkApproval } from "./approvals.ts";
+import type { CursorLogEvent } from "./diagnostics.ts";
 import { cursorLink } from "./link.ts";
 import { cursorSteering } from "./steering.ts";
 
@@ -64,6 +65,7 @@ type Deps = {
   };
   send: (message: object) => void;
   now?: () => number;
+  log?: (event: CursorLogEvent) => void;
 };
 
 export const createCursorRuntime = <Tag extends string>(
@@ -77,6 +79,7 @@ export const createCursorRuntime = <Tag extends string>(
     permissionMode = "auto",
     links,
     now = Date.now,
+    log = () => {},
   }: Deps,
 ): TurnRuntime<Tag | CursorTag> => {
   type Turn = RunningTurn<Tag | CursorTag>;
@@ -91,15 +94,24 @@ export const createCursorRuntime = <Tag extends string>(
     held.steering.stop();
   };
 
-  const fail = (turn: Turn, message: string) =>
+  const fail = (turn: Turn, message: string) => {
+    if (turn.recovering)
+      log({ event: "cursor_diagnostic", kind: "recovery_unconfirmed" });
     turn.fail({ _tag: "CursorFailed", message });
+  };
+
   const run = async (turn: Turn) => {
     if (!isCursor(turn)) return inner.run(turn as RunningTurn<Tag>);
     const abort = new AbortController();
     const held: Live = {
       turnId: turn.turnId,
       abort,
-      steering: cursorSteering(abort.signal, 30000, () => stop(held)),
+      steering: cursorSteering(
+        abort.signal,
+        30000,
+        () => stop(held),
+        (kind) => log({ event: "cursor_diagnostic", kind }),
+      ),
       pendingApprovals: 0,
       link: null,
     };
@@ -156,6 +168,7 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       if (turn.recovering) {
+        log({ event: "cursor_diagnostic", kind: "recovery_started" });
         const available = prior
           ? await agents.ownsAgent(prior.agentId, turn.record.worktree)
           : null;
@@ -217,6 +230,7 @@ export const createCursorRuntime = <Tag extends string>(
         permissionMode,
         cwd: turn.record.worktree,
         signal: held.abort.signal,
+        log: (kind) => log({ event: "cursor_diagnostic", kind }),
       });
       const mode = approval.mode;
       const openedLink = links?.open(turn.threadId);
@@ -550,6 +564,18 @@ export const createCursorRuntime = <Tag extends string>(
               ),
             );
           } else if (message.type === "usage") usage = message.usage;
+          else if (
+            ![
+              "system",
+              "thinking",
+              "summary",
+              "user",
+              "status",
+              "request",
+              "task",
+            ].includes(message.type)
+          )
+            log({ event: "cursor_diagnostic", kind: "unknown_stream_item" });
         }
 
         const ended =
@@ -684,8 +710,11 @@ export const createCursorRuntime = <Tag extends string>(
     },
     interrupt: (turn, repeated) => {
       const held = live.get(turn.threadId);
-      if (held?.turnId === turn.turnId) stop(held);
-      else if (!isCursor(turn))
+      if (held?.turnId === turn.turnId) {
+        if (!held.abort.signal.aborted)
+          log({ event: "cursor_diagnostic", kind: "stop_requested" });
+        stop(held);
+      } else if (!isCursor(turn))
         inner.interrupt(turn as RunningTurn<Tag>, repeated);
     },
     closeAll: () => {

@@ -61,6 +61,23 @@ Use Codex in a separate chat or a side chat.
 Claude can archive chats when the work is done.
 A chat that archives itself is archived after its reply, unless that turn is stopped or another message is waiting.
 
+### Cursor chats
+
+harnexus can also use the [official Cursor SDK](https://cursor.com/changelog/sdk-release) with a dedicated Cursor login. Sign in before opening the app:
+
+```sh
+harnexus cursor login
+harnexus cursor models --json
+```
+
+For an organization, use `harnexus cursor login --team-id ID` with the intended team ID. One environment holds one login and team. Quit the ChatGPT app completely and reopen it with `harnexus open-app`, then choose a Cursor model in a new chat. If the models do not appear, retry the list command, restart the app and run `harnexus doctor` before signing in again. A new login prevents reading or resuming old Cursor conversations, even with the same account and team; an interrupted login can also invalidate the previous login.
+
+The login and team setting are stored under `~/.config/harnexus/` (or `$XDG_CONFIG_HOME/harnexus/`). `harnexus cursor logout` removes the local login; revoke its issued key in the Cursor dashboard if needed. Conversations are stored locally under `~/.local/state/harnexus/cursor/`, or alongside the configured harnexus state file. Keep both stores private. A conversation can only resume with its original login, team and workspace. Older harnexus versions may not preserve its Cursor association.
+
+If a turn stops with an unknown outcome, inspect its history and any changes before sending a new instruction; the previous operation may already have completed. Some history may be unavailable. Text input and local conversations are supported; images, cloud agents, IDE history, branching and rewind are not. File editing and shell execution are currently disabled for Cursor chats.
+
+Use Cursor chats only in trusted workspaces: harnexus includes the workspace's `AGENTS.md` as instructions. Local execution still sends prompts and relevant context to Cursor for inference. SDK usage, including Auto, can incur charges; check your plan, organization policy and spending limits in Cursor before use. The `auto-smart` model is selectable only when Cost is available, and its display name then ends in `(Cost)`. The SDK's other usage-data transmission and opt-out behavior have not been verified here; consult Cursor's current privacy and organization settings.
+
 ### In-app browser
 
 Ask a local Claude chat to check a page in the in-app browser.

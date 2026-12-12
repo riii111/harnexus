@@ -1,8 +1,10 @@
 import { dirname, join } from "node:path";
 
+import { readInstalledPackage } from "../../infra/checkout.ts";
 import { claudeCliFile } from "../../infra/claude/cloud.ts";
 import { readClaudeLogin } from "../../infra/claude/session.ts";
 import { isVerifiedCodex } from "../../infra/codex/protocol/versions.ts";
+import { inspectCursorLogin } from "../../infra/cursor/session.ts";
 import { openThreadStore } from "../../infra/thread-store.ts";
 import { loadLogPath, loadStatePath } from "../../lib/config.ts";
 import {
@@ -57,6 +59,7 @@ export const doctorChecks = async (
       [sdkCheck(facts.sdk.version)],
       [bunCheck(facts.pinnedBun)],
       loginCheck().then((check) => [check]),
+      cursorCheck(setup).then((check) => [check]),
       claudeCloudCheck(setup).then((check) => [check]),
       stateChecks(setup),
       launcherCheck().then((check) => [check]),
@@ -161,6 +164,30 @@ async function loginCheck(): Promise<Check> {
         status: "fail",
         name: "Claude login",
         detail: `${login.error._tag}: ${login.error.message}`,
+      };
+}
+
+async function cursorCheck(setup: DoctorSetup): Promise<Check> {
+  const state = await inspectCursorLogin({ env: setup.env });
+  if (state === "not_configured")
+    return { status: "ok", name: "Cursor", detail: "not configured" };
+  if (state !== "configured")
+    return {
+      status: "warn",
+      name: "Cursor",
+      detail: `local login ${state}; see Cursor chat guidance before signing in again`,
+    };
+  const sdk = await readInstalledPackage(REPO, "@cursor/sdk");
+  return sdk.version === null
+    ? {
+        status: "warn",
+        name: "Cursor",
+        detail: "SDK not installed; reinstall harnexus",
+      }
+    : {
+        status: "ok",
+        name: "Cursor",
+        detail: "local login configured; account and access not checked",
       };
 }
 

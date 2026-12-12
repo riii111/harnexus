@@ -3,6 +3,40 @@ import { describe, expect, test } from "bun:test";
 import { loggedStarts, parseLog, selectLog } from "./feedback-log.ts";
 
 describe("parseLog", () => {
+  test("counts only fixed Cursor event kinds without retaining private values", () => {
+    const parsed = parseLog(
+      lines(
+        {
+          time: TIME,
+          pid: 1,
+          event: "cursor_diagnostic",
+          kind: "steer_unconfirmed",
+          prompt: "synthetic-secret",
+        },
+        {
+          time: TIME,
+          pid: 1,
+          event: "cursor_diagnostic",
+          kind: "steer_unconfirmed",
+        },
+        {
+          time: TIME,
+          pid: 1,
+          event: "cursor_diagnostic",
+          kind: "synthetic-secret",
+        },
+      ),
+    );
+    const selected = selectLog(parsed.lines, {
+      sinceMs: 0,
+      untilMs: Date.parse(TIME) + 1,
+      runningPids: new Set(),
+      budget: 10000,
+    });
+    expect([...(selected.cursor ?? [])]).toEqual([["steer_unconfirmed", 2]]);
+    expect(JSON.stringify(parsed.lines)).not.toContain("synthetic-secret");
+    expect(JSON.stringify(selected.window)).not.toContain("synthetic-secret");
+  });
   test("keeps known fields whose values look like what harnexus writes", () => {
     const parsed = parseLog(
       lines({

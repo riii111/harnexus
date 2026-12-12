@@ -5,6 +5,34 @@ import type { Run, SteerAckOutcome } from "@cursor/sdk";
 import { cursorSteering } from "./steering.ts";
 
 describe("Cursor steering", () => {
+  test("records each pending instruction once when stopped before late acknowledgements", async () => {
+    const first = deferred<SteerAckOutcome>();
+    const second = deferred<SteerAckOutcome>();
+    const controller = new AbortController();
+    const events: string[] = [];
+    let count = 0;
+    const steering = cursorSteering(
+      controller.signal,
+      30000,
+      () => {},
+      (event) => events.push(event),
+    );
+    steering.setRun(
+      fakeRun("initial", () =>
+        ++count === 1 ? first.promise : second.promise,
+      ),
+    );
+    expect(steering.accept("one")).toBeNull();
+    expect(steering.accept("two")).toBeNull();
+    controller.abort();
+    steering.stop();
+    steering.stop();
+    first.resolve("complete_delivered");
+    second.resolve("revert_to_followup");
+    await Promise.all([first.promise, second.promise]);
+    await Promise.resolve();
+    expect(events).toEqual(["steer_unconfirmed", "steer_unconfirmed"]);
+  });
   test("accepts without waiting and retains followups in acceptance order", async () => {
     const first = deferred<SteerAckOutcome>();
     const second = deferred<SteerAckOutcome>();
@@ -27,12 +55,19 @@ describe("Cursor steering", () => {
     const reply = deferred<SteerAckOutcome>();
     const cancelled = deferred<void>();
     const late = fakeRun("late", undefined, () => cancelled.resolve());
-    const steering = cursorSteering(new AbortController().signal, 1);
+    const events: string[] = [];
+    const steering = cursorSteering(
+      new AbortController().signal,
+      1,
+      () => {},
+      (event) => events.push(event),
+    );
     steering.setRun(fakeRun("initial", () => reply.promise));
     expect(steering.accept("one")).toBeNull();
     expect(await steering.afterRun()).toBeNull();
     reply.resolve({ outcome: "queued", run: late });
     await cancelled.promise;
+    expect(events).toEqual(["steer_unconfirmed"]);
   });
 
   test("treats a queued acknowledgement without a run as unconfirmed", async () => {

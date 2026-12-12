@@ -9,6 +9,7 @@ import { z } from "zod";
 import { connectionSettingsPath } from "../../lib/connection-settings.boundary.ts";
 import {
   prepareDirectory,
+  readRegularTextFileIfExists,
   readTextFileIfExists,
   removeFile,
   writeFileAtomic,
@@ -194,6 +195,50 @@ export const cursorSession = (deps: Deps) => {
     });
   return { login, logout, models, withSession };
 };
+
+export const inspectCursorLogin = async (deps: Pick<Deps, "env" | "home">) => {
+  const dir = dirname(connectionSettingsPath(deps.env, deps.home ?? homedir));
+  const settingsFile = await readRegularTextFileIfExists(
+    join(dir, "cursor.json"),
+  );
+  if (settingsFile.isErr()) return "unreadable" as const;
+  if (settingsFile.value === null) return "not_configured" as const;
+  const settings = SETTINGS.safeParse(
+    parseJson(settingsFile.value).unwrapOr(null),
+  );
+  if (!settings.success || !safeEnvironment(deps.env))
+    return "invalid" as const;
+  const authFile = await readRegularTextFileIfExists(
+    join(dir, "cursor-auth.json"),
+  );
+  if (authFile.isErr()) return "unreadable" as const;
+  if (authFile.value === null) return "invalid" as const;
+  const auth = LOCAL_CREDENTIALS.safeParse(
+    parseJson(authFile.value).unwrapOr(null),
+  );
+  if (!auth.success) return "invalid" as const;
+  if (
+    auth.data.apiKeyExpiresAtMs !== undefined &&
+    auth.data.apiKeyExpiresAtMs <= Date.now()
+  )
+    return "expired" as const;
+  if (
+    auth.data.backendUrl.replace(/\/+$/, "") !== "https://api2.cursor.sh" ||
+    auth.data.apiKey.trim().length === 0 ||
+    digest(auth.data.apiKey, settings.data.loginId, settings.data.teamId) !==
+      settings.data.keyDigest
+  )
+    return "invalid" as const;
+  return "configured" as const;
+};
+
+const LOCAL_CREDENTIALS = z.object({
+  version: z.literal(1),
+  backendUrl: z.string(),
+  apiKey: z.string(),
+  apiKeyExpiresAtMs: z.number().optional(),
+  createdAtMs: z.number(),
+});
 
 const credentialsFor = async (
   api: CursorSdk,

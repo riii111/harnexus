@@ -42,12 +42,13 @@ describe("Cursor history", () => {
       ],
       { threadId: "thread", cwd: "/work" },
     );
-    expect(history.map((entry) => entry.turn.id)).toEqual([
+    expect(history.turns.map((entry) => entry.turn.id)).toEqual([
       "harnexus-history-run-a",
     ]);
     expect(JSON.stringify(history)).toContain("visible");
     expect(JSON.stringify(history)).not.toContain("wrong run");
     expect(JSON.stringify(history)).toContain("history is unavailable");
+    expect(history.incomplete).toBe(1);
   });
 
   test("marks a missing run stream rather than inventing the prompt", () => {
