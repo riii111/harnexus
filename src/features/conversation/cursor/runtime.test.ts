@@ -155,9 +155,55 @@ describe("Cursor runtime", () => {
     expect(
       await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
     ).toBeNull();
+    await running;
+    initial.resolve();
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.failureMessages.join(" ")).toContain(
+      "additional instruction is unconfirmed",
+    );
+  });
+
+  test("does not read a run twice when a reverted followup returns the same ID", async () => {
+    const rig = await fixture();
+    const initial = deferred();
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () => "revert_to_followup";
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    rig.followupRun = rig.initialRun();
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
     initial.resolve();
     await running;
-    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(2);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
+  test("does not read a reverted followup returned for another conversation", async () => {
+    const rig = await fixture();
+    const initial = deferred();
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () => "revert_to_followup";
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    rig.followupRun = {
+      ...rig.initialRun(),
+      id: "other-run",
+      agentId: "other-agent",
+    };
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    initial.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
     expect(rig.unknown()).toBe(true);
     expect(rig.terminal).toEqual(["failed"]);
   });
@@ -189,6 +235,73 @@ describe("Cursor runtime", () => {
     expect(rig.unknown()).toBe(false);
   });
 
+  test("does not send a recovery prompt when stopped during the final ownership check", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    rig.turn.recovering = true;
+    const checking = deferred();
+    const gate = deferred();
+    rig.canResume = async () => {
+      checking.resolve();
+      await gate.promise;
+      return true;
+    };
+
+    const running = rig.runtime.run(rig.turn);
+    await checking.promise;
+    rig.runtime.interrupt(rig.turn, false);
+    gate.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(0);
+    expect(rig.unknown()).toBe(true);
+  });
+
+  test("allows an orphaned run to be cleared by resume", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    rig.turn.recovering = true;
+    let active = true;
+    rig.beforeOpen = async () => {
+      active = false;
+    };
+
+    rig.canResume = async () => !active;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.terminal).toEqual(["completed"]);
+  });
+
+  test("refuses recovery when the owner remains active after resume", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    rig.turn.recovering = true;
+    rig.canResume = async () => false;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual(["open", "close"]);
+    expect(rig.unknown()).toBe(true);
+  });
+
   test("does not treat the requested model echoed by wait as the actual model", async () => {
     const rig = await fixture();
     rig.systemModel = "different-model";
@@ -218,6 +331,27 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
     expect(rig.terminal).toHaveLength(1);
     expect(rig.output.join(" ")).not.toContain("answer");
+  });
+
+  test("keeps a confirmed cancellation when the stream is still open", async () => {
+    const rig = await fixture();
+    const streamGate = deferred();
+    const waited = deferred();
+    rig.beforeStream = () => streamGate.promise;
+    rig.beforeWait = async () => {
+      waited.resolve();
+    };
+
+    rig.waitStatus = "cancelled";
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    await waited.promise;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    rig.runtime.interrupt(rig.turn, false);
+    await running;
+    streamGate.resolve();
+    expect(rig.terminal).toEqual(["interrupted"]);
+    expect(rig.unknown()).toBe(false);
   });
 
   test("refuses to resume under another login before opening the agent", async () => {
@@ -316,6 +450,7 @@ const fixture = async () => {
   const calls: string[] = [];
   const terminal: string[] = [];
   const output: string[] = [];
+  const failureMessages: string[] = [];
   let unknown = false;
   let approval: Pick<AgentOptions, "tools" | "local"> | undefined;
   let state = renderTurnStarted({
@@ -332,6 +467,7 @@ const fixture = async () => {
     calls,
     terminal,
     output,
+    failureMessages,
     store,
     identity,
     opened,
@@ -342,6 +478,10 @@ const fixture = async () => {
     beforeStream: async () => {},
     beforeWait: async () => {},
     onCancel: () => {},
+    ownsAgent: async () => true,
+    canResume: async () => true,
+    followupRun: undefined as Run | undefined,
+    waitStatus: "finished" as "finished" | "cancelled",
     steer: undefined as
       | ((text: string) => Promise<SteerAckOutcome>)
       | undefined,
@@ -377,13 +517,14 @@ const fixture = async () => {
     wait: async () => {
       calls.push("wait");
       await rig.beforeWait();
-      return { id: "run", status: "finished", model: { id: "model" } };
+      return { id: "run", status: rig.waitStatus, model: { id: "model" } };
     },
     cancel: async () => {
       calls.push("cancel");
       rig.onCancel();
     },
   } as unknown as Run;
+  let sends = 0;
   const agent = {
     agentId: "agent-1",
     send: async () => {
@@ -393,7 +534,10 @@ const fixture = async () => {
       if (rig.sendFails)
         // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports send failure by throwing.
         throw new Error("synthetic");
-      return run;
+      sends++;
+      return sends === 1
+        ? run
+        : (rig.followupRun ?? { ...run, id: `run-${sends}` });
     },
     close: () => {
       calls.push("close");
@@ -414,7 +558,8 @@ const fixture = async () => {
       }),
   };
   const agents = {
-    canResume: async () => Result.ok(true),
+    ownsAgent: async () => Result.ok(await rig.ownsAgent()),
+    canResume: async () => Result.ok(await rig.canResume()),
     hasRun: async () => Result.ok(true),
     open: async (options: {
       approval: Pick<AgentOptions, "tools" | "local">;
@@ -466,7 +611,8 @@ const fixture = async () => {
     finish: (outcome) => {
       terminal.push(outcome.status);
     },
-    fail: () => {
+    fail: (error) => {
+      failureMessages.push(error.message);
       terminal.push("failed");
     },
     markOutcomeUnknown: () => {
@@ -480,6 +626,7 @@ const fixture = async () => {
     ...rig,
     runtime,
     turn,
+    initialRun: () => run,
     unknown: () => unknown,
     approval: () => approval,
     get beforeOpen() {
@@ -511,6 +658,30 @@ const fixture = async () => {
     },
     set onCancel(value) {
       rig.onCancel = value;
+    },
+    get ownsAgent() {
+      return rig.ownsAgent;
+    },
+    set ownsAgent(value) {
+      rig.ownsAgent = value;
+    },
+    get canResume() {
+      return rig.canResume;
+    },
+    set canResume(value) {
+      rig.canResume = value;
+    },
+    get followupRun() {
+      return rig.followupRun;
+    },
+    set followupRun(value) {
+      rig.followupRun = value;
+    },
+    get waitStatus() {
+      return rig.waitStatus;
+    },
+    set waitStatus(value) {
+      rig.waitStatus = value;
     },
     get steer() {
       return rig.steer;

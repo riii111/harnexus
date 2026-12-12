@@ -15,6 +15,7 @@ export const cursorSteering = (
   let current: Run | null = null;
   let accepted = 0;
   let expired = false;
+  let unconfirmed = false;
   let unsettled = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new AbortController();
@@ -78,6 +79,7 @@ export const cursorSteering = (
         }
 
         if (outcome === null) {
+          unconfirmed = true;
           stop();
           onUnconfirmed();
         }
@@ -94,6 +96,7 @@ export const cursorSteering = (
     current = null;
     if (unsettled > 0) {
       timer = setTimeout(() => {
+        unconfirmed = true;
         stop();
         onUnconfirmed();
       }, deadlineMs);
@@ -105,23 +108,24 @@ export const cursorSteering = (
     const waiting = pending;
     pending = [];
     if (waiting.length === 0) return [];
-    const settled = await waitForAbort(
-      Promise.all(waiting),
-      AbortSignal.any([signal, timeout.signal]),
-    );
+    const settled =
+      unsettled === 0
+        ? await Promise.all(waiting)
+        : await waitForAbort(
+            Promise.all(waiting),
+            AbortSignal.any([signal, timeout.signal]),
+          );
     if (settled === ABORTED) {
       stop();
       return null;
     }
 
     const followups: Followup[] = [];
-    const seen = new Set<string>();
     for (const { text, outcome } of settled) {
       if (outcome === "complete_delivered") continue;
       if (outcome === "revert_to_followup") followups.push({ text });
       else if (outcome && typeof outcome === "object" && outcome.run) {
-        if (!seen.has(outcome.run.id)) followups.push({ run: outcome.run });
-        seen.add(outcome.run.id);
+        followups.push({ run: outcome.run });
       } else {
         stop();
         return null;
@@ -131,5 +135,12 @@ export const cursorSteering = (
     return followups;
   };
 
-  return { setRun, endRun, accept, afterRun, stop };
+  return {
+    setRun,
+    endRun,
+    accept,
+    afterRun,
+    stop,
+    hasUnconfirmed: () => unconfirmed || unsettled > 0,
+  };
 };

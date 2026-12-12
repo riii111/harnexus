@@ -104,6 +104,17 @@ export const createCursorAgents = ({
     });
   };
 
+  const ownsAgent = async (agentId: string, cwd: string) => {
+    if (!agentId || agentId.startsWith("bc-"))
+      return Result.err(cursorFailure("configuration"));
+    const loaded = await getBackend();
+    if (loaded.isErr()) return loaded;
+    return cursorCall(async () => {
+      const agent = await loaded.value.store.agents.get({ agentId });
+      return agent !== null && agent.agentId === agentId && agent.cwd === cwd;
+    });
+  };
+
   const canResume = async (agentId: string, cwd: string) => {
     if (!agentId || agentId.startsWith("bc-"))
       return Result.err(cursorFailure("configuration"));
@@ -196,7 +207,7 @@ export const createCursorAgents = ({
     });
   };
 
-  return { open, canResume, hasRun, history, dispose };
+  return { open, ownsAgent, canResume, hasRun, history, dispose };
 };
 
 const loadBackend: Loader = async (stateRoot, workspaceRef) => {

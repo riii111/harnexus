@@ -55,6 +55,24 @@ describe("Cursor steering", () => {
     expect(await steering.afterRun()).toBeNull();
     reply.resolve("complete_delivered");
   });
+
+  test("retains a delivered acknowledgement after a stop", async () => {
+    const controller = new AbortController();
+    const acknowledged = deferred<void>();
+    const steering = cursorSteering(controller.signal);
+    steering.setRun(
+      fakeRun("initial", async () => {
+        acknowledged.resolve();
+        return "complete_delivered";
+      }),
+    );
+    expect(steering.accept("one")).toBeNull();
+    await acknowledged.promise;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    steering.stop();
+    expect(await steering.afterRun()).toEqual([]);
+  });
 });
 
 const fakeRun = (

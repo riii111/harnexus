@@ -37,6 +37,8 @@ import { cursorApprovals } from "./approvals.ts";
 import { cursorSteering } from "./steering.ts";
 
 type CursorTag = "CursorFailed";
+const STEER_UNCONFIRMED =
+  "The Cursor additional instruction is unconfirmed; inspect the history before continuing.";
 type Live = {
   turnId: string;
   abort: AbortController;
@@ -141,7 +143,7 @@ export const createCursorRuntime = <Tag extends string>(
 
       if (turn.recovering) {
         const available = prior
-          ? await agents.canResume(prior.agentId, turn.record.worktree)
+          ? await agents.ownsAgent(prior.agentId, turn.record.worktree)
           : null;
         if (available === null || available.isErr() || !available.value) {
           turn.markOutcomeUnknown();
@@ -301,6 +303,12 @@ export const createCursorRuntime = <Tag extends string>(
         }
       }
 
+      if (held.abort.signal.aborted) {
+        if (turn.recovering) turn.markOutcomeUnknown();
+        turn.finish({ status: "interrupted" }, null);
+        return;
+      }
+
       const started = await sendCursor(agent, text, selected.selection, mode);
       if (started.isErr()) {
         turn.markOutcomeUnknown();
@@ -370,10 +378,29 @@ export const createCursorRuntime = <Tag extends string>(
         }
 
         const current = next.value;
+        if (
+          current.agentId !== agent.agentId ||
+          typeof current.id !== "string" ||
+          current.id === "" ||
+          ("text" in nextRun && seenRuns.has(current.id))
+        ) {
+          held.steering.setRun(current);
+          stop(held);
+          turn.markOutcomeUnknown();
+          fail(
+            turn,
+            "The Cursor follow-up could not be matched to a new run; inspect the history before continuing.",
+          );
+          return;
+        }
+
+        seenRuns.add(current.id);
         held.steering.setRun(current);
         if (held.abort.signal.aborted) stop(held);
         const waiting = waitCursor(current);
+        let terminal: Awaited<ReturnType<typeof waitCursor>> | undefined;
         void waiting.then((result) => {
+          terminal = result;
           if (result.isErr()) stop(held);
           else held.steering.endRun();
         });
@@ -387,7 +414,9 @@ export const createCursorRuntime = <Tag extends string>(
           stop(held);
           fail(
             turn,
-            "The Cursor stream could not be opened; check its outcome before continuing.",
+            held.steering.hasUnconfirmed()
+              ? STEER_UNCONFIRMED
+              : "The Cursor stream could not be opened; check its outcome before continuing.",
           );
           return;
         }
@@ -404,7 +433,9 @@ export const createCursorRuntime = <Tag extends string>(
             stop(held);
             fail(
               turn,
-              "The Cursor stream ended unexpectedly; check its outcome before continuing.",
+              held.steering.hasUnconfirmed()
+                ? STEER_UNCONFIRMED
+                : "The Cursor stream ended unexpectedly; check its outcome before continuing.",
             );
             return;
           }
@@ -468,12 +499,15 @@ export const createCursorRuntime = <Tag extends string>(
           } else if (message.type === "usage") usage = message.usage;
         }
 
-        const ended = await waitForAbort(waiting, held.abort.signal);
+        const ended =
+          terminal ?? (await waitForAbort(waiting, held.abort.signal));
         if (ended === ABORTED || ended.isErr()) {
           turn.markOutcomeUnknown();
           fail(
             turn,
-            "The Cursor result is unknown; check it before continuing.",
+            held.steering.hasUnconfirmed()
+              ? STEER_UNCONFIRMED
+              : "The Cursor result is unknown; check it before continuing.",
           );
           return;
         }
@@ -483,10 +517,7 @@ export const createCursorRuntime = <Tag extends string>(
         if (followups === null) {
           turn.markOutcomeUnknown();
           stop(held);
-          fail(
-            turn,
-            "The Cursor additional instruction is unconfirmed; inspect the history before continuing.",
-          );
+          fail(turn, STEER_UNCONFIRMED);
           return;
         }
 
@@ -502,10 +533,7 @@ export const createCursorRuntime = <Tag extends string>(
         } else if (followups.length > 0 || followupQueue.length > 0) {
           turn.markOutcomeUnknown();
           stop(held);
-          fail(
-            turn,
-            "The Cursor additional instruction is unconfirmed; inspect the history before continuing.",
-          );
+          fail(turn, STEER_UNCONFIRMED);
           return;
         }
 

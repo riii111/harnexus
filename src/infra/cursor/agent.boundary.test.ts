@@ -251,4 +251,97 @@ describe("createCursorAgents", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("allows the SDK to clear an orphaned run before checking availability", async () => {
+    const rig = await recoveryStore(false);
+    try {
+      const owned = await rig.agents.ownsAgent("agent", rig.dir);
+      expect(owned.isOk() && owned.value).toBe(true);
+      const opened = await rig.open();
+      expect(opened.isOk()).toBe(true);
+      const ready = await rig.agents.canResume("agent", rig.dir);
+      expect(ready.isOk() && ready.value).toBe(true);
+    } finally {
+      await rig.close();
+    }
+  });
+
+  test("does not take over an agent held by another owner in the shared store", async () => {
+    const rig = await recoveryStore(true);
+    try {
+      const owned = await rig.agents.ownsAgent("agent", rig.dir);
+      expect(owned.isOk() && owned.value).toBe(true);
+      const opened = await rig.open();
+      expect(opened.isErr()).toBe(true);
+      const ready = await rig.agents.canResume("agent", rig.dir);
+      expect(ready.isOk() && ready.value).toBe(false);
+    } finally {
+      await rig.close();
+    }
+  });
 });
+
+const recoveryStore = async (ownerAlive: boolean) => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-recovery-store-"));
+  const store = await SqliteLocalAgentStore.open({
+    stateRoot: dir,
+    workspaceRef: dir,
+  });
+  const savedAgent = {
+    agentId: "agent",
+    cwd: dir,
+    status: "running" as const,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const savedRun = {
+    runId: "run",
+    agentId: "agent",
+    turnNumber: 1,
+    status: "running" as const,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  await store.agents.create({ agent: savedAgent });
+  await store.runs.create({ run: savedRun });
+  const agents = createCursorAgents({
+    stateRoot: dir,
+    workspaceRef: dir,
+    load: async () =>
+      Result.ok({
+        store,
+        Agent: {
+          create: async () => ({}) as SDKAgent,
+          resume: async () => {
+            if (ownerAlive)
+              // oxlint-disable-next-line harnexus/no-throw-try-catch -- the fake SDK rejects a resume held by a live owner.
+              throw new Error("agent busy");
+            await store.runs.update({
+              run: { ...savedRun, status: "cancelled" },
+            });
+            await store.agents.update({
+              agent: { ...savedAgent, status: "idle" },
+            });
+            return { agentId: "agent" } as SDKAgent;
+          },
+        },
+      }),
+  });
+  return {
+    dir,
+    agents,
+    open: () =>
+      agents.open({
+        credentials: { apiKey: "synthetic" },
+        model: { id: "model" },
+        cwd: dir,
+        mode: "agent",
+        agentId: "agent",
+        approval: { tools: [], local: {} },
+      }),
+    close: async () => {
+      await store.dispose();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+};
