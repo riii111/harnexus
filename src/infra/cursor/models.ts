@@ -13,17 +13,19 @@ export type CursorModel = {
 export const cursorModels = (
   models: readonly CursorCatalogModel[],
 ): CursorModel[] => {
-  const groups = new Map<string, CursorCatalogModel[]>();
+  const groups = new Map<
+    string,
+    { model: CursorCatalogModel; duplicate: boolean }
+  >();
   for (const model of models) {
-    const group = groups.get(model.id) ?? [];
-    group.push(model);
-    groups.set(model.id, group);
+    const group = groups.get(model.id);
+    if (group) group.duplicate = true;
+    else groups.set(model.id, { model, duplicate: false });
   }
 
-  return [...groups.values()].flatMap((group) => {
-    const first = group[0];
-    return first ? [toModel(first, group.length > 1)] : [];
-  });
+  return [...groups.values()].map(({ model, duplicate }) =>
+    toModel(model, duplicate),
+  );
 };
 
 export const selectCursorModel = (
@@ -104,9 +106,11 @@ const toModel = (
         efforts: [],
         unavailable: "cost_unavailable",
       };
-    const rest = params.filter((param) => param.id !== "optimize_for");
-    rest.push({ id: "optimize_for", value: "cost" });
-    const selection = { id: model.id, params: rest };
+    // Other defaults may belong to a different routing mode, so select only the explicit Cost mode.
+    const selection = {
+      id: model.id,
+      params: [{ id: "optimize_for", value: "cost" }],
+    };
     return {
       id,
       displayName: `${model.displayName} (Cost)`,

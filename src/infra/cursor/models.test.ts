@@ -42,6 +42,67 @@ describe("cursorModels", () => {
     });
   });
 
+  test("does not copy settings from another Auto mode into Cost", () => {
+    const models = [
+      {
+        id: "auto-smart",
+        displayName: "Auto",
+        parameters: [
+          {
+            id: "optimize_for",
+            values: [{ value: "balanced" }, { value: "cost" }],
+          },
+          {
+            id: "reasoning_effort",
+            values: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+        variants: [
+          {
+            displayName: "Balanced",
+            isDefault: true,
+            params: [
+              { id: "optimize_for", value: "balanced" },
+              { id: "reasoning_effort", value: "high" },
+            ],
+          },
+          {
+            displayName: "Cost",
+            params: [
+              { id: "optimize_for", value: "cost" },
+              { id: "reasoning_effort", value: "low" },
+            ],
+          },
+        ],
+      },
+    ];
+    const entry = cursorModels(models)[0];
+    const expected = {
+      id: "auto-smart",
+      params: [{ id: "optimize_for", value: "cost" }],
+    };
+    expect(entry?.selection).toEqual(expected);
+    expect(selectCursorModel(models, "cursor-auto-smart")).toEqual({
+      selection: expected,
+      reason: null,
+    });
+    expect(entry?.efforts).toEqual(["low"]);
+    expect(selectCursorModel(models, "cursor-auto-smart", "low")).toEqual({
+      selection: {
+        id: "auto-smart",
+        params: [
+          { id: "optimize_for", value: "cost" },
+          { id: "reasoning_effort", value: "low" },
+        ],
+      },
+      reason: null,
+    });
+    expect(selectCursorModel(models, "cursor-auto-smart", "high")).toEqual({
+      selection: null,
+      reason: "unsupported_effort",
+    });
+  });
+
   test("preserves default parameters and rejects unknown or duplicate effort values", () => {
     const models = [
       {
