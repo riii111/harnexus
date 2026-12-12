@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import type { SDKAgent, SDKMessage, TokenUsage } from "@cursor/sdk";
+import type { SDKAgent, TokenUsage } from "@cursor/sdk";
 import { Result } from "better-result";
 
 import {
@@ -11,6 +11,7 @@ import {
   streamCursor,
   waitCursor,
 } from "../../../infra/cursor/agent.boundary.ts";
+import { sameCursorIdentity } from "../../../infra/cursor/identity.ts";
 import {
   cursorModels,
   selectCursorModel,
@@ -24,25 +25,21 @@ import type { ThreadStore } from "../../../infra/thread-store.ts";
 import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { createCodexLink } from "../../link/codex-link.ts";
+import { isCursorModel } from "../model-target.ts";
 import { readSkills } from "../skills/skill-attachments.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { createTurnRecords } from "../turn/turn-records.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
-import {
-  finishTextDelta,
-  renderNotice,
-  renderTextDelta,
-  renderToolProgress,
-} from "../turn/turn.view.ts";
 import { cursorApprovals, cursorLinkApproval } from "./approvals.ts";
 import type { CursorLogEvent } from "./diagnostics.ts";
 import { cursorLink } from "./link.ts";
+import { createRunDisplay } from "./run-display.ts";
 import { cursorSteering } from "./steering.ts";
 
 type CursorTag = "CursorFailed";
 const STEER_UNCONFIRMED =
   "The Cursor additional instruction is unconfirmed; inspect the history before continuing.";
-type Live = {
+type ActiveCursorTurn = {
   turnId: string;
   abort: AbortController;
   steering: ReturnType<typeof cursorSteering>;
@@ -83,12 +80,12 @@ export const createCursorRuntime = <Tag extends string>(
   }: Deps,
 ): TurnRuntime<Tag | CursorTag> => {
   type Turn = RunningTurn<Tag | CursorTag>;
-  const live = new Map<string, Live>();
+  const live = new Map<string, ActiveCursorTurn>();
   const records = createTurnRecords();
   const totals = new Map<string, TokenUsage>();
   const isCursor = (turn: Turn) =>
-    turn.model.startsWith("cursor-") || turn.record.cursor !== undefined;
-  const stop = (held: Live) => {
+    isCursorModel(turn.model) || turn.record.cursor !== undefined;
+  const stop = (held: ActiveCursorTurn) => {
     held.abort.abort();
     held.link?.stopWrites();
     held.steering.stop();
@@ -103,7 +100,7 @@ export const createCursorRuntime = <Tag extends string>(
   const run = async (turn: Turn) => {
     if (!isCursor(turn)) return inner.run(turn as RunningTurn<Tag>);
     const abort = new AbortController();
-    const held: Live = {
+    const held: ActiveCursorTurn = {
       turnId: turn.turnId,
       abort,
       steering: cursorSteering(
@@ -154,12 +151,7 @@ export const createCursorRuntime = <Tag extends string>(
 
       const { api, options, identity } = context.value;
       const prior = turn.record.cursor;
-      if (
-        prior &&
-        (prior.loginId !== identity.loginId ||
-          prior.userId !== identity.userId ||
-          prior.teamId !== identity.teamId)
-      ) {
+      if (prior && !sameCursorIdentity(prior, identity)) {
         fail(
           turn,
           "This Cursor conversation belongs to a different login or team.",
@@ -228,7 +220,6 @@ export const createCursorRuntime = <Tag extends string>(
         turn: approvalTurn,
         mode: turn.input.permissionMode,
         permissionMode,
-        cwd: turn.record.worktree,
         signal: held.abort.signal,
         log: (kind) => log({ event: "cursor_diagnostic", kind }),
       });
@@ -327,12 +318,7 @@ export const createCursorRuntime = <Tag extends string>(
       const rechecked = await session.withSession(async (value) =>
         Result.ok(value.identity),
       );
-      if (
-        rechecked.isErr() ||
-        rechecked.value.loginId !== identity.loginId ||
-        rechecked.value.userId !== identity.userId ||
-        rechecked.value.teamId !== identity.teamId
-      ) {
+      if (rechecked.isErr() || !sameCursorIdentity(rechecked.value, identity)) {
         fail(turn, "The Cursor login changed before the message was sent.");
         return;
       }
@@ -387,15 +373,12 @@ export const createCursorRuntime = <Tag extends string>(
       held.steering.setRun(started.value);
       if (held.abort.signal.aborted) stop(held);
 
-      const matched =
-        typeof started.value.id === "string" && started.value.id !== ""
-          ? await agents.hasRun(
-              agent.agentId,
-              turn.record.worktree,
-              started.value.id,
-            )
-          : null;
-      if (matched !== null && matched.isOk() && matched.value)
+      const matched = await agents.hasRun(
+        agent.agentId,
+        turn.record.worktree,
+        started.value.id,
+      );
+      if (matched.isOk() && matched.value)
         records.note(turn.threadId, turn.turnId, started.value.id);
       else if (turn.recovering) {
         stop(held);
@@ -471,10 +454,7 @@ export const createCursorRuntime = <Tag extends string>(
           if (result.isErr()) stop(held);
           else held.steering.endRun();
         });
-        let thinking = false;
-        let usage: TokenUsage | undefined;
-        let reportedModel: string | undefined;
-        let deltaText = "";
+        const display = createRunDisplay(turn, selected.selection.id, now, log);
         const openedStream = await streamCursor(current);
         if (openedStream.isErr()) {
           turn.markOutcomeUnknown();
@@ -508,74 +488,7 @@ export const createCursorRuntime = <Tag extends string>(
           }
 
           if (next.value.done) break;
-          const message: SDKMessage = next.value.value;
-          if (!turn.isOpen()) continue;
-          if (
-            message.type === "system" &&
-            typeof message.model?.id === "string"
-          ) {
-            reportedModel = message.model.id;
-          } else if (message.type === "assistant") {
-            const text = message.message.content
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join("");
-            if (text) {
-              deltaText += text;
-              turn.apply(renderTextDelta(turn.state(), text, now()));
-            }
-          } else if (message.type === "thinking" && !thinking) {
-            thinking = true;
-            turn.apply(
-              renderNotice(turn.state(), "Thinking…", "commentary", now()),
-            );
-          } else if (message.type === "summary") {
-            turn.apply(
-              renderNotice(
-                turn.state(),
-                `Context summary: ${message.status}`,
-                "commentary",
-                now(),
-              ),
-            );
-          } else if (
-            message.type === "tool_call" &&
-            /^[\w.-]{1,80}$/.test(message.name) &&
-            typeof message.call_id === "string" &&
-            message.call_id !== "" &&
-            (message.status === "running" ||
-              message.status === "completed" ||
-              message.status === "error")
-          ) {
-            if (deltaText) {
-              turn.apply(finishTextDelta(turn.state(), "commentary", now()));
-              deltaText = "";
-            }
-
-            turn.apply(
-              renderToolProgress(
-                turn.state(),
-                {
-                  id: message.call_id,
-                  name: message.name,
-                  status: message.status,
-                },
-                now(),
-              ),
-            );
-          } else if (message.type === "usage") usage = message.usage;
-          else if (
-            ![
-              "system",
-              "thinking",
-              "summary",
-              "user",
-              "status",
-              "request",
-              "task",
-            ].includes(message.type)
-          )
-            log({ event: "cursor_diagnostic", kind: "unknown_stream_item" });
+          if (turn.isOpen()) display.show(next.value.value);
         }
 
         const ended =
@@ -616,47 +529,10 @@ export const createCursorRuntime = <Tag extends string>(
           return;
         }
 
-        if (deltaText) {
-          turn.apply(
-            finishTextDelta(
-              turn.state(),
-              followupQueue.length > 0 ? "commentary" : "final_answer",
-              now(),
-            ),
-          );
-        }
-
-        if (!deltaText && result.result)
-          turn.apply(
-            renderNotice(
-              turn.state(),
-              result.result,
-              followupQueue.length > 0 ? "commentary" : "final_answer",
-              now(),
-            ),
-          );
-        if (
-          reportedModel &&
-          !["auto", "auto-smart"].includes(selected.selection.id) &&
-          reportedModel !== selected.selection.id
-        )
-          turn.apply(
-            renderNotice(
-              turn.state(),
-              `Cursor reported a different model: ${reportedModel}`,
-              "commentary",
-              now(),
-            ),
-          );
-        turn.apply(
-          renderNotice(
-            turn.state(),
-            "The actual model used by Cursor is unknown.",
-            "commentary",
-            now(),
-          ),
+        const usage = display.finish(
+          result,
+          followupQueue.length > 0 ? "commentary" : "final_answer",
         );
-        usage = result.usage ?? usage;
         if (usage) reportUsage(turn, usage, totals, send, now());
         if (followupQueue.length > 0) continue;
         if (result.status === "cancelled")
@@ -689,7 +565,11 @@ export const createCursorRuntime = <Tag extends string>(
     recordOf: (threadId, turnId) =>
       records.recordOf(threadId, turnId) ?? inner.recordOf(threadId, turnId),
     forgetThread: (threadId, ended) => {
-      if (ended === "deleted") records.forget(threadId);
+      if (ended === "deleted") {
+        records.forget(threadId);
+        totals.delete(threadId);
+      }
+
       inner.forgetThread(threadId, ended);
     },
     run,

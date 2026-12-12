@@ -16,6 +16,7 @@ import {
 } from "../../lib/fs.boundary.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
 import { acquireLock } from "../state-locks.ts";
+import type { CursorIdentity } from "./identity.ts";
 import { cursorModels } from "./models.ts";
 import {
   cursorCall,
@@ -151,11 +152,7 @@ export const cursorSession = (deps: Deps) => {
     operation: (context: {
       api: CursorSdk;
       options: { apiKey: string; teamId?: number };
-      identity: {
-        userId: number | null;
-        loginId: string;
-        teamId: number | null;
-      };
+      identity: CursorIdentity;
     }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
   ) => {
     const initial = await snapshot();

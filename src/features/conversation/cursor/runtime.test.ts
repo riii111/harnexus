@@ -9,6 +9,7 @@ import type {
   SDKAgent,
   SDKMessage,
   SteerAckOutcome,
+  TokenUsage,
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
@@ -25,6 +26,25 @@ afterEach(async () => {
 });
 
 describe("Cursor runtime", () => {
+  test("retains usage across archive and clears it when the thread is deleted", async () => {
+    const rig = await fixture();
+    rig.usage = {
+      inputTokens: 2,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 3,
+    };
+
+    await rig.runtime.run(rig.turn);
+    rig.runtime.forgetThread("thread", "archived");
+    await rig.runtime.run(rig.turn);
+    rig.runtime.forgetThread("thread", "deleted");
+    await rig.runtime.run(rig.turn);
+
+    expect(rig.usageTotals).toEqual([3, 6, 3]);
+  });
+
   test("saves the local conversation before sending once and completes the run", async () => {
     const rig = await fixture();
     await rig.runtime.run(rig.turn);
@@ -545,6 +565,7 @@ const fixture = async (withLink = false) => {
   const output: string[] = [];
   const failureMessages: string[] = [];
   const diagnostics: string[] = [];
+  const usageTotals: number[] = [];
   let unknown = false;
   let stoppedLink = false;
   let approval: Pick<AgentOptions, "tools" | "local"> | undefined;
@@ -584,6 +605,7 @@ const fixture = async (withLink = false) => {
       | undefined,
     systemModel: "",
     sendFails: false,
+    usage: undefined as TokenUsage | undefined,
   };
   const run = {
     id: "run",
@@ -614,7 +636,12 @@ const fixture = async (withLink = false) => {
     wait: async () => {
       calls.push("wait");
       await rig.beforeWait();
-      return { id: "run", status: rig.waitStatus, model: { id: "model" } };
+      return {
+        id: "run",
+        status: rig.waitStatus,
+        model: { id: "model" },
+        usage: rig.usage,
+      };
     },
     cancel: async () => {
       calls.push("cancel");
@@ -681,7 +708,12 @@ const fixture = async (withLink = false) => {
     session: session as never,
     agents: agents as never,
     store,
-    send: () => {},
+    send: (message) => {
+      const notification = message as {
+        params: { tokenUsage: { total: { totalTokens: number } } };
+      };
+      usageTotals.push(notification.params.tokenUsage.total.totalTokens);
+    },
     log: ({ kind }) => diagnostics.push(kind),
     ...(withLink && {
       links: {
@@ -739,6 +771,13 @@ const fixture = async (withLink = false) => {
   };
   return {
     ...rig,
+    usageTotals,
+    get usage() {
+      return rig.usage;
+    },
+    set usage(value) {
+      rig.usage = value;
+    },
     diagnostics,
     runtime,
     turn,
