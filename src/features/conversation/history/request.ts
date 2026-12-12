@@ -176,9 +176,9 @@ export const createHistoryRequests = ({
     }
 
     // A live turn's id leaves the history once the turn ends, so a cursor or turn naming it then names the recorded turn its prompt opened.
-    const known = new Set(history.value.map((entry) => entry.turn.id));
     const resolve = (turnId: string) => {
-      const record = known.has(turnId) ? null : recordOf(threadId, turnId);
+      if (history.value.some(({ turn }) => turn.id === turnId)) return turnId;
+      const record = recordOf(threadId, turnId);
       return record === null ? turnId : historyTurnId(record);
     };
 
@@ -368,7 +368,7 @@ const RECORD_UNREADABLE =
   "Harnexus cannot read this thread's Claude conversation record.";
 const CURSOR_RECORD_UNREADABLE =
   "Harnexus cannot read this thread's Cursor conversation record.";
-const UNKNOWN_CURSOR = "The cursor does not name a page of this Claude thread.";
+const UNKNOWN_CURSOR = "The cursor does not name a page of this thread.";
 
 export const shortId = (id: string) =>
   // Only the ids' kind and first characters are logged, enough to tell a live turn from a recorded one and match them up.
