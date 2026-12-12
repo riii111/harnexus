@@ -2,7 +2,14 @@
 // nor epochs are credentials; the opt-in socket and file permissions are unchanged.
 import { Database } from "bun:sqlite";
 import { randomUUID, createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, mkdirSync, openSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+} from "node:fs";
 import { dirname } from "node:path";
 
 import { z } from "zod";
@@ -286,6 +293,73 @@ export const lifecycle = (
       },
     };
   });
+
+export const origin = (
+  statePath: string,
+  threadId: string,
+): Answer<unknown> => {
+  if (!id.safeParse(threadId).success)
+    return invalid("a thread ID is required");
+
+  let db: Database | undefined;
+  try {
+    const path = statePath + ".autonomy.sqlite";
+    let fd: number;
+    try {
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (error) {
+      if (
+        !(error instanceof Error && "code" in error && error.code === "ENOENT")
+      )
+        throw error;
+
+      try {
+        lstatSync(path);
+      } catch (statError) {
+        if (
+          statError instanceof Error &&
+          "code" in statError &&
+          statError.code === "ENOENT"
+        )
+          return { value: { threadId, delegated: false } };
+
+        throw statError;
+      }
+
+      throw error;
+    }
+
+    try {
+      const file = fstatSync(fd);
+      if (
+        !file.isFile() ||
+        (file.mode & 0o077) !== 0 ||
+        file.uid !== process.getuid?.()
+      )
+        return rejected(
+          "autonomy store must be a private regular file owned by the current user",
+        );
+    } finally {
+      closeSync(fd);
+    }
+
+    db = new Database(path, { readonly: true });
+    const found = db
+      .query<{ found: number }, [string]>(
+        "SELECT 1 AS found FROM delegate_handoffs WHERE child=? LIMIT 1",
+      )
+      .get(threadId);
+    return { value: { threadId, delegated: found !== null } };
+  } catch {
+    return {
+      outcome: "tool_error",
+      message:
+        "autonomy store unavailable; inspect path, permissions, or busy database",
+    };
+  } finally {
+    db?.close();
+  }
+};
 
 // The active registrations whose current generation bound this source.
 export const parentsOf = (statePath: string, source: string) =>
@@ -661,11 +735,10 @@ export const recordFirstTurn = (
     if (
       childThreadId !== admission.parentThreadId &&
       childThreadId !== receipt?.caller &&
-      isActiveGrant(db, key) &&
       receipt?.handedOff &&
       rememberChild(db, key, childThreadId, receipt.child)
     ) {
-      bindChild(db, key, childThreadId);
+      if (isActiveGrant(db, key)) bindChild(db, key, childThreadId);
       return { value: null };
     }
 
@@ -725,6 +798,20 @@ export const beginWrite = <T>(
         key,
       );
     return { value: send() };
+  });
+
+export const beginOrdinaryWrite = <T>(
+  statePath: string,
+  threadId: string,
+  send: () => T,
+): Answer<T> =>
+  withStore(statePath, (db) => {
+    const child = db
+      .query<{ found: number }, [string]>(
+        "SELECT 1 AS found FROM delegate_handoffs WHERE child=? LIMIT 1",
+      )
+      .get(threadId);
+    return child ? rejected("autonomous destination") : { value: send() };
   });
 
 // Re-check the grant at every read-state write; a stop must keep the child's unread mark.

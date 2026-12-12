@@ -1,4 +1,4 @@
-import { lifecycle } from "../infra/autonomy.boundary.ts";
+import { lifecycle, origin } from "../infra/autonomy.boundary.ts";
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
@@ -6,7 +6,7 @@ import { callV1, EXIT, exitOf } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -22,15 +22,17 @@ export const runAutonomy = async (
   },
 ): Promise<CommandRun> => {
   const [op, target, ...extra] = argv;
-  const lookup = op === "status" || op === "history";
+  const lookup = op === "status" || op === "history" || op === "origin";
 
   if (
     extra.length ||
+    (op === "origin" && target === undefined) ||
     (!lookup && target !== undefined) ||
     !op ||
     ![
       "status",
       "history",
+      "origin",
       "list",
       "start",
       "stop",
@@ -74,7 +76,10 @@ export const runAutonomy = async (
   const path = loadStatePath(deps.env);
   if (path.isErr()) return failed("invalid", path.error.message);
 
-  const result = lifecycle(path.value, op, thread, input);
+  const result =
+    op === "origin"
+      ? origin(path.value, thread)
+      : lifecycle(path.value, op, thread, input);
   return "value" in result
     ? {
         code: EXIT.done,
