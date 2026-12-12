@@ -23,9 +23,9 @@ import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
 import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
-import { createTurnRecords } from "../claude/turn-records.ts";
 import { readSkills } from "../skills/skill-attachments.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
+import { createTurnRecords } from "../turn/turn-records.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
 import {
   finishTextDelta,
