@@ -356,7 +356,7 @@ const createThreadStore = (
                 message: "the conversation is already bound",
               }),
             );
-          return Result.ok({ ...mapping, cursor });
+          return Result.ok({ ...mapping, cursor: pickCursorFields(cursor) });
         },
       ),
 
@@ -621,7 +621,9 @@ const pickMappingFields = (mapping: ThreadMapping): ThreadMapping => ({
   sessionId: mapping.sessionId,
   ...(mapping.rewind === undefined ? {} : { rewind: { ...mapping.rewind } }),
   ...(mapping.cloud === undefined ? {} : { cloud: { ...mapping.cloud } }),
-  ...(mapping.cursor === undefined ? {} : { cursor: { ...mapping.cursor } }),
+  ...(mapping.cursor === undefined
+    ? {}
+    : { cursor: pickCursorFields(mapping.cursor) }),
   ...(mapping.archived === true ? { archived: true as const } : {}),
   model: mapping.model,
   effort: mapping.effort,
@@ -664,6 +666,13 @@ const isNonEmptyString = (value: unknown): value is string =>
 
 const isPositiveInteger = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+const pickCursorFields = (cursor: CursorLink): CursorLink => ({
+  agentId: cursor.agentId,
+  loginId: cursor.loginId,
+  userId: cursor.userId,
+  teamId: cursor.teamId,
+});
 
 const STATE_VERSION = 1;
 

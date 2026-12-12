@@ -39,12 +39,14 @@ describe("openThreadStore", () => {
       teamId: 7,
     };
     const signal = new AbortController().signal;
-    expect((await store.bindCursor("thread-1", cursor, signal)).isOk()).toBe(
+    const extra = { ...cursor, secret: "discard" };
+    expect((await store.bindCursor("thread-1", extra, signal)).isOk()).toBe(
       true,
     );
 
     const reopened = await openStore();
     expect(reopened.get("thread-1")?.cursor).toEqual(cursor);
+    expect(await readFile(path, "utf8")).not.toContain("discard");
     expect(
       (await reopened.bindCursor("thread-2", cursor, signal)).isErr(),
     ).toBe(true);
