@@ -70,6 +70,28 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
   });
 
+  test("refuses an unknown-outcome recovery before sending and keeps it unknown", async () => {
+    const rig = await fixture();
+    rig.turn.recovering = true;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls).toEqual([]);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.unknown()).toBe(true);
+  });
+
+  test("does not treat the requested model echoed by wait as the actual model", async () => {
+    const rig = await fixture();
+    rig.systemModel = "different-model";
+    await rig.runtime.run(rig.turn);
+    expect(rig.output.join(" ")).toContain(
+      "Cursor reported a different model: different-model",
+    );
+    expect(rig.output.join(" ")).toContain(
+      "actual model used by Cursor is unknown",
+    );
+    expect(rig.terminal).toEqual(["completed"]);
+  });
+
   test("stops a blocked stream and waits once for its terminal result", async () => {
     const rig = await fixture();
     const streamGate = deferred();
@@ -153,12 +175,20 @@ const fixture = async () => {
     beforeStream: async () => {},
     beforeWait: async () => {},
     onCancel: () => {},
+    systemModel: "",
     sendFails: false,
   };
   const run = {
     stream: async function* () {
       streaming.resolve();
       await rig.beforeStream();
+      if (rig.systemModel)
+        yield {
+          type: "system",
+          agent_id: "agent-1",
+          run_id: "run",
+          model: { id: rig.systemModel },
+        } as SDKMessage;
       yield {
         type: "assistant",
         agent_id: "agent-1",
@@ -298,6 +328,12 @@ const fixture = async () => {
     },
     set onCancel(value) {
       rig.onCancel = value;
+    },
+    get systemModel() {
+      return rig.systemModel;
+    },
+    set systemModel(value) {
+      rig.systemModel = value;
     },
     get sendFails() {
       return rig.sendFails;

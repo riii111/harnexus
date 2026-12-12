@@ -6,7 +6,6 @@ import type {
   Run,
   SDKAgent,
   SDKMessage,
-  SendOptions,
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
@@ -110,8 +109,7 @@ export const sendCursor = (
   text: string,
   model: ModelSelection,
   mode: "plan" | "agent",
-  onDelta: NonNullable<SendOptions["onDelta"]>,
-) => cursorCall(() => agent.send(text, { model, mode, onDelta }));
+) => cursorCall(() => agent.send(text, { model, mode }));
 export const waitCursor = (run: Run) => cursorCall(() => run.wait());
 export const cancelCursor = (run: Run) => cursorCall(() => run.cancel());
 export const closeCursor = (agent: SDKAgent) =>

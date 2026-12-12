@@ -182,7 +182,10 @@ export const createRouter = ({
     subagents,
     compatibility,
     claudeModels,
-    ...(cursorModels !== undefined && { cursorModels }),
+    ...(cursorModels !== undefined && {
+      cursorModels: () =>
+        cursorModels().filter((model) => !cursorCollisions.has(model.id)),
+    }),
     noteServerModels: (models, cursor, nextCursor) => {
       if (cursor === null) {
         cursorCollisions.clear();

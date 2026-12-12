@@ -78,7 +78,16 @@ describe("Cursor bridge wiring", () => {
         run_id: "run",
         message: {
           role: "assistant",
-          content: [{ type: "text", text: "Synthetic answer" }],
+          content: [{ type: "text", text: "Synthetic " }],
+        },
+      },
+      {
+        type: "assistant",
+        agent_id: "local-agent",
+        run_id: "run",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "answer" }],
         },
       },
     ];
@@ -194,9 +203,41 @@ describe("Cursor bridge wiring", () => {
             "method" in message && message.method === "item/agentMessage/delta",
         ),
       ).toHaveLength(2);
+      const messages = sent as {
+        method?: string;
+        params?: {
+          item?: { type: string; phase?: string; text?: string };
+          turn?: { items: { type: string; phase?: string; text?: string }[] };
+        };
+      }[];
+      expect(
+        messages.flatMap((message) =>
+          message.method === "item/completed" &&
+          message.params?.item?.type === "agentMessage" &&
+          message.params.item.phase === "final_answer"
+            ? [message.params.item.text]
+            : [],
+        ),
+      ).toEqual(["Synthetic answer"]);
+      expect(
+        messages.flatMap((message) =>
+          message.method === "turn/completed"
+            ? (message.params?.turn?.items ?? [])
+                .filter(
+                  (item) =>
+                    item.type === "agentMessage" &&
+                    item.phase === "final_answer",
+                )
+                .map((item) => item.text)
+            : [],
+        ),
+      ).toEqual(["Synthetic answer"]);
       expect(JSON.stringify(sent)).not.toContain("private thinking");
       expect(JSON.stringify(sent)).not.toContain("hidden args");
       expect(JSON.stringify(sent)).not.toContain("hidden result");
+      expect(JSON.stringify(sent)).toContain(
+        "actual model used by Cursor is unknown",
+      );
       expect(
         sent.filter(
           (message) =>
@@ -231,6 +272,118 @@ describe("Cursor bridge wiring", () => {
         "wait",
         "close",
       ]);
+
+      await send({
+        id: 20,
+        method: "thread/start",
+        params: { cwd: dir, model: "cursor-model" },
+      });
+      await threads.router.fromServer(
+        Buffer.from(
+          `${JSON.stringify({ id: 20, result: { thread: { id: "thread-2", cwd: dir, model: "gpt" }, cwd: dir, model: "gpt" } })}\n`,
+        ),
+      );
+      const bothChecking = Promise.withResolvers<void>();
+      const releaseChecks = Promise.withResolvers<void>();
+      const releaseRuns = Promise.withResolvers<void>();
+      let checks = 0;
+      fake.state.beforeMe = async () => {
+        checks++;
+        if (checks <= 2) {
+          if (checks === 2) bothChecking.resolve();
+          await releaseChecks.promise;
+        }
+      };
+
+      sdk.state.wait = () => releaseRuns.promise;
+      await send({
+        id: 21,
+        method: "turn/start",
+        params: {
+          threadId: "thread",
+          input: [{ type: "text", text: "concurrent one", text_elements: [] }],
+        },
+      });
+      await send({
+        id: 22,
+        method: "turn/start",
+        params: {
+          threadId: "thread-2",
+          input: [{ type: "text", text: "concurrent two", text_elements: [] }],
+        },
+      });
+      const overlapped = await Promise.race([
+        bothChecking.promise.then(() => true),
+        Bun.sleep(2000).then(() => false),
+      ]);
+      releaseChecks.resolve();
+      expect(overlapped).toBe(true);
+      await until(
+        () =>
+          sdk.calls.filter((call) => call.operation === "send").length === 4,
+      );
+      expect(
+        sent.filter(
+          (message) =>
+            "method" in message && message.method === "turn/completed",
+        ),
+      ).toHaveLength(2);
+      releaseRuns.resolve();
+      await until(
+        () =>
+          sent.filter(
+            (message) =>
+              "method" in message && message.method === "turn/completed",
+          ).length === 4,
+      );
+      sdk.state.sendFails = true;
+      await send({
+        id: 30,
+        method: "turn/start",
+        params: {
+          threadId: "thread",
+          clientUserMessageId: "unknown-1",
+          turnTrigger: "composer",
+          input: [{ type: "text", text: "may have sent", text_elements: [] }],
+        },
+      });
+      await until(
+        () => opened.value.get("thread")?.runState === "outcomeUnknown",
+      );
+      const sendsBeforeRecovery = sdk.calls.filter(
+        (call) => call.operation === "send",
+      ).length;
+      sdk.state.sendFails = false;
+      await send({
+        id: 31,
+        method: "turn/start",
+        params: {
+          threadId: "thread",
+          clientUserMessageId: "recovery-1",
+          turnTrigger: "composer",
+          input: [{ type: "text", text: "manual recovery", text_elements: [] }],
+        },
+      });
+      await until(() =>
+        sent.some((message) => "id" in message && message.id === 31),
+      );
+      await until(
+        () =>
+          sent.filter(
+            (message) =>
+              "method" in message && message.method === "turn/completed",
+          ).length === 6,
+      );
+      await until(
+        () => opened.value.get("thread")?.runState === "outcomeUnknown",
+      );
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(sendsBeforeRecovery);
+      expect(opened.value.get("thread")?.runState).toBe("outcomeUnknown");
+      expect(JSON.stringify(sent)).toContain(
+        "Cursor recovery is not available yet",
+      );
     } finally {
       threads.closeAll();
     }

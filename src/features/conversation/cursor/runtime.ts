@@ -83,6 +83,15 @@ export const createCursorRuntime = <Tag extends string>(
     live.set(turn.threadId, held);
     let agent: SDKAgent | null = null;
     try {
+      if (turn.recovering) {
+        turn.markOutcomeUnknown();
+        fail(
+          turn,
+          "Cursor recovery is not available yet; inspect the previous result before continuing.",
+        );
+        return;
+      }
+
       if (
         turn.compaction ||
         turn.input.images.length ||
@@ -226,26 +235,7 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      let deltaText = "";
-      let output = "";
-      const started = await sendCursor(
-        agent,
-        text,
-        selected.selection,
-        mode,
-        ({ update }) => {
-          if (
-            !held.abort.signal.aborted &&
-            turn.isOpen() &&
-            update.type === "text-delta" &&
-            typeof update.text === "string" &&
-            update.text !== ""
-          ) {
-            deltaText += update.text;
-            turn.apply(renderTextDelta(turn.state(), update.text, now()));
-          }
-        },
-      );
+      const started = await sendCursor(agent, text, selected.selection, mode);
       if (started.isErr()) {
         turn.markOutcomeUnknown();
         fail(
@@ -261,6 +251,7 @@ export const createCursorRuntime = <Tag extends string>(
       let thinking = false;
       let usage: TokenUsage | undefined;
       let reportedModel: string | undefined;
+      let deltaText = "";
       const stream = held.run.stream();
       while (true) {
         const next = await waitForAbort(
@@ -292,23 +283,9 @@ export const createCursorRuntime = <Tag extends string>(
             .filter((part) => part.type === "text")
             .map((part) => part.text)
             .join("");
-          const phase = message.message.content.some(
-            (part) => part.type === "tool_use",
-          )
-            ? "commentary"
-            : "final_answer";
-          if (deltaText) {
-            if (text.startsWith(deltaText)) {
-              const rest = text.slice(deltaText.length);
-              if (rest) turn.apply(renderTextDelta(turn.state(), rest, now()));
-            }
-
-            turn.apply(finishTextDelta(turn.state(), phase, now()));
-            deltaText = "";
-            output = text || output;
-          } else if (text && text !== output) {
-            output = text;
-            turn.apply(renderNotice(turn.state(), text, phase, now()));
+          if (text) {
+            deltaText += text;
+            turn.apply(renderTextDelta(turn.state(), text, now()));
           }
         } else if (message.type === "thinking" && !thinking) {
           thinking = true;
@@ -333,6 +310,11 @@ export const createCursorRuntime = <Tag extends string>(
             message.status === "completed" ||
             message.status === "error")
         ) {
+          if (deltaText) {
+            turn.apply(finishTextDelta(turn.state(), "commentary", now()));
+            deltaText = "";
+          }
+
           turn.apply(
             renderToolProgress(
               turn.state(),
@@ -357,36 +339,33 @@ export const createCursorRuntime = <Tag extends string>(
       const result = ended.value;
       if (deltaText) {
         turn.apply(finishTextDelta(turn.state(), "final_answer", now()));
-        output = output || deltaText;
       }
 
-      if (!output && result.result)
+      if (!deltaText && result.result)
         turn.apply(
           renderNotice(turn.state(), result.result, "final_answer", now()),
         );
-      const actual = result.model?.id ?? reportedModel;
       if (
-        actual &&
+        reportedModel &&
         !["auto", "auto-smart"].includes(selected.selection.id) &&
-        actual !== selected.selection.id
+        reportedModel !== selected.selection.id
       )
         turn.apply(
           renderNotice(
             turn.state(),
-            `Cursor reported a different model: ${actual}`,
+            `Cursor reported a different model: ${reportedModel}`,
             "commentary",
             now(),
           ),
         );
-      else if (!actual)
-        turn.apply(
-          renderNotice(
-            turn.state(),
-            "Cursor did not report the model used.",
-            "commentary",
-            now(),
-          ),
-        );
+      turn.apply(
+        renderNotice(
+          turn.state(),
+          "The actual model used by Cursor is unknown.",
+          "commentary",
+          now(),
+        ),
+      );
       usage = result.usage ?? usage;
       if (usage) reportUsage(turn, usage, totals, send, now());
       if (result.status === "cancelled")

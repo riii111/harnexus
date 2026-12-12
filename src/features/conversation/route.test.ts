@@ -34,6 +34,48 @@ import {
 import type { SideChatContext } from "./thread-values.ts";
 
 describe("Cursor routing", () => {
+  test("does not append a Cursor model that appeared on an earlier server page", async () => {
+    const { router, calls } = setup([], {
+      cursorModels: () => [
+        {
+          id: "cursor-model",
+          displayName: "Model",
+          selection: { id: "model" },
+          efforts: [],
+          unavailable: null,
+        },
+      ],
+    });
+    await router.fromApp(encode({ id: 180, method: "model/list", params: {} }));
+    const first = parse(
+      await router.fromServer(modelList(180, "next", ["cursor-model"])),
+    );
+    expect(first.result.data.map((model: { id: string }) => model.id)).toEqual([
+      "cursor-model",
+    ]);
+    await router.fromApp(
+      encode({ id: 181, method: "model/list", params: { cursor: "next" } }),
+    );
+    const last = parse(
+      await router.fromServer(modelList(181, null, ["gpt-fixture"])),
+    );
+    expect(
+      last.result.data.map((model: { id: string }) => model.id),
+    ).not.toContain("cursor-model");
+    const request = {
+      id: 182,
+      params: { threadId: "th-codex", model: "cursor-model" },
+    };
+    expect(
+      await router.fromApp(encode({ ...request, method: "turn/start" })),
+    ).toBeNull();
+    expect(calls).toContainEqual([
+      "reject",
+      request,
+      expect.stringContaining("more than one provider"),
+    ]);
+  });
+
   test("refuses moving an already started Codex conversation to Cursor", async () => {
     const { router, calls } = setup();
     await router.fromApp(
@@ -2821,9 +2863,11 @@ const setup = (
     mainThread = CODEX_MAIN_TURNS,
     cloudThreads = [],
     turnChanged,
+    cursorModels,
   }: {
     cloudThreads?: string[];
     turnChanged?: (method: string, params: unknown) => unknown;
+    cursorModels?: Parameters<typeof createRouter>[0]["cursorModels"];
     records?: Record<string, SessionMessage[] | "unreadable">;
     injected?: Injected[];
     mainThread?: object[] | "unreadable";
@@ -2981,6 +3025,7 @@ const setup = (
     },
     history,
     claudeModels: catalog.models,
+    ...(cursorModels !== undefined && { cursorModels }),
     subagents: subagentRequests,
     revert: async (method, request) => {
       calls.push(["revert", method, request]);

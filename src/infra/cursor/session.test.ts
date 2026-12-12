@@ -27,6 +27,51 @@ const fixture = async (env: Record<string, string> = {}) => {
 };
 
 describe("cursorSession", () => {
+  test("allows concurrent identity checks and operations under the same login", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const bothEntered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let entered = 0;
+    fake.state.beforeMe = async () => {
+      entered++;
+      if (entered === 2) bothEntered.resolve();
+      await release.promise;
+    };
+
+    const first = session.models();
+    const second = session.models();
+    const reached = await Promise.race([
+      bothEntered.promise.then(() => true),
+      Bun.sleep(2000).then(() => false),
+    ]);
+    release.resolve();
+    expect(reached).toBe(true);
+    expect((await first).isOk()).toBe(true);
+    expect((await second).isOk()).toBe(true);
+  });
+
+  test("refuses an identity check if the login changes while it is in progress", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fake.state.beforeMe = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+
+    const pending = session.models();
+    await entered.promise;
+    expect((await session.login(2)).isOk()).toBe(true);
+    release.resolve();
+    const result = await pending;
+    expect(result.isErr() && result.error.kind).toBe("configuration");
+    expect(fake.calls.filter((call) => call.operation === "models")).toEqual(
+      [],
+    );
+  });
+
   test("allows another session while an operation is still running", async () => {
     const { session } = await fixture();
     expect((await session.login(null)).isOk()).toBe(true);

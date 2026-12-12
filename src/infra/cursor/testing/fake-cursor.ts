@@ -18,6 +18,7 @@ export const fakeCursor = () => {
     loginFails: boolean;
     logoutFails: boolean;
     userResponse?: unknown;
+    beforeMe?: () => Promise<void>;
   } = {
     key: "synthetic-cursor-key",
     userId: 42,
@@ -82,6 +83,7 @@ export const fakeCursor = () => {
             : {}),
           ...(options?.teamId !== undefined ? { teamId: options.teamId } : {}),
         });
+        await state.beforeMe?.();
         if ("userResponse" in state) return state.userResponse as SDKUser;
         return {
           apiKeyName: "synthetic",
