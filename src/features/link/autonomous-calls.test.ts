@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -83,6 +83,45 @@ const sent = {
 };
 
 describe("autonomy lifecycle and guarded delivery", () => {
+  test("origin preserves observed delegation across stop and restart", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creation = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+
+    expect(await cli(source, "origin", {}, "child")).toEqual({
+      code: 0,
+      body: { threadId: "child", delegated: true },
+    });
+    expect((await cli(source, "origin", {}, source)).body).toEqual({
+      threadId: source,
+      delegated: false,
+    });
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect(await creation).toMatchObject({ outcome: "done", bound: true });
+    await cli(parent, "stop", { generation });
+    expect((await cli(source, "origin", {}, "child")).body.delegated).toBe(
+      true,
+    );
+    await cli(parent, "start", { ...settings, previousGeneration: generation });
+    expect((await cli(source, "origin", {}, "child")).body.delegated).toBe(
+      true,
+    );
+    rig.finish();
+  });
+
+  test("origin reports an unavailable store without creating it", async () => {
+    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
+    expect(existsSync(path + ".autonomy.sqlite")).toBe(false);
+  });
+
+  test("origin rejects an unsafe store instead of treating it as unregistered", async () => {
+    await activate();
+    chmodSync(path + ".autonomy.sqlite", 0o644);
+    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
+  });
+
   test("fresh opt-in, no issue, exact idempotent start/stop and CAS restart, no resurrection by delayed lifecycle", async () => {
     expect((await cli(parent, "status")).body).toEqual({
       threadId: parent,

@@ -287,6 +287,49 @@ export const lifecycle = (
     };
   });
 
+export const origin = (
+  statePath: string,
+  threadId: string,
+): Answer<unknown> => {
+  if (!id.safeParse(threadId).success)
+    return invalid("a thread ID is required");
+
+  let db: Database | undefined;
+  try {
+    const path = statePath + ".autonomy.sqlite";
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const file = fstatSync(fd);
+      if (
+        !file.isFile() ||
+        (file.mode & 0o077) !== 0 ||
+        file.uid !== process.getuid?.()
+      )
+        return rejected(
+          "autonomy store must be a private regular file owned by the current user",
+        );
+    } finally {
+      closeSync(fd);
+    }
+
+    db = new Database(path, { readonly: true });
+    const found = db
+      .query<{ found: number }, [string]>(
+        "SELECT 1 AS found FROM delegate_handoffs WHERE child=? LIMIT 1",
+      )
+      .get(threadId);
+    return { value: { threadId, delegated: found !== null } };
+  } catch {
+    return {
+      outcome: "tool_error",
+      message:
+        "autonomy store unavailable; inspect path, permissions, or busy database",
+    };
+  } finally {
+    db?.close();
+  }
+};
+
 // The active registrations whose current generation bound this source.
 export const parentsOf = (statePath: string, source: string) =>
   withStore(statePath, (db) => ({
