@@ -392,19 +392,29 @@ describe("Cursor bridge wiring", () => {
   });
 
   test.each([
-    { name: "one run", steer: false, missing: false },
-    { name: "a followup run", steer: true, missing: false },
-    { name: "an unmatched run", steer: false, missing: true },
+    { name: "one run", steer: false, missing: false, earlier: false },
+    { name: "a followup run", steer: true, missing: false, earlier: false },
+    { name: "an unmatched run", steer: false, missing: true, earlier: false },
+    {
+      name: "an unmatched run after an unread turn",
+      steer: false,
+      missing: true,
+      earlier: true,
+    },
   ])(
     "projects delivered Cursor results with $name",
-    async ({ steer, missing }) => {
+    async ({ steer, missing, earlier }) => {
       let rig!: Awaited<ReturnType<typeof fixture>>;
+      let backingReads = 0;
       const app = parentApp(() => rig, "work result");
       const request: ServerRequest = async (method, value, options) => {
-        if (method === "thread/read")
+        if (method === "thread/read") {
+          backingReads++;
           return Result.ok({
             readState: { revision: "initial:child", firstUnread: null },
           });
+        }
+
         const entry = value as {
           threadId?: string;
           tool?: string;
@@ -430,11 +440,31 @@ describe("Cursor bridge wiring", () => {
           });
         }
 
-        return app.request(method, value, options);
+        const answer = await app.request(method, value, options);
+        if (method !== "mcpServer/tool/call" || entry.tool !== "read_thread")
+          return answer;
+        await rig.send({
+          id: 803,
+          method: "thread/turns/list",
+          params: { threadId: "child", itemsView: "full", limit: 10 },
+        });
+        await until(() =>
+          rig.sent.some((item) => "id" in item && item.id === 803),
+        );
+        const history = rig.sent.find(
+          (item) => "id" in item && item.id === 803,
+        );
+        return Result.ok({
+          content: [{ type: "text", text: JSON.stringify(history) }],
+        });
       };
 
       rig = await fixture("auto", request, true);
-      const release = Promise.withResolvers<void>();
+      const releases = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      let waits = 0;
       try {
         const grant = lifecycle(
           join(rig.dir, "threads.json"),
@@ -457,8 +487,9 @@ describe("Cursor bridge wiring", () => {
           id: 800,
           result: { userAgent: "Codex Desktop/0.174.0-alpha.17" },
         });
-        rig.sdk.state.wait = () => release.promise;
-        rig.sdk.state.missingRun = missing;
+        rig.sdk.state.wait = () => releases[waits++]!.promise;
+        rig.sdk.state.missingRun = missing && !earlier;
+        rig.sdk.state.result = "work result";
         rig.sdk.state.steer = async () => "revert_to_followup";
         rig.sdk.state.messages = [
           {
@@ -496,12 +527,17 @@ describe("Cursor bridge wiring", () => {
         await until(() =>
           rig.sdk.calls.some((entry) => entry.operation === "wait"),
         );
-        const tools = rig.sdk.calls.find(
-          (entry) => entry.operation === "create",
-        )?.options?.local?.customTools;
+        let tools = rig.sdk.calls.find((entry) => entry.operation === "create")
+          ?.options?.local?.customTools;
         if (!tools?.autonomy_event)
           return expect.unreachable("autonomy tool missing");
-        if (steer) {
+        if (earlier) {
+          releases[0]!.resolve();
+          await until(() => completed(rig.sent) === 1);
+          rig.sdk.state.missingRun = true;
+        }
+
+        if (steer || earlier) {
           expect(
             await call("parent", "autonomy_continue", {
               threadId: "child",
@@ -510,6 +546,18 @@ describe("Cursor bridge wiring", () => {
               prompt: "additional work",
             }),
           ).toMatchObject({ outcome: "done" });
+        }
+
+        if (earlier) {
+          await until(
+            () =>
+              rig.sdk.calls.filter((entry) => entry.operation === "wait")
+                .length === 2,
+          );
+          tools = rig.sdk.calls.find((entry) => entry.operation === "resume")
+            ?.options?.local?.customTools;
+          if (!tools?.autonomy_event)
+            return expect.unreachable("resumed autonomy tool missing");
         }
 
         expect(
@@ -525,26 +573,30 @@ describe("Cursor bridge wiring", () => {
             )) as string,
           ),
         ).toMatchObject({ outcome: "done" });
-        release.resolve();
-        await until(() => completed(rig.sent) === 1);
+        for (const release of releases) release.resolve();
+        await until(() => completed(rig.sent) === (earlier ? 2 : 1));
         const snapshots = () =>
           rig.sent.filter(
             (entry) =>
               "method" in entry && entry.method === "thread/readState/changed",
           ) as { params: { readState: { firstUnread: unknown } } }[];
         await until(() =>
-          steer || missing ? snapshots().length >= 1 : snapshots().length >= 2,
+          steer || missing
+            ? snapshots().length >= (earlier ? 2 : 1)
+            : snapshots().length >= 2,
         );
-        const unread = missing
-          ? { type: "threadStart" }
-          : { type: "turn", turnId: "harnexus-history-run-1" };
+        if (earlier) await until(() => backingReads > 0);
+        const unread =
+          missing && !earlier
+            ? { type: "threadStart" }
+            : { type: "turn", turnId: "harnexus-history-run-1" };
         expect(snapshots()[0]?.params.readState.firstUnread).toEqual(unread);
         expect(snapshots().at(-1)?.params.readState.firstUnread).toEqual(
           steer || missing ? unread : null,
         );
         expect(
           rig.sdk.calls.filter((entry) => entry.operation === "send"),
-        ).toHaveLength(steer ? 2 : 1);
+        ).toHaveLength(steer || earlier ? 2 : 1);
         expect(
           JSON.stringify(
             await call("parent", "read_thread", { threadId: "child" }),
@@ -557,7 +609,7 @@ describe("Cursor bridge wiring", () => {
           }),
         );
       } finally {
-        release.resolve();
+        for (const release of releases) release.resolve();
         rig.close();
       }
     },

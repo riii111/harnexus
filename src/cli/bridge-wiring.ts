@@ -159,6 +159,7 @@ export const connectClaudeThreads = ({
           path: autonomyStatePath,
           send,
           isProjected: threads.isBridgeThread,
+          requireHistory: threads.isCursorThread,
         });
   const appThreads = createThreadRequests(request);
   const subagents = createSubagents({ send });

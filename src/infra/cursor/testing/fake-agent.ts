@@ -32,6 +32,7 @@ export const fakeCursorAgent = () => {
     sendFails: boolean;
     resumeBusy: boolean;
     missingRun: boolean;
+    result?: string;
     runError?: { code?: string; message: string };
     cancelled: boolean;
   } = {
@@ -119,6 +120,7 @@ export const fakeCursorAgent = () => {
                   : state.runError
                     ? "error"
                     : "finished",
+                ...(state.result !== undefined && { result: state.result }),
                 updatedAt: Date.now(),
               });
             return {
