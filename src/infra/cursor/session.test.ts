@@ -3,6 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Result } from "better-result";
+
 import { cursorSession } from "./session.ts";
 import { fakeCursor } from "./testing/fake-cursor.ts";
 
@@ -25,6 +27,29 @@ const fixture = async (env: Record<string, string> = {}) => {
 };
 
 describe("cursorSession", () => {
+  test("allows another session while an operation is still running", async () => {
+    const { session } = await fixture();
+    expect((await session.login(null)).isOk()).toBe(true);
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let finish!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const first = session.withSession(async () => {
+      started();
+      await waiting;
+      return Result.ok("finished");
+    });
+    await entered;
+    const second = await session.models();
+    finish();
+    expect(second.isOk()).toBe(true);
+    expect((await first).unwrapOr(null)).toBe("finished");
+  });
+
   test("makes no SDK calls without a dedicated login", async () => {
     const { session, fake } = await fixture({ CURSOR_API_KEY: "another-key" });
     const result = await session.models();

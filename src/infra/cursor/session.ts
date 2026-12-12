@@ -162,8 +162,10 @@ export const cursorSession = (deps: Deps) => {
         loginId: settings.data.loginId,
         teamId: settings.data.teamId,
       };
-      return operation({ api, options, identity });
-    });
+      return Result.ok({ api, options, identity });
+    }).then((context) =>
+      context.isErr() ? context : operation(context.value),
+    );
   const models = () =>
     withSession(async ({ api, options, identity }) => {
       const list = await cursorCall(() => api.Cursor.models.list(options));

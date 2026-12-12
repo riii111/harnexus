@@ -28,6 +28,36 @@ afterEach(async () => {
 });
 
 describe("openThreadStore", () => {
+  test("restores a Cursor binding and prevents another thread from taking it", async () => {
+    const store = await openStore();
+    await store.register(ENTRY);
+    await store.register({ ...ENTRY, threadId: "thread-2" });
+    const cursor = {
+      agentId: "agent-1",
+      loginId: "login-1",
+      userId: 42,
+      teamId: 7,
+    };
+    const signal = new AbortController().signal;
+    expect((await store.bindCursor("thread-1", cursor, signal)).isOk()).toBe(
+      true,
+    );
+
+    const reopened = await openStore();
+    expect(reopened.get("thread-1")?.cursor).toEqual(cursor);
+    expect(
+      (await reopened.bindCursor("thread-2", cursor, signal)).isErr(),
+    ).toBe(true);
+    expect(
+      (
+        await reopened.bindCursor("thread-1", { ...cursor, teamId: 8 }, signal)
+      ).isErr(),
+    ).toBe(true);
+    expect(
+      (await reopened.bindSession("thread-1", "session-1", signal)).isErr(),
+    ).toBe(true);
+  });
+
   test("restores the saved mapping in a new store", async () => {
     const store = await openStore();
     await store.register(ENTRY);
