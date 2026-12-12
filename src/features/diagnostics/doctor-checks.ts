@@ -175,7 +175,10 @@ async function cursorCheck(setup: DoctorSetup): Promise<Check> {
     return {
       status: "warn",
       name: "Cursor",
-      detail: `local login ${state}; see Cursor chat guidance before signing in again`,
+      detail:
+        state === "invalid"
+          ? "local login settings or environment invalid; login not checked"
+          : "cannot read local login settings; login not checked",
     };
   const sdk = await readInstalledPackage(REPO, "@cursor/sdk");
   return sdk.version === null
@@ -187,7 +190,7 @@ async function cursorCheck(setup: DoctorSetup): Promise<Check> {
     : {
         status: "ok",
         name: "Cursor",
-        detail: "local login configured; account and access not checked",
+        detail: "local login settings present; login and access not checked",
       };
 }
 
