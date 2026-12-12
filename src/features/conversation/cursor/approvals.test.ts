@@ -200,7 +200,7 @@ describe("cursorApprovals", () => {
         permissionMode: name,
       });
       expect(options.local!.autoReview).toBe(auto);
-      expect(options.local!.settingSources).toEqual(["project", "team", "mdm"]);
+      expect(options.local!.settingSources).toEqual(["team", "mdm"]);
       expect(
         (
           await options.local!.onToolApproval!(read, {
