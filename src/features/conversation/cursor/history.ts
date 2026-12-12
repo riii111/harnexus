@@ -4,6 +4,7 @@ import { ClaudeRecordUnreadable } from "../../../infra/claude/sdk.boundary.ts";
 import type { createCursorAgents } from "../../../infra/cursor/agent.boundary.ts";
 import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
+import type { CursorLogEvent } from "./diagnostics.ts";
 import { cursorHistory } from "./history.view.ts";
 
 export const readCursorHistory = async (
@@ -11,6 +12,7 @@ export const readCursorHistory = async (
   store: ThreadStore,
   session: ReturnType<typeof cursorSession>,
   agents: ReturnType<typeof createCursorAgents>,
+  log: (event: CursorLogEvent) => void = () => {},
 ) => {
   const thread = store.get(threadId);
   if (thread?.cursor === undefined) return Result.ok([]);
@@ -59,7 +61,11 @@ export const readCursorHistory = async (
         message: "Cursor conversation ownership changed during the read",
       }),
     );
-  return Result.ok(
-    cursorHistory(loaded.value, { threadId, cwd: thread.worktree }),
-  );
+  const history = cursorHistory(loaded.value, {
+    threadId,
+    cwd: thread.worktree,
+  });
+  for (let i = 0; i < history.incomplete; i++)
+    log({ event: "cursor_diagnostic", kind: "history_incomplete" });
+  return Result.ok(history.turns);
 };

@@ -9,6 +9,7 @@ import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import { promptFor } from "../turn/permission.view.ts";
 import type { RunningTurn } from "../turn/turn-runtime.ts";
 import { answerValuesOf } from "../turn/user-input.view.ts";
+import type { CursorDiagnostic } from "./diagnostics.ts";
 
 export const cursorApprovals = <Tag extends string>({
   turn,
@@ -16,12 +17,14 @@ export const cursorApprovals = <Tag extends string>({
   permissionMode,
   cwd,
   signal,
+  log = () => {},
 }: {
   turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
   mode: "plan" | "default";
   permissionMode: "default" | "auto";
   cwd: string;
   signal: AbortSignal;
+  log?: (kind: CursorDiagnostic) => void;
 }): {
   mode: "plan" | "agent";
   tools: NonNullable<AgentOptions["tools"]>;
@@ -45,12 +48,13 @@ export const cursorApprovals = <Tag extends string>({
       stopped.aborted ||
       !turn.isOpen()
     ) {
+      log(approvalEvent(request, false));
       return rejected();
     }
 
-    return (await askApproval(turn, request.kind, input, stopped))
-      ? { kind: "approved" }
-      : rejected();
+    const approved = await askApproval(turn, request.kind, input, stopped);
+    log(approvalEvent(request, approved));
+    return approved ? { kind: "approved" } : rejected();
   };
 
   return {
@@ -64,6 +68,22 @@ export const cursorApprovals = <Tag extends string>({
       onToolApproval,
     },
   };
+};
+
+const approvalEvent = (
+  request: unknown,
+  approved: boolean,
+): CursorDiagnostic => {
+  const raw = isObject(request) ? request.kind : null;
+  const kind =
+    raw === "read" ||
+    raw === "write" ||
+    raw === "delete" ||
+    raw === "shell" ||
+    raw === "mcp"
+      ? raw
+      : "unknown";
+  return `approval_${kind}_${approved ? "approved" : "rejected"}`;
 };
 
 const approvalInput = (

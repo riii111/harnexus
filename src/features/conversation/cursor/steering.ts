@@ -4,6 +4,7 @@ import { cancelCursor } from "../../../infra/cursor/agent.boundary.ts";
 import { cursorCall } from "../../../infra/cursor/sdk.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { Refusal } from "../thread-request.ts";
+import type { CursorDiagnostic } from "./diagnostics.ts";
 
 type Followup = { run: Run } | { text: string };
 
@@ -11,6 +12,7 @@ export const cursorSteering = (
   signal: AbortSignal,
   deadlineMs = 30000,
   onUnconfirmed: () => void = () => {},
+  log: (kind: CursorDiagnostic) => void = () => {},
 ) => {
   let current: Run | null = null;
   let accepted = 0;
@@ -22,6 +24,7 @@ export const cursorSteering = (
   const runs = new Map<string, Run>();
   const cancelled = new Set<string>();
   const completed = new Set<string>();
+  const unreported = new Set<object>();
   let pending: Promise<{ text: string; outcome: SteerAckOutcome | null }>[] =
     [];
 
@@ -33,6 +36,8 @@ export const cursorSteering = (
   };
 
   const stop = () => {
+    unreported.forEach(() => log("steer_unconfirmed"));
+    unreported.clear();
     expired = true;
     current = null;
     clearTimeout(timer);
@@ -55,10 +60,13 @@ export const cursorSteering = (
     if (accepted >= 62) return "too_many_steers";
     accepted++;
     unsettled++;
+    const tracking = {};
+    unreported.add(tracking);
     const steer = run.steer;
     const result = cursorCall(() => steer.call(run, text));
     pending.push(
       result.then((value) => {
+        const report = unreported.delete(tracking);
         unsettled--;
         if (unsettled === 0) clearTimeout(timer);
         const raw = value.isOk() ? value.value : null;
@@ -86,9 +94,18 @@ export const cursorSteering = (
         }
 
         if (outcome === null) {
+          if (report) log("steer_unconfirmed");
           unconfirmed = true;
           stop();
           onUnconfirmed();
+        }
+
+        if (report && outcome !== null && (expired || signal.aborted))
+          log("steer_unconfirmed");
+        else if (report && outcome !== null) {
+          if (outcome === "complete_delivered") log("steer_delivered");
+          else if (outcome === "revert_to_followup") log("steer_followup");
+          else log("steer_queued");
         }
 
         return { text, outcome };

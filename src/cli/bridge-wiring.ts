@@ -9,6 +9,7 @@ import {
   type ClaudeLogEvent,
   createClaudeRuntime,
 } from "../features/conversation/claude/runtime.ts";
+import type { CursorLogEvent } from "../features/conversation/cursor/diagnostics.ts";
 import { readCursorHistory } from "../features/conversation/cursor/history.ts";
 import { createCursorRuntime } from "../features/conversation/cursor/runtime.ts";
 import {
@@ -134,7 +135,12 @@ export const connectClaudeThreads = ({
   sideChatStore?: SideChatStore;
   send: (message: object) => void;
   log: (
-    event: ClaudeLogEvent | RouteEvent | CloudLogEvent | ExternalLogEvent,
+    event:
+      | ClaudeLogEvent
+      | RouteEvent
+      | CloudLogEvent
+      | ExternalLogEvent
+      | CursorLogEvent,
   ) => void;
 }) => {
   const request = fencedTransport(rawRequest);
@@ -330,6 +336,7 @@ export const connectClaudeThreads = ({
           store,
           send,
           permissionMode,
+          log,
           links: {
             open: (threadId) => {
               const link = openLink(threadId);
@@ -402,7 +409,13 @@ export const connectClaudeThreads = ({
             }),
           ),
         );
-      return readCursorHistory(threadId, store, cursor.session, cursor.agents);
+      return readCursorHistory(
+        threadId,
+        store,
+        cursor.session,
+        cursor.agents,
+        log,
+      );
     },
     liveTurnOf: turns.liveTurnOf,
     recordOf: turnRuntime.recordOf,
