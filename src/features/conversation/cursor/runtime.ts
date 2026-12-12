@@ -183,11 +183,10 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const entry = cursorModels(catalog.value).find(
-        (model) => model.id === turn.model,
-      );
       const effort =
-        turn.input.effort === "medium" && entry?.efforts.length === 0
+        turn.input.effort === "medium" &&
+        cursorModels(catalog.value).find((model) => model.id === turn.model)
+          ?.efforts.length === 0
           ? undefined
           : (turn.input.effort ?? undefined);
       const selected = selectCursorModel(catalog.value, turn.model, effort);
