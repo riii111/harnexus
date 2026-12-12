@@ -73,6 +73,76 @@ describe("Cursor steering", () => {
     steering.stop();
     expect(await steering.afterRun()).toEqual([]);
   });
+
+  test("cancels duplicate handles for the same queued run only once", async () => {
+    let cancellations = 0;
+    const first = fakeRun("followup", undefined, () => cancellations++);
+    const second = fakeRun("followup", undefined, () => cancellations++);
+    let calls = 0;
+    const steering = cursorSteering(new AbortController().signal);
+    steering.setRun(
+      fakeRun("initial", async () => ({
+        outcome: "queued",
+        run: ++calls === 1 ? first : second,
+      })),
+    );
+    expect(steering.accept("one")).toBeNull();
+    expect(steering.accept("two")).toBeNull();
+    expect(await steering.afterRun()).toEqual([
+      { run: first },
+      { run: second },
+    ]);
+    steering.setRun(first);
+    steering.stop();
+    expect(cancellations).toBe(1);
+  });
+
+  test("does not cancel a completed run through a duplicate handle", async () => {
+    let cancellations = 0;
+    const first = fakeRun("followup", undefined, () => cancellations++);
+    const second = fakeRun("followup", undefined, () => cancellations++);
+    let calls = 0;
+    const steering = cursorSteering(new AbortController().signal);
+    steering.setRun(
+      fakeRun("initial", async () => ({
+        outcome: "queued",
+        run: ++calls === 1 ? first : second,
+      })),
+    );
+    expect(steering.accept("one")).toBeNull();
+    expect(steering.accept("two")).toBeNull();
+    expect(await steering.afterRun()).toEqual([
+      { run: first },
+      { run: second },
+    ]);
+    steering.setRun(first);
+    steering.endRun();
+    steering.stop();
+    expect(cancellations).toBe(0);
+  });
+
+  test("does not cancel the same queued run again when another handle arrives after a stop", async () => {
+    let cancellations = 0;
+    const late = deferred<SteerAckOutcome>();
+    const first = fakeRun("followup", undefined, () => cancellations++);
+    const second = fakeRun("followup", undefined, () => cancellations++);
+    let calls = 0;
+    const steering = cursorSteering(new AbortController().signal);
+    steering.setRun(
+      fakeRun("initial", () =>
+        ++calls === 1
+          ? Promise.resolve({ outcome: "queued", run: first })
+          : late.promise,
+      ),
+    );
+    expect(steering.accept("one")).toBeNull();
+    expect(steering.accept("two")).toBeNull();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    steering.stop();
+    late.resolve({ outcome: "queued", run: second });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(cancellations).toBe(1);
+  });
 });
 
 const fakeRun = (

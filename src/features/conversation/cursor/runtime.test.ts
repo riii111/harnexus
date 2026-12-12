@@ -77,6 +77,35 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
   });
 
+  test("does not operate on an initial run from another conversation", async () => {
+    const rig = await fixture();
+    const operations: string[] = [];
+    rig.firstRun = {
+      id: "foreign-run",
+      agentId: "foreign-agent",
+      stream: async function* () {
+        operations.push("stream");
+        yield {
+          type: "status",
+          agent_id: "foreign-agent",
+          run_id: "foreign-run",
+          status: "RUNNING",
+        };
+      },
+      wait: async () => {
+        operations.push("wait");
+        return { id: "foreign-run", status: "finished" };
+      },
+      cancel: async () => {
+        operations.push("cancel");
+      },
+    } as unknown as Run;
+    await rig.runtime.run(rig.turn);
+    expect(operations).toEqual([]);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
   test("accepts a steer before its acknowledgement and sends an explicitly reverted followup once", async () => {
     const rig = await fixture();
     const stream = deferred();
@@ -204,6 +233,7 @@ describe("Cursor runtime", () => {
     initial.resolve();
     await running;
     expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(0);
     expect(rig.unknown()).toBe(true);
     expect(rig.terminal).toEqual(["failed"]);
   });
@@ -481,6 +511,7 @@ const fixture = async () => {
     ownsAgent: async () => true,
     canResume: async () => true,
     followupRun: undefined as Run | undefined,
+    firstRun: undefined as Run | undefined,
     waitStatus: "finished" as "finished" | "cancelled",
     steer: undefined as
       | ((text: string) => Promise<SteerAckOutcome>)
@@ -536,7 +567,7 @@ const fixture = async () => {
         throw new Error("synthetic");
       sends++;
       return sends === 1
-        ? run
+        ? (rig.firstRun ?? run)
         : (rig.followupRun ?? { ...run, id: `run-${sends}` });
     },
     close: () => {
@@ -676,6 +707,12 @@ const fixture = async () => {
     },
     set followupRun(value) {
       rig.followupRun = value;
+    },
+    get firstRun() {
+      return rig.firstRun;
+    },
+    set firstRun(value) {
+      rig.firstRun = value;
     },
     get waitStatus() {
       return rig.waitStatus;

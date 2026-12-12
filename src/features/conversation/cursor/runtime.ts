@@ -319,15 +319,19 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      held.steering.setRun(started.value);
-      if (held.abort.signal.aborted) stop(held);
-
-      if (started.value.agentId !== agent.agentId) {
+      if (
+        started.value.agentId !== agent.agentId ||
+        typeof started.value.id !== "string" ||
+        started.value.id === ""
+      ) {
         stop(held);
         turn.markOutcomeUnknown();
-        fail(turn, "The Cursor run belongs to an unexpected conversation.");
+        fail(turn, "The Cursor run could not be matched to this conversation.");
         return;
       }
+
+      held.steering.setRun(started.value);
+      if (held.abort.signal.aborted) stop(held);
 
       const matched =
         typeof started.value.id === "string" && started.value.id !== ""
@@ -384,7 +388,6 @@ export const createCursorRuntime = <Tag extends string>(
           current.id === "" ||
           ("text" in nextRun && seenRuns.has(current.id))
         ) {
-          held.steering.setRun(current);
           stop(held);
           turn.markOutcomeUnknown();
           fail(

@@ -19,14 +19,16 @@ export const cursorSteering = (
   let unsettled = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new AbortController();
-  const runs = new Set<Run>();
-  const cancelled = new Set<Run>();
+  const runs = new Map<string, Run>();
+  const cancelled = new Set<string>();
+  const completed = new Set<string>();
   let pending: Promise<{ text: string; outcome: SteerAckOutcome | null }>[] =
     [];
 
   const cancel = (run: Run) => {
-    if (cancelled.has(run)) return;
-    cancelled.add(run);
+    const key = runKey(run);
+    if (cancelled.has(key) || completed.has(key)) return;
+    cancelled.add(key);
     void cancelCursor(run);
   };
 
@@ -35,11 +37,13 @@ export const cursorSteering = (
     current = null;
     clearTimeout(timer);
     timeout.abort();
-    for (const run of runs) cancel(run);
+    for (const run of runs.values()) cancel(run);
   };
 
   const setRun = (run: Run) => {
-    runs.add(run);
+    const key = runKey(run);
+    if (completed.has(key)) return;
+    if (!runs.has(key)) runs.set(key, run);
     current = run;
     if (signal.aborted || expired) cancel(run);
   };
@@ -74,8 +78,11 @@ export const cursorSteering = (
               ? raw
               : null;
         if (typeof outcome === "object" && outcome !== null && outcome.run) {
-          runs.add(outcome.run);
-          if (signal.aborted || expired) cancel(outcome.run);
+          const key = runKey(outcome.run);
+          if (!completed.has(key)) {
+            if (!runs.has(key)) runs.set(key, outcome.run);
+            if (signal.aborted || expired) cancel(outcome.run);
+          }
         }
 
         if (outcome === null) {
@@ -92,7 +99,9 @@ export const cursorSteering = (
 
   const endRun = () => {
     if (current === null) return;
-    runs.delete(current);
+    const key = runKey(current);
+    runs.delete(key);
+    completed.add(key);
     current = null;
     if (unsettled > 0) {
       timer = setTimeout(() => {
@@ -144,3 +153,5 @@ export const cursorSteering = (
     hasUnconfirmed: () => unconfirmed || unsettled > 0,
   };
 };
+
+const runKey = (run: Run) => JSON.stringify([run.agentId, run.id]);
