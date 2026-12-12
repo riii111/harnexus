@@ -157,7 +157,7 @@ describe("createCloudRuntime archived threads", () => {
   test("keeps copying halted after the thread is archived and unarchived", async () => {
     const env = linked({ copies: [[prompt("p1", "first")]], shown: null });
     env.copyStop = "ran_model";
-    env.runtime.listen(() => true);
+    env.runtime.listen(() => false);
 
     await env.tick();
     expect(env.copyCalls).toBe(1);
