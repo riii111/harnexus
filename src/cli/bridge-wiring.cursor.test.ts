@@ -7,6 +7,8 @@ import { Result } from "better-result";
 
 import { lifecycle } from "../infra/autonomy.boundary.ts";
 import { createModelCatalog, effortRule } from "../infra/claude/models.ts";
+import { startClaudeSession } from "../infra/claude/session.ts";
+import { fakeClaude } from "../infra/claude/testing/fake-claude.ts";
 import type { ServerRequest } from "../infra/codex/server-requests.ts";
 import { createMemoryCronRecord } from "../infra/codex/testing/cron-record.ts";
 import { createCursorAgents } from "../infra/cursor/agent.boundary.ts";
@@ -310,6 +312,305 @@ describe("Cursor bridge wiring", () => {
           )) as string,
         ).outcome,
       ).toBe("not_sent");
+    } finally {
+      release.resolve();
+      rig.close();
+    }
+  });
+
+  test.each([
+    { kind: "Codex", model: "gpt" },
+    { kind: "Claude", model: "claude-sonnet-5" },
+  ])(
+    "a Cursor parent creates and follows up with a $kind child after approval",
+    async ({ model }) => {
+      const forwarded: {
+        threadId: string;
+        tool: string;
+        arguments: Record<string, unknown>;
+      }[] = [];
+      let rig!: Awaited<ReturnType<typeof fixture>>;
+      const request: ServerRequest = async (method, value) => {
+        if (method !== "mcpServer/tool/call") return Result.ok({});
+        const entry = value as (typeof forwarded)[number];
+        forwarded.push(entry);
+        if (entry.tool === "create_thread") {
+          await rig.send({
+            id: 905,
+            method: "turn/start",
+            params: {
+              threadId: "child",
+              model,
+              cwd: rig.dir,
+              input: [],
+              toolOutput: {
+                name: "create_thread",
+                namespace: "codex_app",
+                output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+              },
+            },
+          });
+        }
+
+        return Result.ok({ content: [{ type: "text", text: "accepted" }] });
+      };
+
+      rig = await fixture("default", request);
+      const release = Promise.withResolvers<void>();
+      try {
+        rig.sdk.state.wait = () => release.promise;
+        await rig.open("parent", 910);
+        await rig.send(turn(911, "parent", "Delegate work"));
+        await until(() =>
+          rig.sdk.calls.some((call) => call.operation === "send"),
+        );
+        const tools = rig.sdk.calls.find((call) => call.operation === "create")
+          ?.options?.local?.customTools;
+        if (!tools?.create_thread || !tools.send_message_to_thread)
+          return expect.unreachable("parent tools missing");
+        const approve = async (index: number) => {
+          await until(
+            () =>
+              rig.sent.filter(
+                (message) =>
+                  "method" in message &&
+                  message.method === "item/tool/requestUserInput",
+              ).length > index,
+          );
+          const question = rig.sent.filter(
+            (message) =>
+              "method" in message &&
+              message.method === "item/tool/requestUserInput",
+          )[index] as { id: string };
+          await rig.send({
+            id: question.id,
+            result: { answers: { approval: { answers: ["Allow"] } } },
+          });
+        };
+
+        const create = tools.create_thread.execute(
+          {
+            target: {
+              type: "project",
+              projectId: "p",
+              environment: { type: "local" },
+            },
+            model,
+            prompt: "Perform work",
+          },
+          {},
+        );
+        await approve(0);
+        expect(JSON.parse((await create) as string)).toMatchObject({
+          outcome: "done",
+          threadId: "child",
+          model,
+        });
+        const follow = tools.send_message_to_thread.execute(
+          { threadId: "child", prompt: "Continue work" },
+          {},
+        );
+        await approve(1);
+        expect(JSON.parse((await follow) as string).outcome).toBe("done");
+        expect(
+          forwarded.map((entry) => [
+            entry.threadId,
+            entry.tool,
+            entry.arguments.threadId,
+          ]),
+        ).toEqual([
+          ["parent", "create_thread", undefined],
+          ["parent", "send_message_to_thread", "child"],
+        ]);
+      } finally {
+        release.resolve();
+        rig.close();
+      }
+    },
+  );
+
+  test("a Cursor parent delegates and continues only within its active grant", async () => {
+    const forwarded: {
+      threadId: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+    }[] = [];
+    let rig!: Awaited<ReturnType<typeof fixture>>;
+    const request: ServerRequest = async (method, value, options) => {
+      if (method !== "mcpServer/tool/call") return Result.ok({});
+      const entry = value as (typeof forwarded)[number];
+      let delivered = false;
+      const forward = () => {
+        delivered = true;
+        forwarded.push(entry);
+      };
+
+      if (options.guardWrite) options.guardWrite(forward);
+      else forward();
+      if (!delivered)
+        return Result.err({
+          _tag: "ServerRequestNotSent",
+          message: "not sent",
+        } as never);
+      if (entry.tool === "create_thread") {
+        await rig.send({
+          id: 900,
+          method: "turn/start",
+          params: {
+            threadId: "child",
+            model: "gpt",
+            cwd: rig.dir,
+            input: [],
+            toolOutput: {
+              name: "create_thread",
+              namespace: "codex_app",
+              output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+            },
+          },
+        });
+      }
+
+      return Result.ok({ content: [{ type: "text", text: "accepted" }] });
+    };
+
+    rig = await fixture("default", request, true);
+    const release = Promise.withResolvers<void>();
+    try {
+      const path = join(rig.dir, "threads.json");
+      const grant = lifecycle(path, "start", "parent", {
+        purpose: "test",
+        scope: "test",
+        repositories: ["demo"],
+      });
+      if (!("value" in grant)) return expect.unreachable("grant unavailable");
+      const generation = (grant.value as { generation: string }).generation;
+      rig.sdk.state.wait = () => release.promise;
+      await rig.open("parent", 880);
+      await rig.send(turn(881, "parent", "Delegate work"));
+      await until(() =>
+        rig.sdk.calls.some((call) => call.operation === "send"),
+      );
+      const tools = rig.sdk.calls.find((call) => call.operation === "create")
+        ?.options?.local?.customTools;
+      if (
+        !tools?.autonomy_delegate ||
+        !tools.autonomy_continue ||
+        !tools.create_thread
+      )
+        return expect.unreachable("parent tools missing");
+      const target = {
+        type: "project",
+        projectId: "p",
+        environment: { type: "local" },
+      };
+      const args = { target, model: "gpt", prompt: "Perform work" };
+      const denied = tools.create_thread.execute(args, {});
+      await until(() =>
+        rig.sent.some(
+          (message) =>
+            "method" in message &&
+            message.method === "item/tool/requestUserInput",
+        ),
+      );
+      const question = rig.sent.find(
+        (message) =>
+          "method" in message &&
+          message.method === "item/tool/requestUserInput",
+      ) as { id: string };
+      await rig.send({
+        id: question.id,
+        result: { answers: { approval: { answers: ["Deny"] } } },
+      });
+      expect(JSON.parse((await denied) as string).outcome).toBe("not_sent");
+      expect(forwarded).toHaveLength(0);
+      const delegate = { generation, eventId: "launch", arguments: args };
+      expect(
+        JSON.parse(
+          (await tools.autonomy_delegate.execute(
+            { ...delegate, generation: "old" },
+            {},
+          )) as string,
+        ).outcome,
+      ).toBe("rejected");
+      expect(forwarded).toHaveLength(0);
+      expect(
+        JSON.parse(
+          (await tools.autonomy_delegate.execute(delegate, {})) as string,
+        ),
+      ).toMatchObject({ outcome: "done", threadId: "child", bound: true });
+      const report = {
+        threadId: "parent",
+        generation,
+        eventId: "result",
+        prompt: "Work complete",
+      };
+      const reportFrom = async (threadId: string) =>
+        JSON.parse(
+          await rig.gateway.handle(
+            JSON.stringify({
+              version: 1,
+              threadId,
+              tool: "autonomy_event",
+              arguments: report,
+            }),
+          ),
+        );
+      expect((await reportFrom("other")).outcome).toBe("rejected");
+      expect(await reportFrom("child")).toMatchObject({
+        outcome: "done",
+        acknowledgement: "tool_only",
+      });
+      expect(
+        JSON.parse(
+          (await tools.autonomy_continue.execute(
+            {
+              generation,
+              eventId: "wrong-child",
+              threadId: "other",
+              prompt: "Continue",
+            },
+            {},
+          )) as string,
+        ).outcome,
+      ).toBe("rejected");
+      expect(
+        JSON.parse(
+          (await tools.autonomy_continue.execute(
+            {
+              generation,
+              eventId: "continue",
+              threadId: "child",
+              prompt: "Continue",
+            },
+            {},
+          )) as string,
+        ),
+      ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
+      lifecycle(path, "stop", "parent", { generation });
+      expect(
+        JSON.parse(
+          (await tools.autonomy_continue.execute(
+            {
+              generation,
+              eventId: "after-stop",
+              threadId: "child",
+              prompt: "Continue",
+            },
+            {},
+          )) as string,
+        ).outcome,
+      ).toBe("rejected");
+      expect(
+        forwarded.map((entry) => [
+          entry.threadId,
+          entry.tool,
+          entry.arguments.threadId,
+        ]),
+      ).toEqual([
+        ["parent", "create_thread", undefined],
+        ["child", "send_message_to_thread", "parent"],
+        ["parent", "send_message_to_thread", "child"],
+      ]);
     } finally {
       release.resolve();
       rig.close();
@@ -855,8 +1156,14 @@ const fixture = async (
     cursor: { session, agents, models: () => modelList.value.models },
     cloudLinks: createMemoryCloudLinks(),
     request: request ?? (async () => Result.ok({})),
-    startSession: async () =>
-      expect.unreachable("Cursor must not run on Claude"),
+    startSession: async (settings) =>
+      startClaudeSession(
+        settings,
+        fakeClaude({
+          subscriptionType: "Claude Max",
+          apiProvider: "firstParty",
+        }).runtime,
+      ),
     findSession: async () => Result.ok(false),
     listConversations: async () => Result.ok([]),
     lastRecordOf: async () => Result.ok(null),
