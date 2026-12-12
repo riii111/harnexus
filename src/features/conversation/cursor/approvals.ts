@@ -70,12 +70,10 @@ export const cursorApprovals = <Tag extends string>({
 
   return {
     mode: mode === "plan" ? "plan" : "agent",
-    tools:
-      mode === "plan"
-        ? ["read", "grep", "glob", "ls"]
-        : ["read", "grep", "glob", "ls", "shell", "edit", "delete", "mcp"],
+    // Project settings can enable sandbox rules that bypass individual approvals, so side-effecting tools remain unavailable until that behavior is verified.
+    tools: ["read", "grep", "glob", "ls"],
     local: {
-      dirs: [cwd],
+      cwd,
       settingSources: ["project", "team", "mdm"],
       autoReview: permissionMode === "auto",
       onToolApproval,

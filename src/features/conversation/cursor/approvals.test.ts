@@ -173,6 +173,24 @@ describe("cursorApprovals", () => {
   });
 
   test.each([
+    { name: "default", permissionMode: "default" },
+    { name: "auto", permissionMode: "auto" },
+  ] as const)(
+    "keeps side-effecting tool groups unavailable in $name mode",
+    ({ permissionMode }) => {
+      const options = setup(async () => answer("Allow"), { permissionMode });
+      expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
+    },
+  );
+
+  test("uses the requested workspace as the primary directory", () => {
+    const options = setup(async () => answer("Allow"));
+    expect(process.cwd()).not.toBe("/work");
+    expect(options.local!.cwd).toBe("/work");
+    expect(options.local!.dirs).toBeUndefined();
+  });
+
+  test.each([
     { name: "default", auto: false },
     { name: "auto", auto: true },
   ] as const)(
