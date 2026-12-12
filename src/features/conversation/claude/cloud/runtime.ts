@@ -208,6 +208,17 @@ type CloudThread = {
   halted: boolean;
 };
 
+type PollState = {
+  dueAt: number;
+  hurriedAt?: number;
+  linkedAt?: number;
+  booting: boolean;
+  // Null is a remembered position before the first record; absence means nothing has been shown.
+  seen?: string | null;
+  emptySince?: number;
+  linkNoticed?: LinkNotice;
+};
+
 // What a turn the app started waits for: every text it sent, in order, then a reply that ends Claude's turn.
 type Follow = {
   texts: string[];
@@ -269,21 +280,21 @@ export const createCloudRuntime = <Tag extends string>(
   let startOwnTurn = (_threadId: string) => false;
   let cancelTick: (() => void) | null = null;
   let ticking = false;
-  // When each linked thread's next idle copy is due: soon while its session is in the middle of a recent turn, or was just linked, and after the idle wait otherwise.
-  const dueAt = new Map<string, number>();
-  // When each thread's idle copy was last brought forward, such as when its chat was linked or a turn ended.
-  const hurriedAt = new Map<string, number>();
-  // When each thread was linked, so a session whose container is still starting is copied often until its first records come.
-  const linkedAt = new Map<string, number>();
-  // The threads whose last idle copy found them booting, which alone bring the wait between ticks below POLL_MS.
-  const booting = new Set<string>();
-  // Where the chat was last left with each session: the question or stop it was shown, or the last record of a turn the user stopped following or that showed nothing new for the wait limit. The idle copies open a turn for the session again only once it moves past that; kept in memory, so after a restart the chat is told once more.
-  const seen = new Map<string, string | null>();
-  const park = (threadId: string, follow: Follow) =>
-    seen.set(threadId, follow.last ?? follow.after);
-  // Since when idle copies have found a session empty, and which link notice each chat was given.
-  const emptySince = new Map<string, number>();
-  const linkNoticed = new Map<string, LinkNotice>();
+  const polling = new Map<string, PollState>();
+  const pollOf = (threadId: string): PollState => {
+    let poll = polling.get(threadId);
+    if (poll === undefined) {
+      poll = { dueAt: 0, booting: false };
+      polling.set(threadId, poll);
+    }
+
+    return poll;
+  };
+
+  const park = (threadId: string, follow: Follow) => {
+    pollOf(threadId).seen = follow.last ?? follow.after;
+  };
+
   // When the server's archived threads were last read, or null before the first read succeeds.
   let archiveSyncedAt: number | null = null;
   // The wait for the copies planned while a tick ran, brought forward by hurry.
@@ -473,7 +484,7 @@ export const createCloudRuntime = <Tag extends string>(
     // A session still running its turn is copied again soon rather than after the idle wait, and one with no records yet, such as one just started, within seconds.
     const { kind } = sessionStateOf(copied.value.records);
     if (kind === "starting") {
-      linkedAt.set(threadId, now());
+      pollOf(threadId).linkedAt = now();
       hurry(threadId, STARTING_POLL_MS);
     } else if (kind === "working") {
       hurry(threadId);
@@ -664,7 +675,7 @@ export const createCloudRuntime = <Tag extends string>(
 
           // A turn that fails on a halt says so itself, so the idle copies do not tell the chat again.
           if (stoppedBy(copied.error) !== null)
-            linkNoticed.set(threadId, "halted");
+            pollOf(threadId).linkNoticed = "halted";
           turn.fail({
             _tag: "CloudCopyFailed",
             message: `${COPY_FAILED}: ${copied.error.message}`,
@@ -813,12 +824,12 @@ export const createCloudRuntime = <Tag extends string>(
     if (state.kind !== "replied") {
       const key = stateKeyOf(all, state);
       // A question already shown stays unanswered while other records arrive, such as results of tools called beside it, so those are shown without asking again.
-      if (seen.get(turn.threadId) === key) {
+      if (pollOf(turn.threadId).seen === key) {
         turn.finish({ status: "completed" }, null);
         return;
       }
 
-      seen.set(turn.threadId, key);
+      pollOf(turn.threadId).seen = key;
       log({ event: "claude_cloud", step: "handed_back", state: state.kind });
     }
 
@@ -1059,25 +1070,19 @@ export const createCloudRuntime = <Tag extends string>(
     // Which chats are archived is unknown until the server has answered once, and a copy of an archived chat would bring it back, so nothing is copied before.
     if (!(await syncArchived())) return;
     const linked = threads.cloudThreadIds();
-    for (const threadId of dueAt.keys()) {
-      if (linked.includes(threadId)) continue;
-      dueAt.delete(threadId);
-      hurriedAt.delete(threadId);
-      linkedAt.delete(threadId);
-      booting.delete(threadId);
-      seen.delete(threadId);
-      emptySince.delete(threadId);
-      linkNoticed.delete(threadId);
+    const linkedSet = new Set(linked);
+    for (const threadId of polling.keys()) {
+      if (!linkedSet.has(threadId)) polling.delete(threadId);
     }
 
     for (const threadId of linked) {
       if (closed) return;
-      if ((dueAt.get(threadId) ?? 0) > now()) continue;
+      const poll = pollOf(threadId);
+      if (poll.dueAt > now()) continue;
       const copied = await copyIdle(threadId);
-      if (copied === "starting") booting.add(threadId);
-      else booting.delete(threadId);
+      poll.booting = copied === "starting";
       if (copied === "skipped") continue;
-      dueAt.set(threadId, now() + IDLE_WAIT_MS[copied]);
+      poll.dueAt = now() + IDLE_WAIT_MS[copied];
     }
   };
 
@@ -1140,10 +1145,11 @@ export const createCloudRuntime = <Tag extends string>(
     threadId: string,
   ): Promise<"starting" | "working" | "waiting" | "idle" | "skipped"> => {
     if (threads.isCloudArchived(threadId)) return "skipped";
+    const poll = pollOf(threadId);
     const { busy, halted } = stateOf(threadId);
     // A halted thread is never copied again, so it waits like an idle one rather than waking the copies every POLL_MS; its notice is tried again until the chat takes it.
     if (halted) {
-      linkedAt.delete(threadId);
+      delete poll.linkedAt;
       noticeLink(threadId, "halted", HALTED_NOTICE);
       return "idle";
     }
@@ -1161,13 +1167,11 @@ export const createCloudRuntime = <Tag extends string>(
 
     // A session just started may have no records to copy until its container runs, so a copy soon after the thread was hurried is tried again soon.
     const starting =
-      now() - (hurriedAt.get(threadId) ?? Number.NEGATIVE_INFINITY) <
-      WORKING_FOR_MS;
+      now() - (poll.hurriedAt ?? Number.NEGATIVE_INFINITY) < WORKING_FOR_MS;
     // Until a session just linked shows its first records, which come once its container runs, it is copied every few seconds so its first reply is not held back by the wait.
     const justLinked =
-      now() - (linkedAt.get(threadId) ?? Number.NEGATIVE_INFINITY) <
-      STARTING_FOR_MS;
-    if (!justLinked) linkedAt.delete(threadId);
+      now() - (poll.linkedAt ?? Number.NEGATIVE_INFINITY) < STARTING_FOR_MS;
+    if (!justLinked) delete poll.linkedAt;
     if (copied.isErr()) {
       if (stateOf(threadId).halted) {
         noticeLink(threadId, "halted", HALTED_NOTICE);
@@ -1205,15 +1209,14 @@ export const createCloudRuntime = <Tag extends string>(
     const unseen =
       state.kind !== "starting" &&
       state.kind !== "replied" &&
-      seen.get(threadId) !== stateKeyOf(all, state);
+      poll.seen !== stateKeyOf(all, state);
     if (all.length > 0) {
-      linkedAt.delete(threadId);
-      emptySince.delete(threadId);
-      if (linkNoticed.get(threadId) === "not_started")
-        linkNoticed.delete(threadId);
+      delete poll.linkedAt;
+      delete poll.emptySince;
+      if (poll.linkNoticed === "not_started") delete poll.linkNoticed;
     } else {
-      const since = emptySince.get(threadId) ?? now();
-      emptySince.set(threadId, since);
+      const since = poll.emptySince ?? now();
+      poll.emptySince = since;
       if (now() - since >= NOTICE_AFTER_MS)
         noticeLink(threadId, "not_started", NOT_STARTED_NOTICE);
     }
@@ -1236,24 +1239,27 @@ export const createCloudRuntime = <Tag extends string>(
 
   // Opens a turn of Claude's own that tells the chat of its link, once until the link changes; a thread that cannot take a turn now is told on a later copy.
   const noticeLink = (threadId: string, kind: LinkNotice, text: string) => {
-    if (linkNoticed.get(threadId) === kind) return;
+    const poll = pollOf(threadId);
+    if (poll.linkNoticed === kind) return;
     keep(threadId, { pendingNotice: text });
     if (!startOwnTurn(threadId)) {
       keep(threadId, { pendingNotice: null });
       return;
     }
 
-    linkNoticed.set(threadId, kind);
+    poll.linkNoticed = kind;
     log({ event: "claude_cloud", step: "link_notice", kind });
   };
 
   // The wait until the earliest idle copy is due, kept between POLL_MS, or STARTING_POLL_MS while a session just linked has no records yet, and IDLE_MS.
   const nextWait = () => {
     if (soon !== null) return soon;
-    const least = booting.size > 0 ? STARTING_POLL_MS : POLL_MS;
+    let least = POLL_MS;
     let wait = IDLE_MS;
     for (const threadId of threads.cloudThreadIds()) {
-      wait = Math.min(wait, (dueAt.get(threadId) ?? 0) - now());
+      const poll = polling.get(threadId);
+      if (poll?.booting) least = STARTING_POLL_MS;
+      wait = Math.min(wait, (poll?.dueAt ?? 0) - now());
     }
 
     return Math.max(least, wait);
@@ -1273,8 +1279,9 @@ export const createCloudRuntime = <Tag extends string>(
 
   // Brings a thread's idle copy forward; a copy already running plans the next one itself.
   const hurry = (threadId: string, ms: number = POLL_MS) => {
-    dueAt.set(threadId, 0);
-    hurriedAt.set(threadId, now());
+    const poll = pollOf(threadId);
+    poll.dueAt = 0;
+    poll.hurriedAt = now();
     if (ticking) {
       soon = Math.min(soon ?? ms, ms);
       return;

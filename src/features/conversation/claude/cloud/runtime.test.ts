@@ -154,6 +154,22 @@ describe("createCloudRuntime deleted threads", () => {
 });
 
 describe("createCloudRuntime archived threads", () => {
+  test("keeps copying halted after the thread is archived and unarchived", async () => {
+    const env = linked({ copies: [[prompt("p1", "first")]], shown: null });
+    env.copyStop = "ran_model";
+    env.runtime.listen(() => true);
+
+    await env.tick();
+    expect(env.copyCalls).toBe(1);
+    env.markArchived("thread-1", true);
+    env.runtime.forgetThread("thread-1", "archived");
+    await env.tick();
+    env.markArchived("thread-1", false);
+    await env.tick();
+
+    expect(env.copyCalls).toBe(1);
+  });
+
   test("neither copies a session nor opens a turn for an archived thread", async () => {
     const env = linked({
       copies: [
@@ -2213,6 +2229,28 @@ describe("createCloudRuntime idle copies", () => {
     // Both are copied first, then only the working one 10 seconds later.
     expect(env.copyCalls).toBe(3);
     expect(env.planned).toEqual([15_000, 10_000, 10_000]);
+  });
+
+  test("plans an earlier tick when a message is sent while an idle copy runs", async () => {
+    const env = linked({
+      copies: [[prompt("p1", "hi"), endReply("r1", "ok")]],
+      shown: "r1",
+    });
+    env.runtime.listen(() => true);
+    let release = () => {};
+    env.duringCopy = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+
+    const ticking = env.tick();
+    await env.untilCopied(1);
+    const sent = await env.runtime.sendToSession(CLOUD_ID, "ask", "/work/tree");
+    release();
+    await ticking;
+
+    expect(sent.isOk()).toBe(true);
+    expect(env.planned).toEqual([15_000, 10_000]);
   });
 
   test("drops an idle copy made while a turn ran and ended", async () => {
