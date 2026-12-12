@@ -31,6 +31,8 @@ export const fakeCursorAgent = () => {
     steer?: (text: string) => Promise<SteerAckOutcome>;
     sendFails: boolean;
     resumeBusy: boolean;
+    missingRun: boolean;
+    result?: string;
     runError?: { code?: string; message: string };
     cancelled: boolean;
   } = {
@@ -38,6 +40,7 @@ export const fakeCursorAgent = () => {
     deltas: [],
     sendFails: false,
     resumeBusy: false,
+    missingRun: false,
     cancelled: false,
   };
   const savedAgents = new Map<string, { agentId: string; cwd: string }>();
@@ -55,7 +58,7 @@ export const fakeCursorAgent = () => {
     runs: {
       get: async ({ agentId, runId }: { agentId: string; runId: string }) => {
         const run = savedRuns.get(runId);
-        return run?.agentId === agentId ? run : null;
+        return !state.missingRun && run?.agentId === agentId ? run : null;
       },
       list: async ({ filter }: { filter: { agentIds: string[] } }) => ({
         items: [...savedRuns.values()].filter((run) =>
@@ -117,6 +120,7 @@ export const fakeCursorAgent = () => {
                   : state.runError
                     ? "error"
                     : "finished",
+                ...(state.result !== undefined && { result: state.result }),
                 updatedAt: Date.now(),
               });
             return {

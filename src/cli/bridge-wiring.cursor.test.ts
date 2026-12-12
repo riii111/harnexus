@@ -392,6 +392,230 @@ describe("Cursor bridge wiring", () => {
   });
 
   test.each([
+    { name: "one run", steer: false, missing: false, earlier: false },
+    { name: "a followup run", steer: true, missing: false, earlier: false },
+    { name: "an unmatched run", steer: false, missing: true, earlier: false },
+    {
+      name: "an unmatched run after an unread turn",
+      steer: false,
+      missing: true,
+      earlier: true,
+    },
+  ])(
+    "projects delivered Cursor results with $name",
+    async ({ steer, missing, earlier }) => {
+      let rig!: Awaited<ReturnType<typeof fixture>>;
+      let backingReads = 0;
+      const app = parentApp(() => rig, "work result");
+      const request: ServerRequest = async (method, value, options) => {
+        if (method === "thread/read") {
+          backingReads++;
+          return Result.ok({
+            readState: { revision: "initial:child", firstUnread: null },
+          });
+        }
+
+        const entry = value as {
+          threadId?: string;
+          tool?: string;
+          arguments?: { threadId?: string; prompt?: string };
+        };
+        if (
+          method === "mcpServer/tool/call" &&
+          entry.tool === "send_message_to_thread" &&
+          entry.arguments?.threadId === "child"
+        ) {
+          await rig.send({
+            id: 802,
+            method: "turn/start",
+            params: {
+              threadId: "child",
+              input: [],
+              toolOutput: {
+                name: entry.tool,
+                namespace: "codex_app",
+                output: `<codex_delegation><source_thread_id>${entry.threadId}</source_thread_id><prompt>${entry.arguments.prompt}</prompt></codex_delegation>`,
+              },
+            },
+          });
+        }
+
+        const answer = await app.request(method, value, options);
+        if (method !== "mcpServer/tool/call" || entry.tool !== "read_thread")
+          return answer;
+        await rig.send({
+          id: 803,
+          method: "thread/turns/list",
+          params: { threadId: "child", itemsView: "full", limit: 10 },
+        });
+        await until(() =>
+          rig.sent.some((item) => "id" in item && item.id === 803),
+        );
+        const history = rig.sent.find(
+          (item) => "id" in item && item.id === 803,
+        );
+        return Result.ok({
+          content: [{ type: "text", text: JSON.stringify(history) }],
+        });
+      };
+
+      rig = await fixture("auto", request, true);
+      const releases = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      let waits = 0;
+      try {
+        const grant = lifecycle(
+          join(rig.dir, "threads.json"),
+          "start",
+          "parent",
+          {
+            purpose: "test",
+            scope: "test",
+            repositories: [],
+          },
+        );
+        if (!("value" in grant)) return expect.unreachable("grant unavailable");
+        const generation = (grant.value as { generation: string }).generation;
+        await rig.send({
+          id: 800,
+          method: "initialize",
+          params: { capabilities: { experimentalApi: true } },
+        });
+        await rig.fromServer({
+          id: 800,
+          result: { userAgent: "Codex Desktop/0.174.0-alpha.17" },
+        });
+        rig.sdk.state.wait = () => releases[waits++]!.promise;
+        rig.sdk.state.missingRun = missing && !earlier;
+        rig.sdk.state.result = "work result";
+        rig.sdk.state.steer = async () => "revert_to_followup";
+        rig.sdk.state.messages = [
+          {
+            type: "assistant",
+            agent_id: "local-agent",
+            run_id: "run-1",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "work result" }],
+            },
+          },
+        ];
+        await rig.open("child", 801);
+        const call = async (threadId: string, tool: string, args: object) =>
+          JSON.parse(
+            await rig.gateway.handle(
+              JSON.stringify({ version: 1, threadId, tool, arguments: args }),
+            ),
+          );
+        expect(
+          await call("parent", "autonomy_delegate", {
+            generation,
+            eventId: "start",
+            arguments: {
+              target: {
+                type: "project",
+                projectId: "p",
+                environment: { type: "local" },
+              },
+              model: "cursor-model",
+              prompt: "work",
+            },
+          }),
+        ).toMatchObject({ outcome: "done", threadId: "child", bound: true });
+        await until(() =>
+          rig.sdk.calls.some((entry) => entry.operation === "wait"),
+        );
+        let tools = rig.sdk.calls.find((entry) => entry.operation === "create")
+          ?.options?.local?.customTools;
+        if (!tools?.autonomy_event)
+          return expect.unreachable("autonomy tool missing");
+        if (earlier) {
+          releases[0]!.resolve();
+          await until(() => completed(rig.sent) === 1);
+          rig.sdk.state.missingRun = true;
+        }
+
+        if (steer || earlier) {
+          expect(
+            await call("parent", "autonomy_continue", {
+              threadId: "child",
+              generation,
+              eventId: "more",
+              prompt: "additional work",
+            }),
+          ).toMatchObject({ outcome: "done" });
+        }
+
+        if (earlier) {
+          await until(
+            () =>
+              rig.sdk.calls.filter((entry) => entry.operation === "wait")
+                .length === 2,
+          );
+          tools = rig.sdk.calls.find((entry) => entry.operation === "resume")
+            ?.options?.local?.customTools;
+          if (!tools?.autonomy_event)
+            return expect.unreachable("resumed autonomy tool missing");
+        }
+
+        expect(
+          JSON.parse(
+            (await tools.autonomy_event.execute(
+              {
+                threadId: "parent",
+                generation,
+                eventId: "result",
+                prompt: "work result",
+              },
+              {},
+            )) as string,
+          ),
+        ).toMatchObject({ outcome: "done" });
+        for (const release of releases) release.resolve();
+        await until(() => completed(rig.sent) === (earlier ? 2 : 1));
+        const snapshots = () =>
+          rig.sent.filter(
+            (entry) =>
+              "method" in entry && entry.method === "thread/readState/changed",
+          ) as { params: { readState: { firstUnread: unknown } } }[];
+        await until(() =>
+          steer || missing
+            ? snapshots().length >= (earlier ? 2 : 1)
+            : snapshots().length >= 2,
+        );
+        if (earlier) await until(() => backingReads > 0);
+        const unread =
+          missing && !earlier
+            ? { type: "threadStart" }
+            : { type: "turn", turnId: "harnexus-history-run-1" };
+        expect(snapshots()[0]?.params.readState.firstUnread).toEqual(unread);
+        expect(snapshots().at(-1)?.params.readState.firstUnread).toEqual(
+          steer || missing ? unread : null,
+        );
+        expect(
+          rig.sdk.calls.filter((entry) => entry.operation === "send"),
+        ).toHaveLength(steer || earlier ? 2 : 1);
+        expect(
+          JSON.stringify(
+            await call("parent", "read_thread", { threadId: "child" }),
+          ),
+        ).toContain("work result");
+        expect(app.forwarded).toContainEqual(
+          expect.objectContaining({
+            tool: "read_thread",
+            arguments: expect.objectContaining({ threadId: "child" }),
+          }),
+        );
+      } finally {
+        for (const release of releases) release.resolve();
+        rig.close();
+      }
+    },
+  );
+
+  test.each([
     { kind: "Codex", model: "gpt" },
     { kind: "Claude", model: "claude-sonnet-5" },
   ])(
@@ -1381,6 +1605,8 @@ const fixture = async (
     sdk,
     sent,
     send,
+    fromServer: (message: object) =>
+      threads.router.fromServer(Buffer.from(`${JSON.stringify(message)}\n`)),
     open,
     store,
     skillPath,

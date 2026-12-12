@@ -25,6 +25,7 @@ type Turn = {
   id: string;
   status: string;
   items: Record<string, unknown>[];
+  historyId?: string;
 };
 
 export type ProjectedReadState = ReturnType<typeof createProjectedReadState>;
@@ -35,10 +36,12 @@ export const createProjectedReadState = ({
   path,
   send,
   isProjected,
+  requireHistory,
 }: {
   path: string;
   send: (message: object) => void;
   isProjected: (threadId: string) => boolean;
+  requireHistory: (threadId: string) => boolean;
 }) => {
   let requested = false;
   let enabled = false;
@@ -217,6 +220,7 @@ export const createProjectedReadState = ({
     )
       return;
     current.status = turn.status;
+    if (historyId !== undefined) current.historyId = historyId;
     const visible =
       (Array.isArray(turn.items) &&
         turn.items.some(
@@ -258,11 +262,16 @@ export const createProjectedReadState = ({
     const source = event.sourceThreadId;
     if (!state(source)) return unavailable.has(source) ? false : undefined;
     const current = latest(source);
+    const unread = live.get(source) ?? [];
+    const first = unread.findIndex((turn) => turn.id === firstUnreadTurnId);
     if (
       current?.id !== expected.id ||
       current.status !== "completed" ||
       current.items.length !== 1 ||
-      current.items[0]?.id !== expected.inputId
+      current.items[0]?.id !== expected.inputId ||
+      (requireHistory(source) &&
+        (first < 0 ||
+          unread.slice(0, first + 1).some((turn) => !turn.historyId)))
     )
       return false;
 
