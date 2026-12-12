@@ -57,16 +57,11 @@ describe("cursorLink", () => {
   test("refuses ordinary and autonomous writes in plan mode", async () => {
     const calls: unknown[] = [];
     const link = fixture("thread", calls, async () => true, "plan");
-    const send = await link.tools.send_message_to_thread!.execute(
-      { threadId: "parent", prompt: "hi" },
-      {},
-    );
-    const event = await link.tools.autonomy_event!.execute(
-      { generation: "g", eventId: "e" },
-      {},
-    );
-    expect(JSON.parse(send as string).outcome).toBe("not_sent");
-    expect(JSON.parse(event as string).outcome).toBe("not_sent");
+    expect(link.tools.send_message_to_thread).toBeUndefined();
+    expect(link.tools.create_thread).toBeUndefined();
+    expect(link.tools.autonomy_event).toBeUndefined();
+    expect(link.tools.autonomy_continue).toBeUndefined();
+    expect(link.tools.autonomy_delegate).toBeUndefined();
     await link.tools.read_thread!.execute({ threadId: "parent" }, {});
     expect(calls).toHaveLength(1);
     const fromSocket = await link.raw.call("send_message_to_thread", {

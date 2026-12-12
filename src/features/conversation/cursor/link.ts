@@ -44,14 +44,6 @@ export const cursorLink = ({
         outcome: "not_sent",
         message: "The turn has ended.",
       });
-    if (
-      mode === "plan" &&
-      (WRITE_TOOLS.has(name) || AUTONOMY_TOOLS.some((tool) => tool === name))
-    )
-      return JSON.stringify({
-        outcome: "not_sent",
-        message: "The operation is unavailable in plan mode.",
-      });
     if (WRITE_TOOLS.has(name) && !(await approve(name, args)))
       return JSON.stringify({
         outcome: "not_sent",
@@ -69,6 +61,7 @@ export const cursorLink = ({
 
   const tools: Record<string, SDKCustomTool> = {};
   for (const name of THREAD_TOOLS) {
+    if (mode === "plan" && WRITE_TOOLS.has(name)) continue;
     const definition = link.server.tools.find((entry) => entry.name === name);
     if (definition === undefined) continue;
     tools[name] = {
@@ -82,6 +75,7 @@ export const cursorLink = ({
   }
 
   for (const name of AUTONOMY_TOOLS) {
+    if (mode === "plan") continue;
     tools[name] = {
       description:
         "Use the existing autonomy grant and its fixed generation to deliver or delegate work.",
