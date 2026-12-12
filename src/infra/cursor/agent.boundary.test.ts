@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { LocalAgentStore, SDKAgent } from "@cursor/sdk";
+import { SqliteLocalAgentStore } from "@cursor/sdk/sqlite";
 import { Result } from "better-result";
 
 import { createCursorAgents } from "./agent.boundary.ts";
@@ -75,5 +79,143 @@ describe("createCursorAgents", () => {
     });
     expect(result.isErr() && result.error.kind).toBe("configuration");
     expect(loaded).toBe(false);
+  });
+
+  test("does not force a resume while another owner holds the saved agent", async () => {
+    let received: unknown;
+    const store = {} as LocalAgentStore & { dispose(): Promise<void> };
+    const agents = createCursorAgents({
+      stateRoot: "/state",
+      workspaceRef: "/state",
+      load: async () =>
+        Result.ok({
+          store,
+          Agent: {
+            create: async () => ({}) as SDKAgent,
+            resume: async (_id, options) => {
+              received = options?.local;
+              // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK rejects a resume while another process owns the agent.
+              throw new Error("agent busy");
+            },
+          },
+        }),
+    });
+    const result = await agents.open({
+      credentials: { apiKey: "synthetic" },
+      model: { id: "model" },
+      cwd: "/work",
+      mode: "agent",
+      agentId: "local-id",
+    });
+    expect(result.isErr()).toBe(true);
+    expect(received).toEqual({
+      cwd: "/work",
+      store,
+      settingSources: ["team", "mdm"],
+    });
+  });
+
+  test("reads run events across pages only for the saved agent and workspace", async () => {
+    const calls: unknown[] = [];
+    const store = {
+      agents: { get: async () => ({ agentId: "local-id", cwd: "/work" }) },
+      runs: {
+        list: async ({ filter }: { filter: { cursor?: string } }) => {
+          calls.push(filter);
+          return filter.cursor
+            ? { items: [{ runId: "run-2", agentId: "local-id" }] }
+            : {
+                items: [{ runId: "run-1", agentId: "local-id" }],
+                nextCursor: "next",
+              };
+        },
+      },
+      runEvents: {
+        list: async ({
+          runId,
+          afterOffset,
+        }: {
+          runId: string;
+          afterOffset?: string;
+        }) => {
+          calls.push({ runId, afterOffset });
+          return afterOffset
+            ? { items: [{ runId, offset: "b" }] }
+            : { items: [{ runId, offset: "a" }], nextOffset: "a" };
+        },
+      },
+    } as unknown as LocalAgentStore & { dispose(): Promise<void> };
+    const agents = createCursorAgents({
+      stateRoot: "/state",
+      workspaceRef: "/state",
+      load: async () => Result.ok({ store, Agent: {} as never }),
+    });
+    const read = await agents.history("local-id", "/work");
+    expect(
+      read.isOk() &&
+        read.value.map(({ run, events }) => [run.runId, events.length]),
+    ).toEqual([
+      ["run-1", 2],
+      ["run-2", 2],
+    ]);
+    expect(calls).toHaveLength(6);
+    const wrongWorkspace = await agents.history("local-id", "/elsewhere");
+    expect(wrongWorkspace.isErr()).toBe(true);
+    expect(calls).toHaveLength(6);
+  });
+
+  test("reads stable run and event IDs from the official local SQLite store without authentication", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cursor-history-store-"));
+    const store = await SqliteLocalAgentStore.open({
+      stateRoot: dir,
+      workspaceRef: dir,
+    });
+    try {
+      await store.agents.create({
+        agent: {
+          agentId: "agent",
+          cwd: dir,
+          status: "idle",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      });
+      await store.runs.create({
+        run: {
+          runId: "run",
+          agentId: "agent",
+          turnNumber: 1,
+          status: "finished",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      });
+      await store.runEvents.append({
+        runId: "run",
+        eventType: "run_stream_event",
+        payload: {
+          schemaVersion: 1,
+          type: "done",
+          agentId: "agent",
+          runId: "run",
+        },
+      });
+      const agents = createCursorAgents({
+        stateRoot: dir,
+        workspaceRef: dir,
+        load: async () => Result.ok({ store, Agent: {} as never }),
+      });
+      const read = await agents.history("agent", dir);
+      expect(
+        read.isOk() &&
+          read.value.map(({ run, events }) => [
+            run.runId,
+            events.map((event) => event.runId),
+          ]),
+      ).toEqual([["run", ["run"]]]);
+    } finally {
+      await store.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

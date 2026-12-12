@@ -81,7 +81,73 @@ export const createCursorAgents = ({
       : cursorCall(() => loaded.value.store.dispose());
   };
 
-  return { open, dispose };
+  const hasRun = async (agentId: string, cwd: string, runId: string) => {
+    if (!agentId || agentId.startsWith("bc-") || !runId)
+      return Result.err(cursorFailure("configuration"));
+    const loaded = await getBackend();
+    if (loaded.isErr()) return loaded;
+    return cursorCall(async () => {
+      const agent = await loaded.value.store.agents.get({ agentId });
+      if (agent === null || agent.agentId !== agentId || agent.cwd !== cwd)
+        return false;
+      const run = await loaded.value.store.runs.get({ agentId, runId });
+      return run !== null && run.agentId === agentId && run.runId === runId;
+    });
+  };
+
+  const history = async (agentId: string, cwd: string) => {
+    if (!agentId || agentId.startsWith("bc-"))
+      return Result.err(cursorFailure("configuration"));
+    const loaded = await getBackend();
+    if (loaded.isErr()) return loaded;
+    return cursorCall(async () => {
+      const { store } = loaded.value;
+      const agent = await store.agents.get({ agentId });
+      if (agent === null || agent.agentId !== agentId || agent.cwd !== cwd)
+        throw new Error("Cursor conversation ownership does not match");
+      const runs = [];
+      const seen = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await store.runs.list({
+          filter: { agentIds: [agentId], ...(cursor && { cursor }) },
+        });
+        for (const run of page.items) {
+          if (run.agentId !== agentId || !run.runId || seen.has(run.runId))
+            throw new Error("Cursor run ownership does not match");
+          seen.add(run.runId);
+          const events = [];
+          const offsets = new Set<string>();
+          let afterOffset: string | undefined;
+          do {
+            const eventPage = await store.runEvents.list({
+              runId: run.runId,
+              ...(afterOffset && { afterOffset }),
+            });
+            if (eventPage.items.some((event) => event.runId !== run.runId))
+              throw new Error("Cursor event ownership does not match");
+            events.push(...eventPage.items);
+            afterOffset = eventPage.nextOffset;
+            if (afterOffset && offsets.has(afterOffset))
+              throw new Error("Cursor event pagination did not advance");
+            if (afterOffset) offsets.add(afterOffset);
+          } while (afterOffset);
+
+          runs.push({ run, events });
+        }
+
+        cursor = page.nextCursor;
+        if (cursor && cursors.has(cursor))
+          throw new Error("Cursor run pagination did not advance");
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+
+      return runs;
+    });
+  };
+
+  return { open, hasRun, history, dispose };
 };
 
 const loadBackend: Loader = async (stateRoot, workspaceRef) => {
@@ -116,3 +182,4 @@ export const closeCursor = (agent: SDKAgent) =>
   cursorCall(async () => agent.close());
 export const nextCursorMessage = (stream: AsyncGenerator<SDKMessage, void>) =>
   cursorCall(() => stream.next());
+export const streamCursor = (run: Run) => cursorCall(async () => run.stream());

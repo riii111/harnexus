@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Run, SDKAgent, SDKMessage } from "@cursor/sdk";
+import type { Run, SDKAgent, SDKMessage, SteerAckOutcome } from "@cursor/sdk";
 import { Result } from "better-result";
 
 import { openThreadStore } from "../../../infra/thread-store.ts";
@@ -30,6 +30,7 @@ describe("Cursor runtime", () => {
     });
     expect(rig.output.join(" ")).toContain("answer");
     expect(rig.unknown()).toBe(false);
+    expect(rig.runtime.recordOf("thread", "turn")).toBe("run");
   });
 
   test("does not send when interrupted while the agent is opening", async () => {
@@ -70,6 +71,91 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
   });
 
+  test("accepts a steer before its acknowledgement and sends an explicitly reverted followup once", async () => {
+    const rig = await fixture();
+    const stream = deferred();
+    const acknowledgement = deferredValue<SteerAckOutcome>();
+    rig.beforeStream = () => stream.promise;
+    rig.beforeWait = () => stream.promise;
+    rig.steer = () => acknowledgement.promise;
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    stream.resolve();
+    acknowledgement.resolve("revert_to_followup");
+    await running;
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(2);
+    expect(rig.terminal).toEqual(["completed"]);
+    expect(rig.unknown()).toBe(false);
+  });
+
+  test("reads a queued followup without sending again and stops that run", async () => {
+    const rig = await fixture();
+    const initial = deferred();
+    const followed = deferred();
+    const blocked = deferred();
+    let cancelled = 0;
+    const followup = {
+      id: "run-2",
+      agentId: "agent-1",
+      stream: async function* () {
+        followed.resolve();
+        await blocked.promise;
+        yield {
+          type: "thinking",
+          agent_id: "agent-1",
+          run_id: "run-2",
+          text: "late",
+        };
+      },
+      wait: async () => {
+        await blocked.promise;
+        return { id: "run-2", status: "cancelled" };
+      },
+      cancel: async () => {
+        cancelled++;
+      },
+    } as unknown as Run;
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () => ({ outcome: "queued", run: followup });
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    initial.resolve();
+    await followed.promise;
+    rig.runtime.interrupt(rig.turn, false);
+    await running;
+    blocked.resolve();
+    expect(cancelled).toBe(1);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.terminal).toHaveLength(1);
+    expect(rig.unknown()).toBe(true);
+  });
+
+  test("keeps a queued steer with no run unknown without sending again", async () => {
+    const rig = await fixture();
+    const initial = deferred();
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => initial.promise;
+    rig.steer = async () => ({ outcome: "queued" });
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    initial.resolve();
+    await running;
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
   test("refuses an unknown-outcome recovery before sending and keeps it unknown", async () => {
     const rig = await fixture();
     rig.turn.recovering = true;
@@ -77,6 +163,24 @@ describe("Cursor runtime", () => {
     expect(rig.calls).toEqual([]);
     expect(rig.terminal).toEqual(["failed"]);
     expect(rig.unknown()).toBe(true);
+  });
+
+  test("recovers with a new prompt after the saved agent and workspace can be inspected", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    rig.turn.recovering = true;
+    await rig.runtime.run(rig.turn);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+    expect(rig.runtime.recordOf("thread", "turn")).toBe("run");
+    expect(rig.terminal).toEqual(["completed"]);
+    expect(rig.unknown()).toBe(false);
   });
 
   test("does not treat the requested model echoed by wait as the actual model", async () => {
@@ -134,6 +238,14 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+const deferredValue = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+
 const fixture = async () => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-runtime-"));
   dirs.push(dir);
@@ -175,10 +287,18 @@ const fixture = async () => {
     beforeStream: async () => {},
     beforeWait: async () => {},
     onCancel: () => {},
+    steer: undefined as
+      | ((text: string) => Promise<SteerAckOutcome>)
+      | undefined,
     systemModel: "",
     sendFails: false,
   };
   const run = {
+    id: "run",
+    agentId: "agent-1",
+    get steer() {
+      return rig.steer;
+    },
     stream: async function* () {
       streaming.resolve();
       await rig.beforeStream();
@@ -239,6 +359,9 @@ const fixture = async () => {
       }),
   };
   const agents = {
+    history: async () =>
+      Result.ok([{ run: { runId: "previous" }, events: [] }]),
+    hasRun: async () => Result.ok(true),
     open: async () => {
       calls.push("open");
       opened.resolve();
@@ -249,6 +372,8 @@ const fixture = async () => {
   };
   const inner = {
     run: async () => {},
+    recordOf: () => null,
+    forgetThread: () => {},
     steer: async () => null,
     interrupt: () => {},
     closeAll: () => {},
@@ -328,6 +453,12 @@ const fixture = async () => {
     },
     set onCancel(value) {
       rig.onCancel = value;
+    },
+    get steer() {
+      return rig.steer;
+    },
+    set steer(value) {
+      rig.steer = value;
     },
     get systemModel() {
       return rig.systemModel;

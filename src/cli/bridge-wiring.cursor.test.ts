@@ -255,7 +255,7 @@ describe("Cursor bridge wiring", () => {
         sdk.calls.filter((call) => call.operation === "send"),
       ).toHaveLength(1);
       expect(JSON.stringify(sent)).toContain(
-        "Cursor recovery is not available yet",
+        "Cursor recovery cannot be verified",
       );
     } finally {
       rig.close();

@@ -57,8 +57,10 @@ export const createHistoryRequests = ({
   subagentHistory,
   subagents,
   keptRecords,
+  readCursor,
 }: {
-  threads: Pick<ThreadValues, "threadOf" | "sessionIdOf" | "rewindOf">;
+  threads: Pick<ThreadValues, "threadOf" | "sessionIdOf" | "rewindOf"> &
+    Partial<Pick<ThreadValues, "isCursorThread">>;
   liveTurnOf: (threadId: string) => LiveTurn | null;
   recordOf: (threadId: string, turnId: string) => string | null;
   readSession: ReadSession;
@@ -68,6 +70,7 @@ export const createHistoryRequests = ({
   subagents: SubagentsOfThread;
   // The records the bridge kept for a thread that has no Claude record, such as a chat opened for a Cloud session.
   keptRecords?: (threadId: string) => Promise<readonly SessionMessage[] | null>;
+  readCursor?: (threadId: string) => Promise<Loaded> | null;
 }) => {
   // The app asks for a turn page and then each turn's items at once, so requests arriving while a read runs share it.
   const reading = new Map<string, { key: string; loaded: Promise<Loaded> }>();
@@ -81,6 +84,21 @@ export const createHistoryRequests = ({
     // A subagent's thread has no record the app can name, so its history comes from what the bridge kept of it.
     const kept = subagentHistory(threadId);
     if (kept !== undefined) return Promise.resolve(Result.ok(kept));
+    if (threads.isCursorThread?.(threadId) && readCursor !== undefined) {
+      const key = `cursor:${keyOf(threadId)}`;
+      const running = reading.get(threadId);
+      if (running?.key === key) return running.loaded;
+      const cursor = readCursor(threadId);
+      if (cursor !== null) {
+        const loaded = cursor.finally(() => {
+          if (reading.get(threadId)?.loaded === loaded)
+            reading.delete(threadId);
+        });
+        reading.set(threadId, { key, loaded });
+        return loaded;
+      }
+    }
+
     const key = keyOf(threadId);
     const running = reading.get(threadId);
     if (running?.key === key) return running.loaded;
@@ -147,7 +165,12 @@ export const createHistoryRequests = ({
     if (history.isErr()) {
       send({
         id: request.id,
-        error: { code: INTERNAL_ERROR, message: RECORD_UNREADABLE },
+        error: {
+          code: INTERNAL_ERROR,
+          message: threads.isCursorThread?.(threadId)
+            ? CURSOR_RECORD_UNREADABLE
+            : RECORD_UNREADABLE,
+        },
       });
       return;
     }
@@ -343,6 +366,8 @@ const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
 const RECORD_UNREADABLE =
   "Harnexus cannot read this thread's Claude conversation record.";
+const CURSOR_RECORD_UNREADABLE =
+  "Harnexus cannot read this thread's Cursor conversation record.";
 const UNKNOWN_CURSOR = "The cursor does not name a page of this Claude thread.";
 
 export const shortId = (id: string) =>

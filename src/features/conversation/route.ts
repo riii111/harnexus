@@ -452,7 +452,7 @@ export const createRouter = ({
       kind: "threadRead",
       threadId: String(params.threadId),
       history:
-        params.includeTurns === true && !threads.isCursorThread(params.threadId)
+        params.includeTurns === true
           ? history.load(String(params.threadId))
           : null,
     });
@@ -505,9 +505,7 @@ export const createRouter = ({
         createdByStart: method === "thread/start",
         createdModel: created ? String(model) : null,
         history:
-          reopened && chosen === undefined && !threads.isCursorThread(threadId)
-            ? history.load(threadId)
-            : null,
+          reopened && chosen === undefined ? history.load(threadId) : null,
         shownModel: chosen ?? null,
       }),
     );
@@ -818,11 +816,6 @@ export const createRouter = ({
     ...HISTORY_METHODS.map((method): [string, AppHandler] => [
       method,
       forClaudeThread(({ request }) => {
-        if (threads.isCursorThread(request.params.threadId)) {
-          refuse(method, request, "unsupported_request");
-          return null;
-        }
-
         void history.answer(method, request);
         return null;
       }),

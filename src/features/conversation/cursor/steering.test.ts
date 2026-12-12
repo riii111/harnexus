@@ -1,0 +1,80 @@
+import { describe, expect, test } from "bun:test";
+
+import type { Run, SteerAckOutcome } from "@cursor/sdk";
+
+import { cursorSteering } from "./steering.ts";
+
+describe("Cursor steering", () => {
+  test("accepts without waiting and retains followups in acceptance order", async () => {
+    const first = deferred<SteerAckOutcome>();
+    const second = deferred<SteerAckOutcome>();
+    const queued = fakeRun("queued");
+    let count = 0;
+    const run = fakeRun("initial", () =>
+      ++count === 1 ? first.promise : second.promise,
+    );
+    const steering = cursorSteering(new AbortController().signal);
+    steering.setRun(run);
+    expect(steering.accept("one")).toBeNull();
+    expect(steering.accept("two")).toBeNull();
+    const followups = steering.afterRun();
+    second.resolve({ outcome: "queued", run: queued });
+    first.resolve("revert_to_followup");
+    expect(await followups).toEqual([{ text: "one" }, { run: queued }]);
+  });
+
+  test("stops a followup that arrives after an unconfirmed deadline", async () => {
+    const reply = deferred<SteerAckOutcome>();
+    const cancelled = deferred<void>();
+    const late = fakeRun("late", undefined, () => cancelled.resolve());
+    const steering = cursorSteering(new AbortController().signal, 1);
+    steering.setRun(fakeRun("initial", () => reply.promise));
+    expect(steering.accept("one")).toBeNull();
+    expect(await steering.afterRun()).toBeNull();
+    reply.resolve({ outcome: "queued", run: late });
+    await cancelled.promise;
+  });
+
+  test("treats a queued acknowledgement without a run as unconfirmed", async () => {
+    const steering = cursorSteering(new AbortController().signal);
+    steering.setRun(fakeRun("initial", async () => ({ outcome: "queued" })));
+    expect(steering.accept("one")).toBeNull();
+    expect(await steering.afterRun()).toBeNull();
+  });
+
+  test("starts the deadline when the run ends even if its stream has not closed", async () => {
+    const reply = deferred<SteerAckOutcome>();
+    const expired = deferred<void>();
+    const steering = cursorSteering(new AbortController().signal, 1, () =>
+      expired.resolve(),
+    );
+    steering.setRun(fakeRun("initial", () => reply.promise));
+    expect(steering.accept("one")).toBeNull();
+    steering.endRun();
+    await expired.promise;
+    expect(await steering.afterRun()).toBeNull();
+    reply.resolve("complete_delivered");
+  });
+});
+
+const fakeRun = (
+  id: string,
+  steer?: (text: string) => Promise<SteerAckOutcome>,
+  cancel: () => void = () => {},
+) =>
+  ({
+    id,
+    agentId: "agent",
+    steer,
+    stream: async function* () {},
+    wait: async () => ({ id, status: "finished" }),
+    cancel: async () => cancel(),
+  }) as unknown as Run;
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
