@@ -233,14 +233,15 @@ export const r = x;`,
     },
   ])(
     "reports only what an exception leaves uncovered for $name",
-    async ({ target, exception, expected }) => {
-      const references = await collectReferences(
-        await writeProject({
-          "features/link/codex-link.ts": `import { m } from "${relative("features/link", target)}";
-export const l = m;`,
-          [target]: "export const m = 1;",
-        }),
-      );
+    ({ target, exception, expected }) => {
+      const references: Reference[] = [
+        {
+          kind: "import",
+          from: "features/link/codex-link.ts",
+          specifier: relative("features/link", target),
+          to: target,
+        },
+      ];
 
       const problems = checkDependencies(references, [exception]);
 
