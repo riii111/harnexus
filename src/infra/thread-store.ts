@@ -16,18 +16,14 @@ import {
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
 import { createSerialQueue } from "../lib/serial-queue.ts";
+import { type CursorIdentity, sameCursorIdentity } from "./cursor/identity.ts";
 
 export type RewindPoint = { sessionId: string; at: string | null };
 
 // A thread that shows a Claude Cloud session: sessionId names the Cloud session, and shown is the last record of it the app was given, so a later copy shows only what came after.
 export type CloudLink = { sessionId: string; shown: string | null };
 
-export type CursorLink = {
-  agentId: string;
-  loginId: string;
-  userId: number | null;
-  teamId: number | null;
-};
+export type CursorLink = CursorIdentity & { agentId: string };
 
 // Only identifiers are kept, so the file never holds conversation text.
 type ThreadMapping = {
@@ -345,9 +341,7 @@ const createThreadStore = (
             mapping.cloud !== undefined ||
             (mapping.cursor !== undefined &&
               (mapping.cursor.agentId !== cursor.agentId ||
-                mapping.cursor.loginId !== cursor.loginId ||
-                mapping.cursor.userId !== cursor.userId ||
-                mapping.cursor.teamId !== cursor.teamId)) ||
+                !sameCursorIdentity(mapping.cursor, cursor))) ||
             (owner !== undefined && owner !== threadId)
           )
             return Result.err(

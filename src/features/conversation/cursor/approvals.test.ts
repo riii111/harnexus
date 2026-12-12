@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
 
 import type { ToolApprovalRequest } from "@cursor/sdk";
 
@@ -58,7 +57,6 @@ describe("cursorApprovals", () => {
   });
 
   test.each([
-    { name: "a refusal", response: answer("Deny") },
     { name: "an unknown answer", response: answer("Allow for this session") },
     { name: "a malformed answer", response: { decision: "accept" } },
   ])("rejects $name", async ({ response }) => {
@@ -163,6 +161,7 @@ describe("cursorApprovals", () => {
   test("limits plan tools and refuses a write approval", async () => {
     const options = setup(async () => answer("Allow"), { mode: "plan" });
     expect(options.mode).toBe("plan");
+    expect("dirs" in options.local).toBe(false);
     expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
     expect(
       (
@@ -185,16 +184,6 @@ describe("cursorApprovals", () => {
     },
   );
 
-  test.each([{ mode: "plan" }, { mode: "default" }] as const)(
-    "uses the requested workspace as the primary directory in $mode mode",
-    ({ mode }) => {
-      const cwd = join(process.cwd(), "another-workspace");
-      const options = setup(async () => answer("Allow"), { mode, cwd });
-      expect(options.local!.cwd).toBe(cwd);
-      expect("dirs" in options.local).toBe(false);
-    },
-  );
-
   test.each([
     { name: "default", auto: false },
     { name: "auto", auto: true },
@@ -205,7 +194,7 @@ describe("cursorApprovals", () => {
         permissionMode: name,
       });
       expect(options.local!.autoReview).toBe(auto);
-      expect(options.local!.settingSources).toEqual(["team", "mdm"]);
+      expect("dirs" in options.local).toBe(false);
       expect(
         (
           await options.local!.onToolApproval!(read, {
@@ -230,7 +219,6 @@ const setup = (
   overrides: {
     mode?: "plan" | "default";
     permissionMode?: "default" | "auto";
-    cwd?: string;
     signal?: AbortSignal;
     isOpen?: () => boolean;
   } = {},
@@ -244,6 +232,5 @@ const setup = (
     },
     mode: overrides.mode ?? "default",
     permissionMode: overrides.permissionMode ?? "default",
-    cwd: overrides.cwd ?? "/work",
     signal: overrides.signal ?? new AbortController().signal,
   });

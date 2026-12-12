@@ -2,6 +2,7 @@ import { Result } from "better-result";
 
 import { ClaudeRecordUnreadable } from "../../../infra/claude/sdk.boundary.ts";
 import type { createCursorAgents } from "../../../infra/cursor/agent.boundary.ts";
+import { sameCursorIdentity } from "../../../infra/cursor/identity.ts";
 import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
 import type { CursorLogEvent } from "./diagnostics.ts";
@@ -20,12 +21,7 @@ export const readCursorHistory = async (
     Result.ok(value.identity),
   );
   const prior = thread.cursor;
-  if (
-    identity.isErr() ||
-    identity.value.loginId !== prior.loginId ||
-    identity.value.userId !== prior.userId ||
-    identity.value.teamId !== prior.teamId
-  )
+  if (identity.isErr() || !sameCursorIdentity(identity.value, prior))
     return Result.err(
       new ClaudeRecordUnreadable({
         cause: null,
@@ -46,14 +42,10 @@ export const readCursorHistory = async (
   const current = store.get(threadId);
   if (
     rechecked.isErr() ||
-    rechecked.value.loginId !== prior.loginId ||
-    rechecked.value.userId !== prior.userId ||
-    rechecked.value.teamId !== prior.teamId ||
+    !sameCursorIdentity(rechecked.value, prior) ||
     current?.worktree !== thread.worktree ||
     current.cursor?.agentId !== prior.agentId ||
-    current.cursor.loginId !== prior.loginId ||
-    current.cursor.userId !== prior.userId ||
-    current.cursor.teamId !== prior.teamId
+    !sameCursorIdentity(current.cursor, prior)
   )
     return Result.err(
       new ClaudeRecordUnreadable({

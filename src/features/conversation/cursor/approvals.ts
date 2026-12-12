@@ -15,14 +15,12 @@ export const cursorApprovals = <Tag extends string>({
   turn,
   mode,
   permissionMode,
-  cwd,
   signal,
   log = () => {},
 }: {
   turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
   mode: "plan" | "default";
   permissionMode: "default" | "auto";
-  cwd: string;
   signal: AbortSignal;
   log?: (kind: CursorDiagnostic) => void;
 }): {
@@ -31,12 +29,7 @@ export const cursorApprovals = <Tag extends string>({
   local: Pick<
     NonNullable<AgentOptions["local"]>,
     "autoReview" | "onToolApproval"
-  > & {
-    cwd: string;
-    settingSources: NonNullable<
-      NonNullable<AgentOptions["local"]>["settingSources"]
-    >;
-  };
+  >;
 } => {
   const onToolApproval: ToolApprovalHandler = async (request, context) => {
     const stopped = AbortSignal.any([signal, context.signal]);
@@ -62,8 +55,6 @@ export const cursorApprovals = <Tag extends string>({
     // Organization settings can enable sandbox rules that bypass individual approvals, so side-effecting tools remain unavailable until that behavior is verified.
     tools: ["read", "grep", "glob", "ls"],
     local: {
-      cwd,
-      settingSources: ["team", "mdm"],
       autoReview: permissionMode === "auto",
       onToolApproval,
     },
