@@ -187,7 +187,7 @@ async function cursorCheck(setup: DoctorSetup): Promise<Check> {
     : {
         status: "ok",
         name: "Cursor",
-        detail: "local login configured; account and access not checked",
+        detail: "local login settings present; login and access not checked",
       };
 }
 

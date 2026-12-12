@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,7 +31,7 @@ describe("inspectCursorLogin", () => {
     );
   });
 
-  test("recognizes a local login without changing its files", async () => {
+  test("recognizes login settings without changing the credential file", async () => {
     const dir = await configured();
     const path = join(dir, "harnexus", "cursor-auth.json");
     const before = await readFile(path, "utf8");
@@ -34,19 +41,19 @@ describe("inspectCursorLogin", () => {
     expect(await readFile(path, "utf8")).toBe(before);
   });
 
-  test("recognizes locally expired credentials", async () => {
-    const dir = await configured(1);
+  test("does not inspect the credential file", async () => {
+    const dir = await configured();
+    const path = join(dir, "harnexus", "cursor-auth.json");
+    await rm(path);
+    await symlink(join(dir, "missing"), path);
     expect(await inspectCursorLogin({ env: { XDG_CONFIG_HOME: dir } })).toBe(
-      "expired",
+      "configured",
     );
   });
 
-  test("reports damaged credentials without disclosing their contents", async () => {
+  test("rejects invalid local settings without disclosing their contents", async () => {
     const dir = await configured();
-    await writeFile(
-      join(dir, "harnexus", "cursor-auth.json"),
-      "synthetic-secret",
-    );
+    await writeFile(join(dir, "harnexus", "cursor.json"), "synthetic-secret");
     expect(await inspectCursorLogin({ env: { XDG_CONFIG_HOME: dir } })).toBe(
       "invalid",
     );
