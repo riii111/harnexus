@@ -31,6 +31,13 @@ type OpenOptions = {
   cwd: string;
   mode: "plan" | "agent";
   agentId: string | null;
+  approval: {
+    tools: NonNullable<AgentOptions["tools"]>;
+    local: Pick<
+      NonNullable<AgentOptions["local"]>,
+      "autoReview" | "onToolApproval"
+    >;
+  };
 };
 
 export const createCursorAgents = ({
@@ -50,6 +57,7 @@ export const createCursorAgents = ({
     cwd,
     mode,
     agentId,
+    approval,
   }: OpenOptions) => {
     if (agentId !== null && (agentId === "" || agentId.startsWith("bc-")))
       return Result.err(cursorFailure("configuration"));
@@ -59,8 +67,9 @@ export const createCursorAgents = ({
       ...credentials,
       model,
       mode,
-      tools: [],
+      tools: approval.tools,
       local: {
+        ...approval.local,
         cwd,
         store: loaded.value.store,
         settingSources: ["team", "mdm"],

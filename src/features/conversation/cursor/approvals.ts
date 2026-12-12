@@ -22,7 +22,19 @@ export const cursorApprovals = <Tag extends string>({
   permissionMode: "default" | "auto";
   cwd: string;
   signal: AbortSignal;
-}): Pick<AgentOptions, "mode" | "tools" | "local"> => {
+}): {
+  mode: "plan" | "agent";
+  tools: NonNullable<AgentOptions["tools"]>;
+  local: Pick<
+    NonNullable<AgentOptions["local"]>,
+    "autoReview" | "onToolApproval"
+  > & {
+    cwd: string;
+    settingSources: NonNullable<
+      NonNullable<AgentOptions["local"]>["settingSources"]
+    >;
+  };
+} => {
   const onToolApproval: ToolApprovalHandler = async (request, context) => {
     const stopped = AbortSignal.any([signal, context.signal]);
     const input = approvalInput(request);
