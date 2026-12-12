@@ -2,7 +2,7 @@ name: Dependabot SDK auto-merge
 
 on:
   workflow_run:
-    workflows: [CI, Dependency audit]
+    workflows: [CI]
     types: [completed]
     branches: ["dependabot/bun/anthropic-ai/claude-agent-sdk-*"]
 
@@ -11,8 +11,7 @@ permissions: {}
 jobs:
   enable-auto-merge:
     if: >-
-      (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
-       github.event.workflow_run.path == '.github/workflows/dependency-audit.yml') &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.actor.login == 'dependabot[bot]' &&
@@ -77,18 +76,21 @@ jobs:
               and $after[0] == ($before[0] | .dependencies[$sdk] = $after[0].dependencies[$sdk])
           ' >/dev/null || skip 'Manifest change is not an SDK-only patch update'
 
-          # The audit is not a required branch check. Do not arm auto-merge on an
-          # open-ended PR: a later head could pass CI but fail its own audit.
-          for workflow in ci.yml dependency-audit.yml; do
-            runs=$(gh api --method GET "$repo/actions/workflows/$workflow/runs" \
-              -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=1)
-            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson pr "$pr_number" '
-              .workflow_runs[0]
-              | .event == "pull_request" and .conclusion == "success"
+          runs=$(gh api --method GET "$repo/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="$HEAD_SHA" -f per_page=1)
+          run_id=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson pr "$pr_number" '
+            .workflow_runs[0]
+            | select(.event == "pull_request" and .conclusion == "success"
                 and .head_sha == $sha and .head_repository.full_name == $repo
-                and any(.pull_requests[]?; .number == $pr and .base.ref == "main" and .head.sha == $sha)
-            ' <<< "$runs" >/dev/null || skip "$workflow has not passed for this exact PR head"
-          done
+                and any(.pull_requests[]?; .number == $pr and .base.ref == "main" and .head.sha == $sha))
+            | .id
+          ' <<< "$runs") || skip 'CI has not passed for this exact PR head'
+
+          # Older successful CI runs did not include the audit.
+          gh api "$repo/actions/runs/$run_id/jobs" | jq -e '
+            any(.jobs[]; .name == "quality" and .conclusion == "success"
+              and any(.steps[]; .name == "Audit new vulnerabilities" and .conclusion == "success"))
+          ' >/dev/null || skip 'This CI run has no successful dependency audit'
 
           # The REST merge endpoint checks the SHA atomically and still enforces repository rules.
           result=$(gh api --method PUT "$repo/pulls/$pr_number/merge" -f sha="$HEAD_SHA" -f merge_method=squash)

@@ -1,23 +1,8 @@
 name: Dependency audit
 
 on:
-  pull_request:
-    paths:
-      - "package.json"
-      - "bun.lock"
-      - "bunfig.toml"
-      - ".npmrc"
-      - ".github/workflows/dependency-audit.yml"
-  push:
-    branches: [main]
-    paths:
-      - "package.json"
-      - "bun.lock"
-      - "bunfig.toml"
-      - ".npmrc"
-      - ".github/workflows/dependency-audit.yml"
   schedule:
-    - cron: "23 4 * * 1"
+    - cron: "23 4 * * *"
   workflow_dispatch:
 
 permissions:
