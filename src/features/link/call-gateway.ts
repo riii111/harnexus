@@ -10,7 +10,11 @@ import type {
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
-import { autonomousCall, autonomousCreateCheck } from "./autonomous-calls.ts";
+import {
+  autonomousCall,
+  autonomousCreateCheck,
+  ordinarySend,
+} from "./autonomous-calls.ts";
 import { markDeliveredTurnRead } from "./autonomous-results.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
@@ -154,6 +158,28 @@ export const createCallGateway = ({
         message: `expected {"version":1,"query":"capabilities"} or {"version":1,"threadId","tool","arguments"} with tool one of ${TOOLS_V1.join(", ")}`,
       };
     const { threadId, tool, arguments: args } = call.data;
+
+    if (tool === "send_to_ordinary_thread") {
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+      const parsed = ORDINARY_SEND.safeParse(args);
+      if (!parsed.success)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "invalid",
+          message: "send_to_ordinary_thread expects threadId and prompt",
+        };
+      const answer = await ordinarySend(
+        autonomyStatePath,
+        parsed.data.threadId,
+        () => run(threadId, "send_message_to_thread", parsed.data),
+      );
+      return { version: PROTOCOL_VERSION, ...structured(answer) };
+    }
 
     if (
       tool === "autonomy_event" ||
@@ -560,10 +586,16 @@ export const PROTOCOL_VERSION = 1;
 const BASE_V1 = [...TOOLS, "cloud_open"] as const;
 export const TOOLS_V1 = [
   ...BASE_V1,
+  "send_to_ordinary_thread",
   "autonomy_event",
   "autonomy_continue",
   "autonomy_delegate",
 ] as const;
+
+const ORDINARY_SEND = z.strictObject({
+  threadId: z.string().min(1),
+  prompt: z.string().min(1),
+});
 
 const QUERY_V1 = z.strictObject({
   version: z.literal(PROTOCOL_VERSION),

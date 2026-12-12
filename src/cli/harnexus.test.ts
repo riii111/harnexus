@@ -136,6 +136,26 @@ describe("harnexus call", () => {
     expect(run.code).toBe(8);
   });
 
+  test("reports not_sent when the bridge cannot guard an ordinary send", async () => {
+    const received = await fakeBridge(() =>
+      JSON.stringify({
+        version: 1,
+        outcome: "done",
+        operations: ["send_message_to_thread"],
+      }),
+    );
+    const run = await harnexus(["call"], {
+      stdin: JSON.stringify({
+        tool: "send_to_ordinary_thread",
+        arguments: { threadId: "child", prompt: "hello" },
+      }),
+    });
+
+    expect(received).toEqual([{ version: 1, query: "capabilities" }]);
+    expect(JSON.parse(run.stdout).outcome).toBe("not_sent");
+    expect(run.code).toBe(2);
+  });
+
   test("names a call the bridge never received as not sent", async () => {
     const run = await harnexus(["call"], {
       stdin: JSON.stringify({ tool: "read_thread" }),

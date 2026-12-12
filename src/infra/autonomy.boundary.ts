@@ -800,6 +800,20 @@ export const beginWrite = <T>(
     return { value: send() };
   });
 
+export const beginOrdinaryWrite = <T>(
+  statePath: string,
+  threadId: string,
+  send: () => T,
+): Answer<T> =>
+  withStore(statePath, (db) => {
+    const child = db
+      .query<{ found: number }, [string]>(
+        "SELECT 1 AS found FROM delegate_handoffs WHERE child=? LIMIT 1",
+      )
+      .get(threadId);
+    return child ? rejected("autonomous destination") : { value: send() };
+  });
+
 // Re-check the grant at every read-state write; a stop must keep the child's unread mark.
 export const whileDelegated = <T>(
   statePath: string,

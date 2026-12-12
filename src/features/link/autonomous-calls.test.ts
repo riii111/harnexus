@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,7 +17,11 @@ import { runHarnexus } from "../../cli/harnexus-command.ts";
 import { admit } from "../../infra/autonomy.boundary.ts";
 import { attachServerRequests } from "../../infra/codex/server-requests.ts";
 import { createMemoryCloudLinks } from "../../infra/testing/cloud-links.ts";
-import { autonomousCall, fencedTransport } from "./autonomous-calls.ts";
+import {
+  autonomousCall,
+  fencedTransport,
+  ordinarySend,
+} from "./autonomous-calls.ts";
 import { createCallGateway } from "./call-gateway.ts";
 import { createDelegationWatch } from "./delegations.ts";
 
@@ -91,6 +96,116 @@ const sent = {
 };
 
 describe("autonomy lifecycle and guarded delivery", () => {
+  test("ordinary send initializes missing bridge history and forwards", async () => {
+    const rig = wireFixture();
+    const sending = rig.call(source, "send_to_ordinary_thread", {
+      threadId: "manual",
+      prompt: "hello",
+    });
+    expect(rig.sent).toHaveLength(1);
+    rig.ack(0);
+    expect((await sending).outcome).toBe("done");
+    rig.finish();
+  });
+
+  test("ordinary send reports unknown when its forwarded request loses the answer", async () => {
+    const rig = wireFixture();
+    const sending = rig.call(source, "send_to_ordinary_thread", {
+      threadId: "manual",
+      prompt: "hello",
+    });
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
+    expect((await sending).outcome).toBe("unknown");
+    expect(rig.sent).toHaveLength(1);
+  });
+
+  test("ordinary sends use bridge history and reject delegated children after stop", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    expect(await rig.capabilities()).toContain("send_to_ordinary_thread");
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect(await creating).toMatchObject({ outcome: "done", bound: true });
+    await cli(parent, "stop", { generation });
+
+    const denied = await rig.call(source, "send_to_ordinary_thread", {
+      threadId: "child",
+      prompt: "hello",
+    });
+    expect(denied.outcome).toBe("not_sent");
+    expect(rig.sent).toHaveLength(1);
+    const allowed = rig.call(source, "send_to_ordinary_thread", {
+      threadId: "manual",
+      prompt: "hello",
+    });
+    expect(rig.sent[1]?.params).toMatchObject({
+      tool: "send_message_to_thread",
+      arguments: { threadId: "manual", prompt: "hello" },
+    });
+    rig.ack(1);
+    expect((await allowed).outcome).toBe("done");
+    rig.finish();
+  });
+
+  test("ordinary sends fail closed when bridge history is unreadable", async () => {
+    await activate();
+    chmodSync(path + ".autonomy.sqlite", 0o644);
+    const rig = wireFixture();
+    expect(
+      (
+        await rig.call(source, "send_to_ordinary_thread", {
+          threadId: "manual",
+          prompt: "hello",
+        })
+      ).outcome,
+    ).toBe("not_sent");
+    expect(rig.sent).toHaveLength(0);
+    rig.finish();
+  });
+
+  test("ordinary send checks history at the buffered transport write", async () => {
+    const generation = await activate();
+    const wire = new PassThrough();
+    const replies = new PassThrough();
+    let bytes = "";
+    wire.on("data", (chunk: Buffer) => {
+      bytes += chunk.toString();
+    });
+    const host = attachServerRequests({
+      serverInput: wire,
+      serverOutput: replies,
+    });
+    const transport = fencedTransport(host.request);
+    host.serverInput.write('{"id":1');
+    const waiting = ordinarySend(path, "child", () =>
+      transport(
+        "mcpServer/tool/call",
+        {
+          tool: "send_message_to_thread",
+          arguments: { threadId: "child", prompt: "hello" },
+        },
+        { timeoutMs: 1000 },
+      ),
+    );
+
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    host.serverInput.write("}\n");
+    const answer = await waiting;
+    expect(answer.isErr() && answer.error._tag).toBe("ServerRequestNotSent");
+    expect(bytes).toBe('{"id":1}\n');
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect(await creating).toMatchObject({ outcome: "done", bound: true });
+    rig.finish();
+    replies.end();
+    host.serverInput.end();
+  });
+
   test("origin preserves observed delegation across stop and restart", async () => {
     const generation = await activate();
     const rig = wireFixture();
@@ -138,8 +253,12 @@ describe("autonomy lifecycle and guarded delivery", () => {
   });
 
   test("origin rejects a store symlink even if its target exists", async () => {
+    await activate();
+    expect((await cli(source, "origin", {}, "child")).body.delegated).toBe(
+      false,
+    );
     const target = join(dir, "database");
-    writeFileSync(target, "", { mode: 0o600 });
+    renameSync(path + ".autonomy.sqlite", target);
     symlinkSync(target, path + ".autonomy.sqlite");
     expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
   });

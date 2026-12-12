@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import {
   admit,
+  beginOrdinaryWrite,
   beginWrite,
   type Dispatch,
   recordFirstTurn,
@@ -14,6 +15,10 @@ import { toolResultTexts } from "./results.ts";
 
 type Admitted = Extract<ReturnType<typeof admit>, { value: unknown }>["value"];
 const pending = new AsyncLocalStorage<{ path: string; admitted: Admitted }>();
+const ordinary = new AsyncLocalStorage<{ path: string; target: string }>();
+
+export const ordinarySend = <T>(path: string, target: string, run: () => T) =>
+  ordinary.run({ path, target }, run);
 
 export const autonomousCreateCheck = () => {
   const work = pending.getStore();
@@ -32,6 +37,31 @@ export const fencedTransport =
   (send: ServerRequest): ServerRequest =>
   (method, params, options) => {
     const work = pending.getStore();
+    const ordinaryWork = ordinary.getStore();
+    if (
+      ordinaryWork &&
+      method === "mcpServer/tool/call" &&
+      isObject(params) &&
+      params.tool === "send_message_to_thread"
+    ) {
+      return send(method, params, {
+        ...options,
+        guardWrite: (write) => {
+          if (
+            !isObject(params.arguments) ||
+            params.arguments.threadId !== ordinaryWork.target
+          )
+            return false;
+          let forwarded = false;
+          beginOrdinaryWrite(ordinaryWork.path, ordinaryWork.target, () => {
+            forwarded = true;
+            write();
+          });
+          return forwarded;
+        },
+      });
+    }
+
     if (
       !work ||
       method !== "mcpServer/tool/call" ||

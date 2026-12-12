@@ -79,12 +79,14 @@ export const callV1 = async (
     !Array.isArray(offered.operations)
   )
     return {
-      outcome: "unsupported",
+      outcome:
+        call.tool === "send_to_ordinary_thread" ? "not_sent" : "unsupported",
       message: `the bridge does not offer call protocol ${PROTOCOL_VERSION}; update harnexus and restart the app`,
     };
   if (!offered.operations.includes(call.tool))
     return {
-      outcome: "unsupported",
+      outcome:
+        call.tool === "send_to_ordinary_thread" ? "not_sent" : "unsupported",
       message: `the bridge does not offer ${call.tool}`,
     };
 
