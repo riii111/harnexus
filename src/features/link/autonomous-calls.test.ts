@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -111,9 +119,29 @@ describe("autonomy lifecycle and guarded delivery", () => {
     rig.finish();
   });
 
-  test("origin reports an unavailable store without creating it", async () => {
-    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
+  test("origin treats an uninitialized store as unregistered without creating it", async () => {
+    expect(await cli(source, "origin", {}, "child")).toEqual({
+      code: 0,
+      body: { threadId: "child", delegated: false },
+    });
     expect(existsSync(path + ".autonomy.sqlite")).toBe(false);
+  });
+
+  test("origin rejects a corrupt store instead of treating it as unregistered", async () => {
+    writeFileSync(path + ".autonomy.sqlite", "not a database", { mode: 0o600 });
+    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
+  });
+
+  test("origin rejects a dangling store symlink instead of treating it as unregistered", async () => {
+    symlinkSync(join(dir, "missing"), path + ".autonomy.sqlite");
+    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
+  });
+
+  test("origin rejects a store symlink even if its target exists", async () => {
+    const target = join(dir, "database");
+    writeFileSync(target, "", { mode: 0o600 });
+    symlinkSync(target, path + ".autonomy.sqlite");
+    expect((await cli(source, "origin", {}, "child")).code).not.toBe(0);
   });
 
   test("origin rejects an unsafe store instead of treating it as unregistered", async () => {
@@ -321,8 +349,15 @@ describe("autonomy lifecycle and guarded delivery", () => {
 
     const next = await restart(generation);
     rig.firstTurn(child);
+    expect((await cli(source, "origin", {}, child)).body).toEqual({
+      threadId: child,
+      delegated: true,
+    });
+    await outcome(rig.report(child, generation), "rejected");
+    await outcome(rig.report(child, next), "rejected");
     rig.respond(0, { structuredContent: { threadId: child } });
     expect(await creating).toMatchObject({ outcome: "done", bound: false });
+    expect((await cli(source, "origin", {}, child)).body.delegated).toBe(true);
 
     await outcome(rig.report(child, next), "rejected");
     expect(rig.sent).toHaveLength(1);
