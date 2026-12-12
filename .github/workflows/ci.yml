@@ -17,9 +17,17 @@ jobs:
       DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - name: Audit new vulnerabilities
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/audit-pr.sh "$BASE_SHA"
       - run: bun ci
       - run: bun run check
       - run: bun run check:readme
