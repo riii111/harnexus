@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
@@ -41,7 +40,7 @@ describe("inspectCursorLogin", () => {
     expect(await readFile(path, "utf8")).toBe(before);
   });
 
-  test("does not inspect the credential file", async () => {
+  test("recognizes login settings even when the credential file is a broken link", async () => {
     const dir = await configured();
     const path = join(dir, "harnexus", "cursor-auth.json");
     await rm(path);
@@ -66,18 +65,20 @@ const fixture = async () => {
   return dir;
 };
 
-const configured = async (expiry = Date.now() + 60000) => {
+const configured = async () => {
   const dir = await fixture();
   const config = join(dir, "harnexus");
   await mkdir(config);
   const key = "synthetic-key";
   const loginId = "11111111-1111-4111-8111-111111111111";
-  const keyDigest = createHash("sha256")
-    .update(JSON.stringify([key, loginId, null]))
-    .digest("hex");
   await writeFile(
     join(config, "cursor.json"),
-    JSON.stringify({ version: 1, loginId, keyDigest, teamId: null }),
+    JSON.stringify({
+      version: 1,
+      loginId,
+      keyDigest: "a".repeat(64),
+      teamId: null,
+    }),
   );
   await writeFile(
     join(config, "cursor-auth.json"),
@@ -86,7 +87,6 @@ const configured = async (expiry = Date.now() + 60000) => {
       apiKey: key,
       backendUrl: "https://api2.cursor.sh",
       createdAtMs: 1,
-      apiKeyExpiresAtMs: expiry,
     }),
   );
   return dir;
