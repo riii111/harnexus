@@ -92,7 +92,7 @@ export const cursorHistory = (
               message.status !== "completed" &&
               message.status !== "error")
           ) {
-            finishText("commentary", event.createdAt);
+            damaged = true;
             continue;
           }
 
@@ -112,9 +112,21 @@ export const cursorHistory = (
         }
 
         if (message.type !== "assistant") {
-          if (message.type === "user")
-            finishText("commentary", event.createdAt);
-          else if (
+          if (message.type === "user") {
+            if (
+              !isObject(message.message) ||
+              message.message.role !== "user" ||
+              !Array.isArray(message.message.content) ||
+              message.message.content.some(
+                (part: unknown) =>
+                  !isObject(part) ||
+                  part.type !== "text" ||
+                  typeof part.text !== "string",
+              )
+            )
+              damaged = true;
+            else finishText("commentary", event.createdAt);
+          } else if (
             typeof message.type !== "string" ||
             ![
               "system",
