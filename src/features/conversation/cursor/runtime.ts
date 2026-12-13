@@ -27,6 +27,7 @@ import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { createCodexLink } from "../../link/codex-link.ts";
 import { isCursorModel } from "../model-target.ts";
 import { readSkills } from "../skills/skill-attachments.ts";
+import type { SideChatContext } from "../thread-values.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { createTurnRecords } from "../turn/turn-records.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
@@ -51,6 +52,8 @@ type Deps = {
   session: ReturnType<typeof cursorSession>;
   agents: ReturnType<typeof createCursorAgents>;
   store: ThreadStore;
+  sideChatOf?: (threadId: string) => SideChatContext | null;
+  confirmSideChat?: (threadId: string) => Promise<boolean>;
   ownsThread?: (threadId: string) => Promise<boolean>;
   permissionMode?: "default" | "auto";
   links?: {
@@ -71,6 +74,8 @@ export const createCursorRuntime = <Tag extends string>(
     session,
     agents,
     store,
+    sideChatOf = () => null,
+    confirmSideChat = async () => true,
     send,
     ownsThread = async () => true,
     permissionMode = "auto",
@@ -297,8 +302,25 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       const skills = await readSkills(turn.input.text);
+      const sideChat = sideChatOf(turn.threadId);
+      let reference = sideChat?.reference ?? null;
+      if (reference !== null && prior !== undefined) {
+        const history = await agents.history(
+          prior.agentId,
+          turn.record.worktree,
+        );
+        if (history.isErr()) {
+          fail(turn, "The Cursor conversation history could not be verified.");
+          return;
+        }
+
+        if (history.value.length > 0) reference = null;
+      }
+
       const text = [
         turn.input.text,
+        ...(sideChat?.instructions == null ? [] : [sideChat.instructions]),
+        ...(reference === null ? [] : [reference]),
         ...(turn.recovering
           ? [RECOVERY_CONTEXT.replace("Claude", "Cursor")]
           : []),
@@ -370,6 +392,16 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       held.steering.setRun(started.value);
+      if (!(await confirmSideChat(turn.threadId))) {
+        stop(held);
+        turn.markOutcomeUnknown();
+        fail(
+          turn,
+          "The Cursor message was sent but its side chat state could not be saved.",
+        );
+        return;
+      }
+
       if (held.abort.signal.aborted) stop(held);
 
       const matched = await agents.hasRun(

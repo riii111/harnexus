@@ -59,11 +59,23 @@ const CURSOR_SAVED = z.strictObject({
   stopped: z.boolean(),
 });
 
-const SAVED = z.union([CLAUDE_SAVED, CURSOR_SAVED]);
+const CODEX_SAVED = z.strictObject({
+  threadId: NAME,
+  parent: z.literal("Codex"),
+  point: z.strictObject({ threadId: NAME, digest: NAME.nullable() }),
+  instructions: z.string().nullable(),
+  choice: NAME.nullable(),
+  effort: NAME.nullable(),
+  started: z.boolean().optional(),
+  stopped: z.boolean(),
+});
+
+const SAVED = z.union([CLAUDE_SAVED, CURSOR_SAVED, CODEX_SAVED]);
 
 export type SideChatStore = {
   // The side chats the folder held when it was opened; one whose file cannot be read is listed as a stopped side chat.
   all: () => readonly SavedSideChat[];
+  reservations: () => readonly SavedSideChat[];
   // False when the folder cannot be listed, so which side chats it held is unknown and none could be saved.
   usable: boolean;
   save: (saved: SavedSideChat) => Promise<Result<void, SideChatNotSaved>>;
@@ -131,11 +143,11 @@ export const unsavedSideChats = (): SideChatStore => {
       [...records.values()].filter(
         ({ threadId }) => !threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
       ),
-    get usable() {
-      return ![...records.keys()].some((id) =>
-        id.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
-      );
-    },
+    reservations: () =>
+      [...records.values()].filter(({ threadId }) =>
+        threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      ),
+    usable: true,
     save: (saved) => change((current) => current.set(saved.threadId, saved)),
     remove: (threadId) => change((current) => current.delete(threadId)),
   };
@@ -144,6 +156,7 @@ export const unsavedSideChats = (): SideChatStore => {
 // Stands in for a folder that cannot be listed: which side chats it held is unknown, and none is saved.
 export const unreadableSideChats = (): SideChatStore => ({
   all: () => [],
+  reservations: () => [],
   usable: false,
   save: async () => Result.err(notSaved("SideChatStateUnreadable")),
   remove: async () => Result.err(notSaved("SideChatStateUnreadable")),
@@ -161,11 +174,11 @@ const createFileStore = (
       [...records.values()].filter(
         ({ threadId }) => !threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
       ),
-    get usable() {
-      return ![...records.keys()].some((id) =>
-        id.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
-      );
-    },
+    reservations: () =>
+      [...records.values()].filter(({ threadId }) =>
+        threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      ),
+    usable: true,
     save: (saved) =>
       queue.run(saved.threadId, async () => {
         const made = await prepareDirectory(folder);

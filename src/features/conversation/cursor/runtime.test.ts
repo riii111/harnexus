@@ -26,6 +26,34 @@ afterEach(async () => {
 });
 
 describe("Cursor runtime", () => {
+  test("stops a run and keeps its outcome unknown when side chat state cannot be saved", async () => {
+    const rig = await fixture();
+    rig.confirmSideChat = async () => false;
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+  });
+  test("sends side chat instructions and the parent reference on the first Cursor run only", async () => {
+    const rig = await fixture();
+    rig.sideChat = {
+      instructions: "aside instructions",
+      reference: "parent reference",
+    };
+
+    await rig.runtime.run(rig.turn);
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    await rig.runtime.run({ ...rig.turn, record });
+
+    expect(rig.sentTexts).toHaveLength(2);
+    expect(rig.sentTexts[0]).toContain("aside instructions");
+    expect(rig.sentTexts[0]).toContain("parent reference");
+    expect(rig.sentTexts[1]).toContain("aside instructions");
+    expect(rig.sentTexts[1]).not.toContain("parent reference");
+  });
+
   test("retains usage across archive and clears it when the thread is deleted", async () => {
     const rig = await fixture();
     rig.usage = {
@@ -596,6 +624,7 @@ const fixture = async (withLink = false) => {
     onCancel: () => {},
     ownsAgent: async () => true,
     canResume: async () => true,
+    confirmSideChat: async () => true,
     followupRun: undefined as Run | undefined,
     firstRun: undefined as Run | undefined,
     unsettled: false,
@@ -605,6 +634,11 @@ const fixture = async (withLink = false) => {
       | undefined,
     systemModel: "",
     sendFails: false,
+    sideChat: null as {
+      instructions: string | null;
+      reference: string | null;
+    } | null,
+    sentTexts: [] as string[],
     usage: undefined as TokenUsage | undefined,
   };
   const run = {
@@ -651,7 +685,7 @@ const fixture = async (withLink = false) => {
   let sends = 0;
   const agent = {
     agentId: "agent-1",
-    send: async () => {
+    send: async (text: string) => {
       calls.push(`send:${store.get("thread")?.cursor?.agentId}`);
       sending.resolve();
       await rig.beforeSend();
@@ -659,6 +693,7 @@ const fixture = async (withLink = false) => {
         // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports send failure by throwing.
         throw new Error("synthetic");
       sends++;
+      rig.sentTexts.push(text);
       return sends === 1
         ? (rig.firstRun ?? run)
         : (rig.followupRun ?? { ...run, id: `run-${sends}` });
@@ -682,6 +717,7 @@ const fixture = async (withLink = false) => {
       }),
   };
   const agents = {
+    history: async () => Result.ok(Array.from({ length: sends })),
     ownsAgent: async () => Result.ok(await rig.ownsAgent()),
     canResume: async () => Result.ok(await rig.canResume()),
     hasRun: async () => Result.ok(true),
@@ -708,6 +744,8 @@ const fixture = async (withLink = false) => {
     session: session as never,
     agents: agents as never,
     store,
+    sideChatOf: () => rig.sideChat,
+    confirmSideChat: () => rig.confirmSideChat(),
     send: (message) => {
       const notification = message as {
         params: { tokenUsage: { total: { totalTokens: number } } };
@@ -780,6 +818,19 @@ const fixture = async (withLink = false) => {
     },
     diagnostics,
     runtime,
+    sentTexts: rig.sentTexts,
+    get sideChat() {
+      return rig.sideChat;
+    },
+    set sideChat(value) {
+      rig.sideChat = value;
+    },
+    get confirmSideChat() {
+      return rig.confirmSideChat;
+    },
+    set confirmSideChat(value: () => Promise<boolean>) {
+      rig.confirmSideChat = value;
+    },
     turn,
     initialRun: () => run,
     linkStopped: () => stoppedLink,

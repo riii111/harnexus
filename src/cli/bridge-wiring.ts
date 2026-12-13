@@ -336,6 +336,12 @@ export const connectClaudeThreads = ({
           session: cursor.session,
           agents: cursor.agents,
           store,
+          sideChatOf: threads.sideChatOf,
+          confirmSideChat: async (threadId) => {
+            if (!(await sideChats.confirmCursorStarted(threadId))) return false;
+            threads.consumeSideChatReference(threadId);
+            return true;
+          },
           send,
           permissionMode,
           log,
@@ -452,6 +458,7 @@ export const connectClaudeThreads = ({
     lastRecordOf,
     readSession,
     listTurns: appThreads.listTurns,
+    readThread: appThreads.read,
     inject: appThreads.inject,
     isClaudeThread: threads.isClaudeThread,
     claudeBegun: turns.claudeBegun,
@@ -468,6 +475,17 @@ export const connectClaudeThreads = ({
       }),
     }),
     saved: sideChatStore,
+    savedRun: (threadId) => {
+      const record = store.get(threadId);
+      return record === undefined
+        ? undefined
+        : {
+            state: record.runState,
+            cursor: record.cursor !== undefined,
+            sessionId: record.sessionId,
+            model: record.model,
+          };
+    },
     log,
   });
   const router = createRouter({

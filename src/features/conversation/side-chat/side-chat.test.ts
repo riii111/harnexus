@@ -637,6 +637,247 @@ describe("createSideChats.release", () => {
 });
 
 describe("createSideChats restoring saved side chats", () => {
+  test("restores a Codex reference only after verifying the child and its unchanged boundary", async () => {
+    const original = setup({ claudeSides: [] });
+    const reference = await original.sideChats.referenceOf("th-main");
+    if (reference.isErr()) return expect.unreachable("reference missing");
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: {
+        threadId: "th-main",
+        digest: original.sideChats.digestReference(reference.value),
+      },
+      instructions: INSTRUCTIONS,
+      choice: "cursor-model",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      emptyChild: true,
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    await settle();
+    expect(restored.readThreads).toEqual([]);
+    expect(restored.listed).toEqual([]);
+    expect(
+      await restored.sideChats.beforeTurn("th-side", "cursor-model"),
+    ).toBeNull();
+    expect(restored.readThreads).toEqual(["th-side"]);
+    expect(restored.noted.get("th-side")?.reference).toBe(reference.value);
+    expect(
+      await restored.sideChats.beforeSettings(
+        "th-side",
+        "cursor-model",
+        "high",
+      ),
+    ).toBeNull();
+    expect(saved.all()[0]).toMatchObject({
+      choice: "cursor-model",
+      effort: "high",
+    });
+  });
+
+  test("stops a restored Codex side chat when its reference boundary cannot be verified", async () => {
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: {
+        threadId: "th-main",
+        digest: "different",
+      },
+      instructions: INSTRUCTIONS,
+      choice: "cursor-model",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      emptyChild: true,
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(await restored.sideChats.beforeTurn("th-side", "cursor-model")).toBe(
+      "side_chat_stopped",
+    );
+    expect(restored.noted.has("th-side")).toBe(false);
+  });
+
+  test("recognizes a sent Claude side chat from its saved session reference", async () => {
+    const original = setup({ claudeSides: [] });
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: {
+        threadId: "th-main",
+        digest: original.sideChats.digestReference("parent reference"),
+      },
+      instructions: INSTRUCTIONS,
+      choice: "claude-fixture",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      begun: ["th-side"],
+      savedRun: () => ({
+        state: "idle",
+        cursor: false,
+        sessionId: "child-session",
+        model: "claude-fixture",
+      }),
+      childSession: [prompt("u1", "parent reference")],
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(
+      await restored.sideChats.beforeResume("th-side", undefined, undefined),
+    ).toBeNull();
+    expect(saved.all()[0]).toMatchObject({ started: true });
+    expect(restored.noted.get("th-side")).toEqual({
+      instructions: INSTRUCTIONS,
+      reference: null,
+    });
+  });
+
+  test("keeps a saved side chat stopped when its earlier run has unknown outcome", async () => {
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: { threadId: "th-main", digest: "digest" },
+      instructions: INSTRUCTIONS,
+      choice: "cursor-model",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      begun: ["th-side"],
+      savedRun: () => ({
+        state: "outcomeUnknown",
+        cursor: true,
+        sessionId: null,
+        model: "cursor-model",
+      }),
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(
+      await restored.sideChats.beforeResume("th-side", undefined, undefined),
+    ).toBe("side_chat_stopped");
+    expect(saved.all()).toHaveLength(1);
+  });
+
+  test("keeps an unread restored parent on Codex without treating it as empty", async () => {
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: { threadId: "th-main", digest: null },
+      instructions: INSTRUCTIONS,
+      choice: null,
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      emptyChild: true,
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(await restored.sideChats.beforeTurn("th-side", "cursor-model")).toBe(
+      "side_chat_main_unread",
+    );
+    expect(
+      await restored.sideChats.beforeTurn("th-side", "gpt-fixture"),
+    ).toBeNull();
+    expect(saved.all()).toEqual([]);
+  });
+
+  test.each([{ parent: "Codex" }, { parent: "Cursor" }] as const)(
+    "restricts an unresolved $parent reservation to children of its parent",
+    async ({ parent }) => {
+      const { sideChats } = setup({
+        claudeSides: [],
+        threadReads: {
+          unrelated: {
+            id: "unrelated",
+            attachedToThreadId: null,
+            forkedFromId: null,
+          },
+          child: {
+            id: "child",
+            attachedToThreadId: "th-main",
+            forkedFromId: "th-main",
+          },
+        },
+      });
+      if (parent === "Codex")
+        await sideChats.reserveCodex(
+          { threadId: "th-main", digest: "digest" },
+          null,
+          "cursor-model",
+          undefined,
+        );
+      else
+        await sideChats.reserveCursor(
+          {
+            threadId: "th-main",
+            cwd: "/fixture/work",
+            model: "cursor-model",
+            identity: { loginId: "synthetic", userId: null, teamId: null },
+            agentId: null,
+            runIds: [],
+          },
+          null,
+          "gpt-fixture",
+        );
+      expect(await sideChats.beforeTurn("unrelated", "gpt-fixture")).toBeNull();
+      expect(await sideChats.beforeTurn("child", "gpt-fixture")).toBe(
+        "side_chat_state_unknown",
+      );
+      expect(
+        await sideChats.beforeSettings("unrelated", "claude-fixture"),
+      ).toBeNull();
+      expect(await sideChats.beforeSettings("child", "cursor-model")).toBe(
+        "side_chat_state_unknown",
+      );
+      expect(await sideChats.beforeTurn("missing", "gpt-fixture")).toBe(
+        "side_chat_state_unknown",
+      );
+    },
+  );
   test("takes up a side chat again with the conversation fixed where it stood and hands it to Codex", async () => {
     const saved = await savedWith(SAVED_ON_CLAUDE);
     const { sideChats, restored, noted, injects, record, dropped } = setup({
@@ -756,12 +997,20 @@ const setup = ({
   saved = unsavedSideChats(),
   begun: begunThreads = [],
   onInject = () => {},
+  threadReads = {} as Record<string, object>,
+  emptyChild = false,
+  savedRun = () => undefined,
+  childSession,
 }: {
   sessions?: Record<string, string>;
   claudeSides?: string[];
   saved?: SideChatStore;
   begun?: string[];
   onInject?: () => void;
+  threadReads?: Record<string, object>;
+  emptyChild?: boolean;
+  savedRun?: Parameters<typeof createSideChats>[0]["savedRun"];
+  childSession?: SessionMessage[];
 } = {}) => {
   const record: SessionMessage[] = [
     prompt("u1", "first question"),
@@ -782,6 +1031,7 @@ const setup = ({
     asc: page([FINISHED_TURN], null),
   };
   const listed: object[] = [];
+  const readThreads: string[] = [];
   const restored: [string, Thread, { sessionId: string; at: string } | null][] =
     [];
   const logged: SideChatEvent[] = [];
@@ -794,13 +1044,23 @@ const setup = ({
         read: async () => {
           // oxlint-disable-next-line harnexus/no-throw-try-catch -- getSessionMessages rejects when the record cannot be read.
           if (reading.unreadable) throw new Error("unreadable");
-          return [...record];
+          return sessionId === "child-session" && childSession !== undefined
+            ? [...childSession]
+            : [...record];
         },
       }),
-    listTurns: async (_threadId, request) => {
+    listTurns: async (threadId, request) => {
       listed.push(request);
+      if (emptyChild && threadId === "th-side")
+        return Result.ok(page([], null));
       const answer = request.sortDirection === "desc" ? main.desc : main.asc;
       return answer === "refused" ? Result.err(REJECTED) : Result.ok(answer);
+    },
+    readThread: async (threadId) => {
+      readThreads.push(threadId);
+      return threadReads[threadId] === undefined
+        ? Result.err(REJECTED)
+        : Result.ok({ thread: threadReads[threadId] });
     },
     inject: async (threadId, items) => {
       onInject();
@@ -818,6 +1078,7 @@ const setup = ({
       restored.push([threadId, thread, source]);
     },
     saved,
+    savedRun,
     log: (event) => logged.push(event),
   });
   return {
@@ -835,6 +1096,7 @@ const setup = ({
     noted,
     main,
     listed,
+    readThreads,
   };
 };
 
@@ -892,6 +1154,7 @@ const savedWith = async (record: SavedSideChat) => {
 
 const failingStore = (): SideChatStore => ({
   all: () => [],
+  reservations: () => [],
   usable: true,
   save: async () => Result.err(NOT_SAVED),
   remove: async () => Result.err(NOT_SAVED),

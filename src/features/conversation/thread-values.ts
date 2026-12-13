@@ -177,6 +177,14 @@ export const createThreadValues = (
   const instructionsOf = (threadId: string) =>
     overrides.get(threadId)?.sideChat?.instructions ?? null;
 
+  const sideChatOf = (threadId: string) =>
+    overrides.get(threadId)?.sideChat ?? null;
+
+  const consumeSideChatReference = (threadId: string) => {
+    const sideChat = overrides.get(threadId)?.sideChat;
+    if (sideChat !== undefined) sideChat.reference = null;
+  };
+
   const referenceOf = (threadId: string) =>
     // Claude keeps the reference in its record once it holds a conversation, so it goes with every prompt until then.
     sessionIdOf(threadId) === null
@@ -415,6 +423,8 @@ export const createThreadValues = (
     forgetThread,
     noteSideChat,
     instructionsOf,
+    sideChatOf,
+    consumeSideChatReference,
     referenceOf,
     forkSourceOf,
     forkPinOf,

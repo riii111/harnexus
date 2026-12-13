@@ -2575,6 +2575,7 @@ const fixtureCursorHistory = (): NonNullable<
       runIds: ["run"],
     }),
   answers: async () => Result.ok(["answer"]),
+  hasRuns: async () => Result.ok(true),
 });
 
 describe("side chats of a Claude thread moved to Codex", () => {
@@ -2891,7 +2892,7 @@ describe("saved side chats of a Claude thread moved to Codex", () => {
     expect(sideChatStore.all()).toEqual([]);
   });
 
-  test("leaves a saved side chat of a Codex thread to the server without reading the main thread", async () => {
+  test("captures a saved side chat of a Codex thread before forwarding it", async () => {
     const { router, mainReads } = setup();
     const fork = encode({
       id: 9,
@@ -2899,12 +2900,147 @@ describe("saved side chats of a Claude thread moved to Codex", () => {
       params: { threadId: "th-codex", attachToSource: true },
     });
 
-    expect(router.fromApp(fork)).toBe(fork);
-    expect(mainReads).toEqual([]);
+    expect(await router.fromApp(fork)).toBe(fork);
+    expect(mainReads).toEqual(["th-codex"]);
   });
 });
 
 describe("side chats of a Codex thread moved to Claude", () => {
+  test.each([{ model: "cursor-model" }, { model: CLAUDE }])(
+    "shows $model on a saved fork and routes an omitted first-turn model",
+    async ({ model }) => {
+      const { router, calls } = setup();
+      await router.fromApp(
+        codexSideChatFork({ ephemeral: false, attachToSource: true, model }),
+      );
+      const response = threadResponse(9, "th-side");
+      const parsed = parse(response);
+      parsed.result.thread.attachedToThreadId = "th-codex";
+      parsed.result.thread.forkedFromId = "th-codex";
+      const opened = parse(await router.fromServer(encode(parsed)));
+      expect(opened.result.model).toBe(model);
+      expect(opened.result.thread.model).toBe(model);
+      await router.fromApp(sideChatTurn({}));
+      expect(calls.map(([name]) => name)).toContain("startTurn");
+    },
+  );
+  test.each([{ model: "gpt-fixture" }, { model: CLAUDE }])(
+    "removes a stale Cursor mode from a fork selecting $model",
+    async ({ model }) => {
+      const { router } = setup();
+      const forwarded = parse(
+        await router.fromApp(
+          codexSideChatFork({
+            model,
+            collaborationMode: {
+              mode: "default",
+              settings: { model: "cursor-model", reasoning_effort: "high" },
+            },
+          }),
+        ),
+      );
+      expect(forwarded.params.collaborationMode).toBeUndefined();
+      expect(forwarded.params.model).toBe(model === CLAUDE ? undefined : model);
+    },
+  );
+  test("rechecks an inherited Cursor choice when the model becomes unavailable", async () => {
+    let available = true;
+    const { router, events } = setup([], {
+      cursorModels: () =>
+        available
+          ? [
+              {
+                id: "cursor-model",
+                displayName: "Model",
+                selection: { id: "model" },
+                efforts: [],
+                unavailable: null,
+              },
+            ]
+          : [],
+    });
+    await router.fromApp(encode({ id: 70, method: "model/list", params: {} }));
+    await router.fromServer(modelList(70, null, ["gpt-fixture"]));
+    await router.fromApp(codexSideChatFork({ model: "cursor-model" }));
+    await router.fromServer(threadResponse(9, "th-side"));
+    available = false;
+    await router.fromApp(sideChatTurn({}));
+    expect(events).toContainEqual({
+      event: "claude_request_refused",
+      method: "turn/start",
+      reason: "cursor_model_unavailable",
+    });
+  });
+  test("routes a Cursor model selected when the side chat opens", async () => {
+    const { router, calls, notes } = setup();
+    const forwarded = parse(
+      await router.fromApp(
+        codexSideChatFork({ model: "cursor-model", effort: "high" }),
+      ),
+    );
+    await router.fromServer(threadResponse(9, "th-side"));
+    await router.fromApp(sideChatTurn({}));
+
+    expect(forwarded.params.model).toBeUndefined();
+    expect(forwarded.params.effort).toBeUndefined();
+    expect(notes.get("th-side")?.reference).toContain("codex question");
+    expect(calls.map(([name]) => name)).toContain("startTurn");
+    expect(calls.find(([name]) => name === "startTurn")?.[1]).toMatchObject({
+      params: { model: "cursor-model", effort: "high" },
+    });
+  });
+
+  test("routes a Cursor model selected on the first message", async () => {
+    const { router, calls } = setup();
+    await router.fromApp(codexSideChatFork());
+    await router.fromServer(threadResponse(9, "th-side"));
+    await router.fromApp(sideChatTurn({ model: "cursor-model" }));
+    expect(calls.map(([name]) => name)).toContain("startTurn");
+  });
+
+  test("allows a Cursor selection in settings to be cancelled before the first message", async () => {
+    const { router, calls } = setup();
+    await router.fromApp(codexSideChatFork());
+    await router.fromServer(threadResponse(9, "th-side"));
+    await router.fromApp(
+      settingsUpdate({ threadId: "th-side", model: "cursor-model" }),
+    );
+    await router.fromApp(
+      settingsUpdate({ threadId: "th-side", model: "gpt-fixture" }),
+    );
+    const first = sideChatTurn({});
+    expect(await router.fromApp(first)).toBe(first);
+    expect(calls.map(([name]) => name)).not.toContain("startTurn");
+  });
+
+  test("keeps the Cursor effort selected in settings for an omitted first-turn effort", async () => {
+    const { router, calls } = setup();
+    await router.fromApp(codexSideChatFork());
+    await router.fromServer(threadResponse(9, "th-side"));
+    await router.fromApp(
+      settingsUpdate({
+        threadId: "th-side",
+        model: "cursor-model",
+        effort: "high",
+      }),
+    );
+    await router.fromApp(sideChatTurn({}));
+    expect(calls.find(([name]) => name === "startTurn")?.[1]).toMatchObject({
+      params: { model: "cursor-model", effort: "high" },
+    });
+  });
+
+  test("refuses moving to Cursor when the Codex parent cannot be read", async () => {
+    const { router, events } = setup([], { mainThread: "unreadable" });
+    await router.fromApp(codexSideChatFork());
+    await router.fromServer(threadResponse(9, "th-side"));
+    await router.fromApp(sideChatTurn({ model: "cursor-model" }));
+    expect(events).toContainEqual({
+      event: "claude_request_refused",
+      method: "turn/start",
+      reason: "side_chat_main_unread",
+    });
+  });
   test("reads the main thread while the side chat is asked for and hands it to the side chat Claude runs", async () => {
     const { router, calls, notes, mainReads } = setup();
     const fork = codexSideChatFork();

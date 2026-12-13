@@ -12,6 +12,12 @@ export const createThreadRequests = (request: ServerRequest) => ({
     request("thread/name/set", { threadId, name }, { timeoutMs: 10_000 }),
   inject: (threadId: string, items: object[]) =>
     request("thread/inject_items", { threadId, items }, { timeoutMs: 30_000 }),
+  read: (threadId: string) =>
+    request(
+      "thread/read",
+      { threadId, includeTurns: false },
+      { timeoutMs: 30_000 },
+    ),
   listTurns: (
     threadId: string,
     page: { limit: number; sortDirection: "asc" | "desc" },

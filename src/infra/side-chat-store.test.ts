@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   openSideChatStore,
+  SIDE_CHAT_RESERVATION_PREFIX,
   type SavedSideChat,
   sideChatsPath,
   unreadableSideChats,
@@ -23,6 +24,32 @@ afterEach(async () => {
 });
 
 describe("openSideChatStore", () => {
+  test("retains a Codex boundary and unresolved reservation through reopening without parent text", async () => {
+    const store = await openStore();
+    const record: SavedSideChat = {
+      threadId: "th-child",
+      parent: "Codex",
+      point: { threadId: "th-parent", digest: "digest" },
+      instructions: "side instruction",
+      choice: "cursor-model",
+      effort: "high",
+      stopped: false,
+    };
+    const reservation: SavedSideChat = {
+      ...record,
+      threadId: `${SIDE_CHAT_RESERVATION_PREFIX}synthetic`,
+      stopped: true,
+    };
+    await store.save(record);
+    await store.save(reservation);
+    const reopened = await openStore();
+    expect(reopened.all()).toEqual([record]);
+    expect(reopened.reservations()).toEqual([reservation]);
+    const written = JSON.parse(
+      await readFile(join(folder, await fileNameOf("th-child")), "utf8"),
+    );
+    expect(written).toEqual(record);
+  });
   test("holds no side chat when nothing was saved", async () => {
     const store = await openStore();
 

@@ -300,34 +300,39 @@ export const createServerResponses = ({
     request: ThreadOpen,
   ) => {
     const thread = isObject(result.thread) ? result.thread : {};
-    const threadId = thread.id;
-    if (typeof threadId !== "string") return line;
+    if (typeof thread.id !== "string") return line;
+    const threadId: string = thread.id;
     if (request.createdByStart) noteNewThread(threadId);
     if (typeof result.cwd === "string") rememberCwd(threadId, result.cwd);
     if (request.sideChat !== null) {
-      sideChats.remember(threadId, request.sideChat);
+      sideChats.remember(threadId, request.sideChat, thread);
       const ready = sideChats.ready(threadId);
       if (ready !== null) {
-        return ready.then(() =>
-          openedResponse(line, message, request, threadId),
-        );
+        return ready.then(finishOpening);
       }
     }
 
-    if (request.createdModel !== null && typeof result.cwd === "string") {
-      threads.adopt(threadId, { model: request.createdModel, cwd: result.cwd });
-    }
+    return finishOpening();
 
-    const source =
-      request.forkOf === null ? undefined : threads.threadOf(request.forkOf);
-    // The app is shown the fork only once where its source stood has been read, so nothing the source says after the fork appears reaches it.
-    if (request.forkOf !== null && source !== undefined) {
-      return turns
-        .adoptFork(threadId, source, request.forkOf)
-        .then(() => openedResponse(line, message, request, threadId));
-    }
+    function finishOpening() {
+      if (request.createdModel !== null && typeof result.cwd === "string") {
+        threads.adopt(threadId, {
+          model: request.createdModel,
+          cwd: result.cwd,
+        });
+      }
 
-    return openedResponse(line, message, request, threadId);
+      const source =
+        request.forkOf === null ? undefined : threads.threadOf(request.forkOf);
+      // The app is shown the fork only once where its source stood has been read, so nothing the source says after the fork appears reaches it.
+      if (request.forkOf !== null && source !== undefined) {
+        return turns
+          .adoptFork(threadId, source, request.forkOf)
+          .then(() => openedResponse(line, message, request, threadId));
+      }
+
+      return openedResponse(line, message, request, threadId);
+    }
   };
 
   const openedResponse = (
