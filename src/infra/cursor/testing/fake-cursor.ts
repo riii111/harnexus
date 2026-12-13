@@ -19,6 +19,9 @@ export const fakeCursor = () => {
     logoutFails: boolean;
     userResponse?: unknown;
     beforeMe?: () => Promise<void>;
+    beforeModels?: () => Promise<void>;
+    meFails?: boolean;
+    modelsFail?: boolean;
   } = {
     key: "synthetic-cursor-key",
     userId: 42,
@@ -84,6 +87,9 @@ export const fakeCursor = () => {
           ...(options?.teamId !== undefined ? { teamId: options.teamId } : {}),
         });
         await state.beforeMe?.();
+        if (state.meFails)
+          // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports identity failures by throwing.
+          throw new Error("synthetic identity failure");
         if ("userResponse" in state) return state.userResponse as SDKUser;
         return {
           apiKeyName: "synthetic",
@@ -102,6 +108,10 @@ export const fakeCursor = () => {
               ? { teamId: options.teamId }
               : {}),
           });
+          await state.beforeModels?.();
+          if (state.modelsFail)
+            // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports catalog failures by throwing.
+            throw new Error("synthetic catalog failure");
           return state.models;
         },
       },

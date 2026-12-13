@@ -703,6 +703,12 @@ const fixture = async (withLink = false) => {
     },
   } as unknown as SDKAgent;
   const session = {
+    forTurn: async () =>
+      Result.ok({
+        options: { apiKey: "synthetic", teamId: 7 },
+        identity,
+        catalog: Result.ok([{ id: "model", displayName: "Model" }]),
+      }),
     withSession: async (operation: (context: unknown) => unknown) =>
       operation({
         api: {
