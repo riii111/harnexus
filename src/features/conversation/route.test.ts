@@ -683,6 +683,126 @@ describe("Codex CLI version", () => {
 });
 
 describe("model/list", () => {
+  test.each([
+    { name: "a single page", pages: [["sol", "luna"]] },
+    { name: "multiple pages", pages: [["sol"], ["luna"]] },
+  ])(
+    "keeps provider order and names across $name and a refresh",
+    async ({ pages }) => {
+      const { router, catalog } = setup([], {
+        cursorModels: () => [
+          {
+            id: "cursor-sonnet",
+            displayName: "Claude Sonnet 5.5",
+            selection: { id: "sonnet" },
+            efforts: [],
+            unavailable: null,
+          },
+          {
+            id: "cursor-opus",
+            displayName: "Claude Opus 5.5",
+            selection: { id: "opus" },
+            efforts: [],
+            unavailable: null,
+          },
+          {
+            id: "cursor-grok",
+            displayName: "Grok 4.7",
+            selection: { id: "grok" },
+            efforts: [],
+            unavailable: null,
+          },
+          {
+            id: "cursor-composer",
+            displayName: "Composer 2.5",
+            selection: { id: "composer" },
+            efforts: [],
+            unavailable: null,
+          },
+          {
+            id: "cursor-cost",
+            displayName: "Auto (Cost)",
+            selection: { id: "auto" },
+            efforts: [],
+            unavailable: null,
+          },
+          {
+            id: "cursor-marked",
+            displayName: "Marked (Cursor)",
+            selection: { id: "marked" },
+            efforts: [],
+            unavailable: null,
+          },
+        ],
+      });
+      catalog.replace([
+        {
+          id: "claude-sonnet-5-5",
+          displayName: "Claude Sonnet 5.5",
+          description: "Sonnet",
+          efforts: [],
+        },
+        {
+          id: "claude-opus-5-5",
+          displayName: "Claude Opus 5.5",
+          description: "Opus",
+          efforts: [],
+        },
+      ]);
+
+      for (let refresh = 0; refresh < 2; refresh++) {
+        const shown: [string, string][] = [];
+        for (let i = 0; i < pages.length; i++) {
+          const cursor = i === 0 ? undefined : `page-${i}`;
+          const nextCursor = i + 1 < pages.length ? `page-${i + 1}` : null;
+          const id = refresh * 10 + i;
+          await router.fromApp(
+            encode({
+              id,
+              method: "model/list",
+              params: cursor ? { cursor } : {},
+            }),
+          );
+          const out = parse(
+            await router.fromServer(
+              encode({
+                id,
+                result: {
+                  data: pages[i]!.map((model) => ({
+                    id: `gpt-${model}`,
+                    displayName: `GPT-6 ${model === "sol" ? "Sol" : "Luna"}`,
+                  })),
+                  nextCursor,
+                },
+              }),
+            ),
+          );
+          shown.push(
+            ...out.result.data
+              .filter((model: { hidden?: boolean }) => !model.hidden)
+              .map((model: { id: string; displayName: string }) => [
+                model.id,
+                model.displayName,
+              ]),
+          );
+        }
+
+        expect(shown).toEqual([
+          ["gpt-sol", "GPT-6 Sol"],
+          ["gpt-luna", "GPT-6 Luna"],
+          ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+          ["claude-opus-5-5", "Claude Opus 5.5"],
+          ["cursor-sonnet", "Claude Sonnet 5.5 (Cursor)"],
+          ["cursor-opus", "Claude Opus 5.5 (Cursor)"],
+          ["cursor-grok", "Grok 4.7 (Cursor)"],
+          ["cursor-composer", "Composer 2.5 (Cursor)"],
+          ["cursor-cost", "Auto (Cost) (Cursor)"],
+          ["cursor-marked", "Marked (Cursor)"],
+        ]);
+      }
+    },
+  );
+
   test("appends the Claude models to the last page and leaves the levels of the server's models alone", async () => {
     const { router } = setup();
     const levels = [{ reasoningEffort: "ultra", description: "fixture" }];
