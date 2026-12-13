@@ -27,6 +27,77 @@ afterEach(async () => {
 });
 
 describe("Cursor bridge wiring", () => {
+  test("passes a Codex parent's fixed reference only to the first Cursor message", async () => {
+    const parentTurns = [
+      {
+        id: "p1",
+        status: "completed",
+        items: [
+          {
+            type: "userMessage",
+            content: [{ type: "text", text: "parent question" }],
+          },
+          { type: "agentMessage", text: "parent answer" },
+          { type: "commandExecution", output: "private tool output" },
+        ],
+      },
+    ];
+    const request: ServerRequest = async (method) =>
+      method === "thread/turns/list"
+        ? Result.ok({
+            data: [...parentTurns],
+            nextCursor: null,
+          })
+        : Result.ok({});
+    const rig = await fixture("default", request);
+    try {
+      const fork = await rig.send({
+        id: 30,
+        method: "thread/fork",
+        params: {
+          threadId: "parent",
+          ephemeral: true,
+          developerInstructions: "side instructions",
+        },
+      });
+      expect(fork).not.toBeNull();
+      parentTurns.push({
+        id: "p2",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "later parent answer" }],
+      });
+      await rig.fromServer({
+        id: 30,
+        result: {
+          thread: { id: "child", cwd: rig.dir, model: "gpt" },
+          cwd: rig.dir,
+          model: "gpt",
+        },
+      });
+      await rig.send({
+        id: 31,
+        method: "thread/settings/update",
+        params: { threadId: "child", model: "cursor-model" },
+      });
+      await rig.send(turn(32, "child", "first", { cwd: rig.dir }));
+      await until(() => completed(rig.sent) === 1);
+      await rig.send(turn(33, "child", "followup"));
+      await until(() => completed(rig.sent) === 2);
+      const messages = rig.sdk.calls
+        .filter((call) => call.operation === "send")
+        .map((call) => call.text);
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toContain("parent question");
+      expect(messages[0]).toContain("parent answer");
+      expect(messages[0]).toContain("side instructions");
+      expect(messages[0]).not.toContain("private tool output");
+      expect(messages[0]).not.toContain("later parent answer");
+      expect(messages[1]).not.toContain("parent question");
+      expect(rig.sdk.calls.map((call) => call.operation)).toContain("resume");
+    } finally {
+      rig.close();
+    }
+  });
   test("displays streamed fragments once and resumes with the same conversation", async () => {
     const rig = await fixture("default");
     try {

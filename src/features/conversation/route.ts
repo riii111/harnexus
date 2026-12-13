@@ -226,7 +226,12 @@ export const createRouter = ({
     if (typeof id !== "string" && typeof id !== "number") return line;
     const params = isObject(message.params) ? message.params : {};
     const request = { id, params };
-    const selected = requestedModel(params);
+    const selected =
+      requestedModel(params) ??
+      ((method === "turn/start" || method === "thread/settings/update") &&
+      typeof params.threadId === "string"
+        ? sideChats.cursorChoiceOf(params.threadId)
+        : undefined);
     if (
       isRefusedMethod(method) &&
       selected !== undefined &&
@@ -365,7 +370,7 @@ export const createRouter = ({
   const cursorSafeLine = ({ line, message, request }: AppCall) => {
     const { params } = request;
     return typeof params.threadId === "string" &&
-      sideChats.hasCursorParent(params.threadId) &&
+      sideChats.has(params.threadId) &&
       requestedModel(params) !== undefined &&
       !isBridgeModel(requestedModel(params)) &&
       isCursorModel(
@@ -376,7 +381,32 @@ export const createRouter = ({
   };
 
   const routeTurnStart = (call: AppCall) => {
-    const { request } = call;
+    const chosen =
+      typeof call.request.params.threadId === "string"
+        ? sideChats.cursorChoiceOf(call.request.params.threadId)
+        : undefined;
+    const effort =
+      typeof call.request.params.threadId === "string" &&
+      isCursorModel(requestedModel(call.request.params) ?? chosen)
+        ? sideChats.cursorEffortOf(call.request.params.threadId)
+        : undefined;
+    const request =
+      chosen !== undefined || effort !== undefined
+        ? {
+            ...call.request,
+            params: {
+              ...call.request.params,
+              ...(requestedModel(call.request.params) === undefined &&
+              chosen !== undefined
+                ? { model: chosen }
+                : {}),
+              ...(requestedEffort(call.request.params) === undefined &&
+              effort !== undefined
+                ? { effort }
+                : {}),
+            },
+          }
+        : call.request;
     const line = cursorSafeLine(call);
     const { params } = request;
     const handOver =
@@ -403,7 +433,8 @@ export const createRouter = ({
         isCursorModel(requestedModel(params)) &&
         threadId !== undefined &&
         threads.threadOf(threadId) === undefined &&
-        !newThreads.has(threadId)
+        !newThreads.has(threadId) &&
+        sideChats.cursorChoiceOf(threadId) === undefined
       ) {
         refuse("turn/start", request, "backend_change");
         return null;
@@ -621,13 +652,16 @@ export const createRouter = ({
       });
     }
 
-    if (isCursorModel(requested)) {
+    if (
+      isCursorModel(requested) &&
+      (threads.isClaudeThread(params.threadId) || !sideChat || fromTurn)
+    ) {
       refuse("thread/fork", request, "unsupported_request");
       return null;
     }
 
     if (!threads.isClaudeThread(params.threadId)) {
-      if (!ephemeral || fromTurn || typeof params.threadId !== "string") {
+      if (!sideChat || fromTurn || typeof params.threadId !== "string") {
         return line;
       }
 
@@ -719,28 +753,74 @@ export const createRouter = ({
     const { line, message, request } = call;
     const { params } = request;
     const claude = isClaudeModel(requested);
+    const cursor = isCursorModel(requested);
     // The server keeps no turns of an ephemeral fork, so the main thread is read while the fork is asked for.
-    return sideChats.referenceOf(parentId).then((reference) => {
+    const attached =
+      params.ephemeral !== true && params.attachToSource === true;
+    if (attached && !sideChats.keeps()) {
+      refuse("thread/fork", request, "side_chat_not_kept");
+      return null;
+    }
+
+    return sideChats.referenceOf(parentId).then(async (reference) => {
       // A side chat opened on Claude is refused rather than started without the main conversation.
-      if (reference.isErr() && claude) {
+      if (reference.isErr() && (claude || cursor)) {
         refuse("thread/fork", request, "side_chat_unreadable");
+        return null;
+      }
+
+      const point = attached
+        ? {
+            threadId: parentId,
+            digest: reference.isOk()
+              ? sideChats.digestReference(reference.value)
+              : null,
+          }
+        : undefined;
+      const reservation =
+        point === undefined
+          ? undefined
+          : await sideChats.reserveCodex(
+              point,
+              instructions,
+              requested,
+              requestedEffort(params),
+            );
+      if (reservation === null) {
+        refuse("thread/fork", request, "side_chat_not_kept");
         return null;
       }
 
       awaitResponse(
         call,
         openingThread(params, {
-          createdModel: claude ? requested : null,
+          createdModel: claude || cursor ? (requested ?? null) : null,
           sideChat: {
             parent: reference.isOk()
-              ? { agent: "Codex", reference: reference.value }
-              : { agent: "Codex", unread: true },
+              ? {
+                  agent: "Codex",
+                  reference: reference.value,
+                  ...(point === undefined ? {} : { point }),
+                }
+              : {
+                  agent: "Codex",
+                  unread: true,
+                  ...(point === undefined ? {} : { point }),
+                },
             instructions,
             model: requested,
-            kept: null,
+            effort: requestedEffort(params),
+            kept: attached ? { claudeThread: null } : null,
+            ...(reservation === undefined ? {} : { reservation }),
           },
         }),
       );
+      if (cursor)
+        return encodeWithoutParams(message, params, [
+          "model",
+          "collaborationMode",
+          "effort",
+        ]);
       if (!claude) return line;
       // The server never sees the Claude model.
       return encodeWithoutParams(message, params, ["model"]);
@@ -751,59 +831,77 @@ export const createRouter = ({
     const { message, request } = call;
     const line = cursorSafeLine(call);
     const { params } = request;
-    const threadId = params.threadId;
-    if (typeof threadId !== "string") return line;
-    const sideChat = sideChats.beforeSettings(threadId, requestedModel(params));
-    if (sideChat === "pass") return line;
-    if (sideChat !== null) {
-      refuse("thread/settings/update", request, sideChat);
-      return null;
-    }
+    if (typeof params.threadId !== "string") return line;
+    const threadId: string = params.threadId;
+    const sideChat = sideChats.beforeSettings(
+      threadId,
+      requestedModel(params),
+      requestedEffort(params),
+    );
+    if (sideChat instanceof Promise) return sideChat.then(applySettings);
+    return applySettings(sideChat);
 
-    const known = threads.threadOf(threadId);
-    if (
-      known === undefined &&
-      isCursorModel(requestedModel(params)) &&
-      !newThreads.has(threadId)
-    ) {
-      refuse("thread/settings/update", request, "backend_change");
-      return null;
-    }
+    function applySettings(sideChat: Refusal | "pass" | null) {
+      if (sideChat === "pass") return line;
+      if (sideChat !== null) {
+        refuse("thread/settings/update", request, sideChat);
+        return null;
+      }
 
-    if (known === undefined && !isBridgeModel(requestedModel(params))) {
-      return line;
-    }
+      const chosen = sideChats.cursorChoiceOf(threadId);
+      const effectiveParams =
+        requestedModel(params) === undefined && chosen !== undefined
+          ? { ...params, model: chosen }
+          : params;
+      const known = threads.threadOf(threadId);
+      if (
+        known === undefined &&
+        isCursorModel(requestedModel(effectiveParams)) &&
+        !newThreads.has(threadId) &&
+        sideChats.cursorChoiceOf(threadId) === undefined
+      ) {
+        refuse("thread/settings/update", request, "backend_change");
+        return null;
+      }
 
-    // Only what Claude would have to follow is checked; settings that do not reach Claude, such as the approval policy, still go to the server.
-    const checked = checkThread(params, known, cwdOf(params));
-    if (checked.isErr()) {
-      refuse("thread/settings/update", request, checked.error.refusal);
-      return null;
-    }
+      if (
+        known === undefined &&
+        !isBridgeModel(requestedModel(effectiveParams))
+      ) {
+        return line;
+      }
 
-    if (known === undefined) threads.adopt(threadId, checked.value);
-    else if (checked.value.model !== known.model) {
-      threads.changeModel(threadId, checked.value.model);
-    }
+      // Only what Claude would have to follow is checked; settings that do not reach Claude, such as the approval policy, still go to the server.
+      const checked = checkThread(effectiveParams, known, cwdOf(params));
+      if (checked.isErr()) {
+        refuse("thread/settings/update", request, checked.error.refusal);
+        return null;
+      }
 
-    const mode = requestedMode(params);
-    if (mode !== undefined) threads.selectMode(threadId, mode);
-    const effort = requestedEffort(params);
-    if (effort !== undefined) threads.selectEffort(threadId, effort);
-    // A Claude level such as max would be refused by the server's Codex model.
-    if (
-      !("model" in params) &&
-      !("collaborationMode" in params) &&
-      !("effort" in params)
-    ) {
-      return line;
-    }
+      if (known === undefined) threads.adopt(threadId, checked.value);
+      else if (checked.value.model !== known.model) {
+        threads.changeModel(threadId, checked.value.model);
+      }
 
-    return encodeWithoutParams(message, params, [
-      "model",
-      "collaborationMode",
-      "effort",
-    ]);
+      const mode = requestedMode(params);
+      if (mode !== undefined) threads.selectMode(threadId, mode);
+      const effort = requestedEffort(params);
+      if (effort !== undefined) threads.selectEffort(threadId, effort);
+      // A Claude level such as max would be refused by the server's Codex model.
+      if (
+        !("model" in params) &&
+        !("collaborationMode" in params) &&
+        !("effort" in params)
+      ) {
+        return line;
+      }
+
+      return encodeWithoutParams(message, params, [
+        "model",
+        "collaborationMode",
+        "effort",
+      ]);
+    }
   };
 
   const refuse = (

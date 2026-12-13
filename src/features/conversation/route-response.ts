@@ -305,7 +305,7 @@ export const createServerResponses = ({
     if (request.createdByStart) noteNewThread(threadId);
     if (typeof result.cwd === "string") rememberCwd(threadId, result.cwd);
     if (request.sideChat !== null) {
-      sideChats.remember(threadId, request.sideChat);
+      sideChats.remember(threadId, request.sideChat, thread);
       const ready = sideChats.ready(threadId);
       if (ready !== null) {
         return ready.then(() =>
