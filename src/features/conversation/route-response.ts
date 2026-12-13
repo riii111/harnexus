@@ -97,7 +97,7 @@ type Deps = {
     "adopt" | "threadOf" | "modeOf" | "effortOf" | "consumePick"
   > &
     Partial<Pick<ThreadValues, "isCursorThread">>;
-  sideChats: Pick<SideChats, "remember" | "release" | "showsCodex">;
+  sideChats: Pick<SideChats, "remember" | "ready" | "release" | "showsCodex">;
   subagents: Pick<SubagentRequests, "withChildren" | "remember">;
   compatibility: ReturnType<typeof createCompatibility>;
   claudeModels: ModelCatalog["models"];
@@ -287,6 +287,12 @@ export const createServerResponses = ({
     if (typeof result.cwd === "string") rememberCwd(threadId, result.cwd);
     if (request.sideChat !== null) {
       sideChats.remember(threadId, request.sideChat);
+      const ready = sideChats.ready(threadId);
+      if (ready !== null) {
+        return ready.then(() =>
+          openedResponse(line, message, request, threadId),
+        );
+      }
     }
 
     if (request.createdModel !== null && typeof result.cwd === "string") {

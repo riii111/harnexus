@@ -362,7 +362,22 @@ export const createRouter = ({
     return call.line;
   };
 
-  const routeTurnStart = ({ line, request }: AppCall) => {
+  const cursorSafeLine = ({ line, message, request }: AppCall) => {
+    const { params } = request;
+    return typeof params.threadId === "string" &&
+      sideChats.hasCursorParent(params.threadId) &&
+      requestedModel(params) !== undefined &&
+      !isBridgeModel(requestedModel(params)) &&
+      isCursorModel(
+        requestedModel({ collaborationMode: params.collaborationMode }),
+      )
+      ? encodeWithoutParams(message, params, ["collaborationMode"])
+      : line;
+  };
+
+  const routeTurnStart = (call: AppCall) => {
+    const { request } = call;
+    const line = cursorSafeLine(call);
     const { params } = request;
     const handOver =
       typeof params.threadId === "string"
@@ -538,12 +553,79 @@ export const createRouter = ({
         ? params.developerInstructions
         : null;
     const requested = requestedModel(params);
-    if (isCursorModel(requested) || threads.isCursorThread(params.threadId)) {
+    const fromTurn = params.lastTurnId != null || params.beforeTurnId != null;
+    if (threads.isCursorThread(params.threadId)) {
+      if (
+        !sideChat ||
+        fromTurn ||
+        typeof params.threadId !== "string" ||
+        isClaudeModel(requested)
+      ) {
+        refuse("thread/fork", request, "unsupported_request");
+        return null;
+      }
+
+      if (attached && !sideChats.keeps()) {
+        refuse("thread/fork", request, "side_chat_not_kept");
+        return null;
+      }
+
+      const source = threads.threadOf(params.threadId);
+      const captured = sideChats.cursorPointOf(params.threadId);
+      if (source === undefined || captured === undefined) {
+        refuse("thread/fork", request, "side_chat_unreadable");
+        return null;
+      }
+
+      return captured.then(async (point) => {
+        if (point.isErr()) {
+          refuse("thread/fork", request, "side_chat_unreadable");
+          return null;
+        }
+
+        const model = requested ?? source.model;
+        const reservation = attached
+          ? await sideChats.reserveCursor(point.value, instructions, model)
+          : undefined;
+        if (reservation === null) {
+          refuse("thread/fork", request, "side_chat_not_kept");
+          return null;
+        }
+
+        awaitResponse(
+          call,
+          openingThread(params, {
+            shownModel: isCursorModel(model) ? model : null,
+            sideChat: {
+              parent: { agent: "Cursor", point: point.value },
+              instructions,
+              model,
+              kept: attached ? { claudeThread: null } : null,
+              ...(reservation !== undefined && { reservation }),
+            },
+          }),
+        );
+        if (isCursorModel(model))
+          return encodeWithoutParams(message, params, [
+            "model",
+            "collaborationMode",
+            "effort",
+          ]);
+        if (
+          isCursorModel(
+            requestedModel({ collaborationMode: params.collaborationMode }),
+          )
+        )
+          return encodeWithoutParams(message, params, ["collaborationMode"]);
+        return line;
+      });
+    }
+
+    if (isCursorModel(requested)) {
       refuse("thread/fork", request, "unsupported_request");
       return null;
     }
 
-    const fromTurn = params.lastTurnId != null || params.beforeTurnId != null;
     if (!threads.isClaudeThread(params.threadId)) {
       if (!ephemeral || fromTurn || typeof params.threadId !== "string") {
         return line;
@@ -665,7 +747,9 @@ export const createRouter = ({
     });
   };
 
-  const routeSettingsUpdate = ({ line, message, request }: AppCall) => {
+  const routeSettingsUpdate = (call: AppCall) => {
+    const { message, request } = call;
+    const line = cursorSafeLine(call);
     const { params } = request;
     const threadId = params.threadId;
     if (typeof threadId !== "string") return line;
@@ -766,7 +850,15 @@ export const createRouter = ({
     ["thread/resume", routeThreadOpen],
     ["thread/fork", routeFork],
     ["thread/archive", forClaudeThread(routeThreadEnd("archived"))],
-    ["thread/delete", forClaudeThread(routeThreadEnd("deleted"))],
+    [
+      "thread/delete",
+      (call) =>
+        threads.isBridgeThread(call.request.params.threadId) ||
+        (typeof call.request.params.threadId === "string" &&
+          sideChats.has(call.request.params.threadId))
+          ? routeThreadEnd("deleted")(call)
+          : call.line,
+    ],
     ["thread/unarchive", forClaudeThread(routeThreadRestore)],
     ["thread/list", routeThreadList],
     ["turn/start", routeTurnStart],

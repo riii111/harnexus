@@ -10,7 +10,7 @@ type Turn = { items: readonly ThreadItem[] };
 
 // The agent the main thread runs on, named in the reference; model is null when it is not known, and unreadAfterFirst marks a reference made from the oldest turn and the newest ones alone.
 type MainThread = {
-  agent: "Claude" | "Codex";
+  agent: "Claude" | "Codex" | "Cursor";
   model: string | null;
   unreadAfterFirst?: boolean;
 };
@@ -34,6 +34,31 @@ export const sideChatBrief = (
         role: "user",
         content: [{ type: "input_text", text }],
       };
+};
+
+export const cursorSideChatBrief = (
+  answers: readonly string[],
+  model: string,
+) => {
+  const messages = answers.flatMap((text, index): Message[] =>
+    text === "" ? [] : [{ turn: index + 1, role: "assistant", text }],
+  );
+  if (messages.length === 0) return null;
+  const main: MainThread = { agent: "Cursor", model };
+  const header = headerOf(main, answers.length).length + SEPARATOR.length;
+  const fitted = fitBudget(messages, BRIEF_BUDGET_CHARS - header);
+  return {
+    type: "message",
+    role: "user",
+    content: [
+      {
+        type: "input_text",
+        text: [headerOf(main, fitted.omittedThrough), ...fitted.blocks].join(
+          SEPARATOR,
+        ),
+      },
+    ],
+  };
 };
 
 // The main conversation as reference-only text, built as the app hands one to a cloud side chat: the user's messages and the agent's replies only.
@@ -162,7 +187,9 @@ const fitBudget = (messages: Message[], budget: number): Fitted => {
 const headerOf = (main: MainThread, omittedThrough: number | null) =>
   [
     PREAMBLE,
-    `The main thread runs on ${main.agent}${main.model === null ? "" : ` (${main.model})`}. Only the user's messages and ${main.agent}'s replies up to the moment this side chat opened are included; tool calls and their output are left out.`,
+    main.agent === "Cursor"
+      ? `The main thread runs on Cursor${main.model === null ? "" : ` (${main.model})`}. Only completed final answers up to the moment this side chat opened are included; the user's questions are unavailable.`
+      : `The main thread runs on ${main.agent}${main.model === null ? "" : ` (${main.model})`}. Only the user's messages and ${main.agent}'s replies up to the moment this side chat opened are included; tool calls and their output are left out.`,
     ...(main.unreadAfterFirst === true
       ? [
           "Only the main thread's oldest turn (turn 1) and its newest turns (from turn 2) were read; the turns between them are left out, so instructions or constraints given there may be missing; ask the user when they could matter.",

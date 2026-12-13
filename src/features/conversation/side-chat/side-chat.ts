@@ -1,21 +1,34 @@
+import { randomUUID } from "node:crypto";
+
 import { Result, TaggedError } from "better-result";
 
 import { isClaudeModel } from "../../../infra/claude/models.ts";
 import type { readClaudeSession } from "../../../infra/claude/session.ts";
 import type { readLastRecordUuid } from "../../../infra/claude/transcripts.ts";
 import type { ServerRequest } from "../../../infra/codex/server-requests.ts";
-import type {
-  NotSavedReason,
-  SavedSideChat,
-  SideChatStore,
+import {
+  SIDE_CHAT_RESERVATION_PREFIX,
+  type NotSavedReason,
+  type SavedSideChat,
+  type SideChatStore,
 } from "../../../infra/side-chat-store.ts";
 import type { RewindPoint } from "../../../infra/thread-store.ts";
+import type {
+  createCursorSideChatHistory,
+  CursorSideChatPoint,
+} from "../cursor/side-chat.ts";
 import { buildHistory } from "../history/history.view.ts";
 import { recordUntil } from "../history/request.ts";
+import { isCursorModel } from "../model-target.ts";
 import type { Refusal, Thread } from "../thread-request.ts";
 import type { SideChatContext } from "../thread-values.ts";
 import type { ThreadEnd } from "../turn/turn-runtime.ts";
-import { listedTurns, sideChatBrief, sideChatReference } from "./brief.view.ts";
+import {
+  cursorSideChatBrief,
+  listedTurns,
+  sideChatBrief,
+  sideChatReference,
+} from "./brief.view.ts";
 
 // Where the main conversation stood when the side chat opened; null when it held no conversation yet.
 export type ForkPoint = {
@@ -29,6 +42,7 @@ export type ForkPoint = {
 type Parent =
   | { agent: "Claude"; point: ForkPoint }
   | { agent: "Codex"; reference: string | null }
+  | { agent: "Cursor"; point: CursorSideChatPoint }
   | { agent: "Claude" | "Codex"; unread: true };
 
 // What a side chat was opened with: instructions are what the app gave it, model the one it was opened on, if any. kept is set on a side chat the server keeps through a restart, which is saved too; claudeThread is the Claude thread it runs as until a message goes to Codex, null when it opened on Codex.
@@ -37,6 +51,7 @@ export type Opened = {
   instructions: string | null;
   model: string | undefined;
   kept: { claudeThread: Thread | null } | null;
+  reservation?: string;
 };
 
 // choice is the model picked before the first message; ranOnCodex marks a side chat whose model is fixed once a message went to Codex, as a Claude turn accepted or run does for Claude; stopped marks a hand-over whose outcome is unknown; saved is what a restart restores, for a side chat the server keeps.
@@ -48,6 +63,8 @@ type SideChat = {
   forking: Promise<void> | null;
   stopped: boolean;
   saved: SavedSideChat | null;
+  handingOver: Promise<Refusal | null> | null;
+  initializing: Promise<void> | null;
 };
 
 export type SideChatEvent = {
@@ -79,6 +96,7 @@ type Deps = {
     source: { sessionId: string; at: string } | null,
   ) => Promise<void>;
   saved: SideChatStore;
+  cursorHistory?: ReturnType<typeof createCursorSideChatHistory>;
   log: (event: SideChatEvent) => void;
 };
 
@@ -96,6 +114,7 @@ export const createSideChats = ({
   noteSideChat,
   restoreFork,
   saved,
+  cursorHistory,
   log,
 }: Deps) => {
   // Only a side chat the server keeps through a restart is saved, since the server drops an ephemeral one.
@@ -184,7 +203,7 @@ export const createSideChats = ({
 
   const remember = (
     threadId: string,
-    { parent, instructions, model, kept }: Opened,
+    { parent, instructions, model, kept, reservation }: Opened,
   ) => {
     const record =
       kept === null
@@ -201,17 +220,52 @@ export const createSideChats = ({
       forking: null,
       stopped: false,
       saved: record,
+      handingOver: null,
+      initializing: null,
     });
     noteSideChat(threadId, {
       instructions,
       reference: "reference" in parent ? parent.reference : null,
     });
-    if (record !== null) void keep(saved.save(record));
+    if (record !== null) {
+      const saving = keep(saved.save(record));
+      if (parent.agent === "Cursor") {
+        const sideChat = sideChats.get(threadId)!;
+        sideChat.initializing = saving.then(async (result) => {
+          if (result.isErr()) sideChat.stopped = true;
+          else if (reservation !== undefined)
+            await keep(saved.remove(reservation));
+          sideChat.initializing = null;
+        });
+        return;
+      }
+
+      void saving;
+    }
   };
 
   // A side chat the server kept through a restart is taken up again where it stood, as the app opens it again with its first message still unsent.
   const restore = () => {
     for (const record of saved.all()) {
+      if ("parent" in record) {
+        noteSideChat(record.threadId, {
+          instructions: record.instructions,
+          reference: null,
+        });
+        sideChats.set(record.threadId, {
+          parent: { agent: "Cursor", point: record.point },
+          choice: record.choice ?? undefined,
+          ranOnCodex: false,
+          needsFork: false,
+          forking: null,
+          stopped: record.stopped,
+          saved: record,
+          handingOver: null,
+          initializing: null,
+        });
+        continue;
+      }
+
       if (claudeBegun(record.threadId)) {
         void keep(saved.remove(record.threadId));
         continue;
@@ -242,15 +296,37 @@ export const createSideChats = ({
         // Without where the main conversation stood, a restored side chat could not tell what to hand over.
         stopped: record.stopped || point === "unread",
         saved: record,
+        handingOver: null,
+        initializing: null,
       });
     }
   };
 
   const keeps = () => saved.usable;
 
+  const reserveCursor = async (
+    point: CursorSideChatPoint,
+    instructions: string | null,
+    choice: string,
+  ) => {
+    const threadId = `${SIDE_CHAT_RESERVATION_PREFIX}${randomUUID()}`;
+    const record: SavedSideChat = {
+      threadId,
+      parent: "Cursor",
+      point,
+      instructions,
+      choice,
+      stopped: true,
+    };
+    const result = await keep(saved.save(record));
+    return result.isOk() ? threadId : null;
+  };
+
   const release = (threadId: string, ended: ThreadEnd) => {
     if (ended !== "deleted") return;
-    const record = sideChats.get(threadId)?.saved;
+    const sideChat = sideChats.get(threadId);
+    if (sideChat !== undefined) sideChat.stopped = true;
+    const record = sideChat?.saved;
     sideChats.delete(threadId);
     if (record != null) void keep(saved.remove(threadId));
   };
@@ -267,7 +343,33 @@ export const createSideChats = ({
     }
 
     if (sideChat === undefined) return null;
+    if (sideChat.initializing !== null)
+      return sideChat.initializing.then(() => beforeTurn(threadId, requested));
     if (sideChat.stopped) return Promise.resolve("side_chat_stopped");
+    if (sideChat.parent.agent === "Cursor") {
+      if (sideChat.ranOnCodex)
+        return requested !== undefined &&
+          (isClaudeModel(requested) || isCursorModel(requested))
+          ? Promise.resolve("side_chat_model_fixed")
+          : null;
+      const choice = requested ?? sideChat.choice;
+      if (
+        choice === undefined ||
+        isClaudeModel(choice) ||
+        isCursorModel(choice)
+      )
+        return Promise.resolve("backend_change");
+      sideChat.choice = choice;
+      sideChat.handingOver ??= handOverCursor(
+        threadId,
+        sideChat,
+        sideChat.parent.point,
+      ).finally(() => {
+        sideChat.handingOver = null;
+      });
+      return sideChat.handingOver;
+    }
+
     const claude = runsOnClaude(threadId, requested ?? sideChat.choice);
     if (sideChat.ranOnCodex) {
       return claude ? Promise.resolve("side_chat_model_fixed") : null;
@@ -320,6 +422,11 @@ export const createSideChats = ({
     if (sideChat === undefined) return null;
     if (sideChat.stopped) return "side_chat_stopped";
     if (requested === undefined) return null;
+    if (
+      sideChat.parent.agent === "Cursor" &&
+      (isClaudeModel(requested) || isCursorModel(requested))
+    )
+      return "backend_change";
     const claude = isClaudeModel(requested);
     if (sideChat.ranOnCodex) return claude ? "side_chat_model_fixed" : null;
     if (movesAway(sideChat.parent, claude) && "unread" in sideChat.parent) {
@@ -349,7 +456,8 @@ export const createSideChats = ({
   };
 
   const showsCodex = (threadId: string) =>
-    codexChoiceOf(threadId) !== undefined;
+    codexChoiceOf(threadId) !== undefined &&
+    !isCursorModel(codexChoiceOf(threadId));
 
   const current = (threadId: string) => {
     const sideChat = sideChats.get(threadId);
@@ -396,6 +504,38 @@ export const createSideChats = ({
     return null;
   };
 
+  const handOverCursor = async (
+    threadId: string,
+    sideChat: SideChat,
+    point: CursorSideChatPoint,
+  ) => {
+    if (cursorHistory === undefined) return "side_chat_not_briefed" as const;
+    const answers = await cursorHistory.answers(point);
+    if (answers.isErr()) return "side_chat_not_briefed" as const;
+    if (sideChat.stopped) return "side_chat_stopped" as const;
+    const brief = cursorSideChatBrief(answers.value, point.model);
+    if (brief !== null) {
+      if (!(await setStopped(sideChat, true)))
+        return "side_chat_not_briefed" as const;
+      if (sideChat.stopped) return "side_chat_stopped" as const;
+      const injected = await inject(threadId, [brief]);
+      if (injected.isErr()) {
+        if (injected.error._tag !== "ServerRequestUnanswered") {
+          await setStopped(sideChat, false);
+          return "side_chat_not_briefed" as const;
+        }
+
+        sideChat.stopped = true;
+        return "side_chat_stopped" as const;
+      }
+    }
+
+    if (sideChat.stopped) return "side_chat_stopped" as const;
+    sideChat.ranOnCodex = true;
+    if (sideChat.saved !== null) void keep(saved.remove(threadId));
+    return null;
+  };
+
   const setStopped = async (sideChat: SideChat, stopped: boolean) => {
     const before = sideChat.saved;
     if (before === null) return true;
@@ -437,13 +577,19 @@ export const createSideChats = ({
 
   return {
     pointOf,
+    cursorPointOf: (threadId: string) => cursorHistory?.capture(threadId),
     referenceOf,
     remember,
+    ready: (threadId: string) => sideChats.get(threadId)?.initializing ?? null,
     keeps,
+    reserveCursor,
     release,
     beforeTurn,
     beforeSettings,
     isStopped,
+    has: (threadId: string) => sideChats.has(threadId),
+    hasCursorParent: (threadId: string) =>
+      sideChats.get(threadId)?.parent.agent === "Cursor",
     codexChoiceOf,
     showsCodex,
   };
@@ -459,6 +605,15 @@ const savedOf = (
   choice: string | undefined,
   claude: Thread | null,
 ): SavedSideChat | null => {
+  if (parent.agent === "Cursor")
+    return {
+      threadId,
+      parent: "Cursor",
+      point: parent.point,
+      instructions,
+      choice: choice ?? null,
+      stopped: false,
+    };
   if (parent.agent !== "Claude") return null;
   return {
     threadId,

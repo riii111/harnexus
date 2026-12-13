@@ -870,7 +870,7 @@ const KEPT = {
   claudeThread: { model: "claude-fixture", cwd: "/fixture/work" },
 };
 
-const SAVED_ON_CLAUDE: SavedSideChat = {
+const SAVED_ON_CLAUDE: Extract<SavedSideChat, { claude: unknown }> = {
   threadId: "th-side",
   claude: { model: "claude-fixture", cwd: "/fixture/work" },
   point: {

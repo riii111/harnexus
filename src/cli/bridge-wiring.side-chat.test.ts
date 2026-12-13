@@ -277,19 +277,160 @@ describe("connectClaudeThreads with a saved side chat of a Claude thread", () =>
   });
 });
 
+describe("connectClaudeThreads with a Cursor parent", () => {
+  test("fixes completed answers at opening and injects them once into the Codex child", async () => {
+    const cursor = cursorFixture();
+    const opening = await connect({ cursor });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        model: "gpt-fixture",
+      },
+    });
+    expect(await opening.router.fromApp(fork)).toEqual(fork);
+    await opening.router.fromServer(SIDE_CHAT_OPENED);
+    cursor.runs.push(run("b", 2, "answer B"));
+    opening.closeAll();
+    const active = await connect({ cursor });
+    expect(await active.router.fromApp(TURN_ON_CODEX)).toEqual(TURN_ON_CODEX);
+    expect(await active.router.fromApp(TURN_ON_CODEX)).toEqual(TURN_ON_CODEX);
+    const written = JSON.stringify(active.injects);
+    expect(active.injects.map(([id]) => id)).toEqual(["th-side"]);
+    expect(written).toContain("answer A");
+    expect(written).not.toContain("answer B");
+    expect(written).toContain("questions are unavailable");
+    active.closeAll();
+  });
+
+  test("refuses sending when a captured run disappears or ownership changes", async () => {
+    for (const change of ["missing", "identity"] as const) {
+      const cursor = cursorFixture();
+      const opening = await connect({ cursor });
+      const fork = line({
+        id: 9,
+        method: "thread/fork",
+        params: { threadId: "th-main", ephemeral: true, model: "gpt-fixture" },
+      });
+      await opening.router.fromApp(fork);
+      await opening.router.fromServer(SIDE_CHAT_OPENED);
+      if (change === "missing") cursor.runs.length = 0;
+      else cursor.identity.loginId = "other";
+      expect(await opening.router.fromApp(TURN_ON_CODEX)).toBeNull();
+      expect(opening.injects).toEqual([]);
+      opening.closeAll();
+    }
+  });
+
+  test("starts without an injection for a verified empty parent", async () => {
+    const cursor = cursorFixture();
+    cursor.runs.length = 0;
+    const active = await connect({ cursor });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: { threadId: "th-main", ephemeral: true, model: "gpt-fixture" },
+    });
+    await active.router.fromApp(fork);
+    await active.router.fromServer(SIDE_CHAT_OPENED);
+    expect(await active.router.fromApp(TURN_ON_CODEX)).toEqual(TURN_ON_CODEX);
+    expect(active.injects).toEqual([]);
+    active.closeAll();
+  });
+
+  test("does not retry an unconfirmed injection after restart", async () => {
+    const cursor = cursorFixture();
+    const opening = await connect({ cursor, inject: unanswered() });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        model: "gpt-fixture",
+      },
+    });
+    await opening.router.fromApp(fork);
+    await opening.router.fromServer(SIDE_CHAT_OPENED);
+    expect(await opening.router.fromApp(TURN_ON_CODEX)).toBeNull();
+    opening.closeAll();
+    const restarted = await connect({ cursor });
+    expect(await restarted.router.fromApp(TURN_ON_CODEX)).toBeNull();
+    expect(restarted.injects).toEqual([]);
+    restarted.closeAll();
+  });
+
+  test("blocks an unknown child after restart if opening did not finish saving", async () => {
+    const cursor = cursorFixture();
+    const opening = await connect({ cursor });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        model: "gpt-fixture",
+      },
+    });
+    expect(await opening.router.fromApp(fork)).toEqual(fork);
+    opening.closeAll();
+    const restarted = await connect({ cursor });
+    expect(await restarted.router.fromApp(TURN_ON_CODEX)).toBeNull();
+    expect(restarted.injects).toEqual([]);
+    restarted.closeAll();
+  });
+
+  test("removes a kept Cursor side chat after the server confirms deletion", async () => {
+    const active = await connect({ cursor: cursorFixture() });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        model: "gpt-fixture",
+      },
+    });
+    await active.router.fromApp(fork);
+    await active.router.fromServer(SIDE_CHAT_OPENED);
+    const deletion = line({
+      id: 14,
+      method: "thread/delete",
+      params: { threadId: "th-side" },
+    });
+    expect(await active.router.fromApp(deletion)).toEqual(deletion);
+    await active.router.fromServer(line({ id: 14, result: {} }));
+    await until(async () => (await active.saved()) === 0);
+    expect(await active.saved()).toBe(0);
+    active.closeAll();
+  });
+});
+
 const connect = async ({
   inject = async () => Result.ok({}),
-}: { inject?: ServerRequest } = {}) => {
+  cursor,
+}: {
+  inject?: ServerRequest;
+  cursor?: ReturnType<typeof cursorFixture>;
+} = {}) => {
   const store = (await openThreadStore(join(dir, "threads.json"))).unwrap();
   const opened = await openSideChatStore(sideChatsPath(dir));
   const sideChats = opened.isOk() ? opened.value : unreadableSideChats();
   if (store.get("th-main") === undefined) {
     await store.register({
       threadId: "th-main",
-      model: MODEL,
+      model: cursor ? "cursor-model" : MODEL,
       worktree: "/fixture/work",
     });
-    await store.setSessionId("th-main", "session-main");
+    if (cursor)
+      await store.bindCursor(
+        "th-main",
+        { ...cursor.identity, agentId: "agent" },
+        new AbortController().signal,
+      );
+    else await store.setSessionId("th-main", "session-main");
   }
 
   const injects: [string, object[]][] = [];
@@ -326,6 +467,13 @@ const connect = async ({
     claudeModels: catalog.models,
     codexHome: "/fixture/.codex",
     cronRecord: createMemoryCronRecord(),
+    ...(cursor && {
+      cursor: {
+        session: cursor.session as never,
+        agents: cursor.agents as never,
+        models: () => [],
+      },
+    }),
     send: (message) => sent.push(message),
     log: () => {},
   });
@@ -339,6 +487,27 @@ const connect = async ({
       (await openSideChatStore(sideChatsPath(dir))).unwrap().all()[0]?.choice,
     saved: async () =>
       (await openSideChatStore(sideChatsPath(dir))).unwrap().all().length,
+  };
+};
+
+const run = (runId: string, turnNumber: number, result: string) => ({
+  run: { runId, turnNumber, status: "finished", result },
+  events: [],
+});
+const cursorFixture = () => {
+  const identity = { loginId: "login", userId: 1, teamId: 2 };
+  const runs = [run("a", 1, "answer A")];
+  return {
+    identity,
+    runs,
+    session: {
+      withSession: async (fn: (arg: unknown) => unknown) =>
+        fn({ identity: { ...identity } }),
+    },
+    agents: {
+      history: async () => Result.ok([...runs]),
+      dispose: async () => Result.ok(),
+    },
   };
 };
 

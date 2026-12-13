@@ -2481,6 +2481,95 @@ const settingsNotice = () =>
   });
 const OTHER_CLAUDE = "claude-opus-5-5";
 
+describe("side chats of a Cursor thread moved to Codex", () => {
+  test("waits for a Codex choice when the inherited model is Cursor", async () => {
+    const { router, injects } = setup([], {
+      cursorThreads: ["th-main"],
+      cursorHistory: fixtureCursorHistory(),
+    });
+    const fork = encode({
+      id: 9,
+      method: "thread/fork",
+      params: { threadId: "th-main", ephemeral: true },
+    });
+    expect(await router.fromApp(fork)).not.toBeNull();
+    expect(
+      parse(await router.fromServer(threadResponse(9, "th-side"))).result.model,
+    ).toBe("cursor-model");
+    const beforeChoice = encode({
+      id: 10,
+      method: "turn/start",
+      params: { threadId: "th-side", input: [] },
+    });
+    expect(await router.fromApp(beforeChoice)).toBeNull();
+    expect(injects).toEqual([]);
+    const update = encode({
+      id: 11,
+      method: "thread/settings/update",
+      params: { threadId: "th-side", model: "gpt-fixture" },
+    });
+    expect(await router.fromApp(update)).toEqual(update);
+    expect(await router.fromApp(beforeChoice)).toEqual(beforeChoice);
+    expect(injects.map(([id]) => id)).toEqual(["th-side"]);
+  });
+
+  test("refuses normal or historical forks while allowing an explicitly selected Codex model", async () => {
+    const { router } = setup([], {
+      cursorThreads: ["th-main"],
+      cursorHistory: fixtureCursorHistory(),
+    });
+    for (const extra of [{}, { ephemeral: true, beforeTurnId: "old" }]) {
+      expect(
+        await router.fromApp(
+          encode({
+            id: 20,
+            method: "thread/fork",
+            params: { threadId: "th-main", ...extra },
+          }),
+        ),
+      ).toBeNull();
+    }
+
+    const fork = encode({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        ephemeral: true,
+        model: "gpt-fixture",
+        collaborationMode: { settings: { model: "cursor-model" } },
+      },
+    });
+    expect(parse(await router.fromApp(fork)).params).toEqual({
+      threadId: "th-main",
+      ephemeral: true,
+      model: "gpt-fixture",
+    });
+    await router.fromServer(threadResponse(9, "th-side"));
+    const first = encode({
+      id: 10,
+      method: "turn/start",
+      params: { threadId: "th-side", model: "gpt-fixture", input: [] },
+    });
+    expect(await router.fromApp(first)).toEqual(first);
+  });
+});
+
+const fixtureCursorHistory = (): NonNullable<
+  Parameters<typeof createSideChats>[0]["cursorHistory"]
+> => ({
+  capture: async () =>
+    Result.ok({
+      threadId: "th-main",
+      cwd: "/fixture/work",
+      model: "cursor-model",
+      identity: { loginId: "login", userId: 1, teamId: 2 },
+      agentId: "agent",
+      runIds: ["run"],
+    }),
+  answers: async () => Result.ok(["answer"]),
+});
+
 describe("side chats of a Claude thread moved to Codex", () => {
   test("opens a side chat picked on Codex as a Codex thread and hands it the conversation with its first message", async () => {
     const { router, calls, injects } = setup(["th-claude"], {
@@ -2751,7 +2840,11 @@ describe("saved side chats of a Claude thread moved to Codex", () => {
     await router.fromApp(savedSideChatFork({ model: "gpt-fixture" }));
     await router.fromServer(threadResponse(9, "th-side"));
     await until(() => sideChatStore.all().length === 1);
-    const savedClaude = sideChatStore.all()[0]?.claude;
+    const savedSideChat = sideChatStore.all()[0];
+    const savedClaude =
+      savedSideChat && "claude" in savedSideChat
+        ? savedSideChat.claude
+        : undefined;
     const first = sideChatTurn({ model: "gpt-fixture" });
     const started = await router.fromApp(first);
 
@@ -2984,10 +3077,14 @@ const setup = (
     cloudThreads = [],
     turnChanged,
     cursorModels,
+    cursorThreads = [],
+    cursorHistory,
   }: {
     cloudThreads?: string[];
     turnChanged?: (method: string, params: unknown) => unknown;
     cursorModels?: Parameters<typeof createRouter>[0]["cursorModels"];
+    cursorThreads?: string[];
+    cursorHistory?: Parameters<typeof createSideChats>[0]["cursorHistory"];
     records?: Record<string, SessionMessage[] | "unreadable">;
     injected?: Injected[];
     mainThread?: object[] | "unreadable";
@@ -3026,6 +3123,8 @@ const setup = (
   const threads = new Map(
     claudeThreads.map((id) => [id, { model: CLAUDE, cwd: "/fixture/work" }]),
   );
+  for (const id of cursorThreads)
+    threads.set(id, { model: "cursor-model", cwd: "/fixture/work" });
   const subagents = createSubagents({
     send: (message) => sent.push(message),
     now: () => SUBAGENT_STARTED_MS,
@@ -3180,6 +3279,7 @@ const setup = (
       },
       restoreFork: async () => {},
       saved: sideChatStore,
+      ...(cursorHistory !== undefined && { cursorHistory }),
       log: (event) => events.push(event),
     }),
   });

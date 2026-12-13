@@ -12,6 +12,7 @@ import {
 import type { CursorLogEvent } from "../features/conversation/cursor/diagnostics.ts";
 import { readCursorHistory } from "../features/conversation/cursor/history.ts";
 import { createCursorRuntime } from "../features/conversation/cursor/runtime.ts";
+import { createCursorSideChatHistory } from "../features/conversation/cursor/side-chat.ts";
 import {
   createExternalConversations,
   type ExternalLogEvent,
@@ -457,6 +458,15 @@ export const connectClaudeThreads = ({
     dropFork: turns.dropFork,
     noteSideChat: threads.noteSideChat,
     restoreFork: turns.restoreFork,
+    ...(cursor !== undefined && {
+      cursorHistory: createCursorSideChatHistory({
+        store,
+        session: cursor.session,
+        agents: cursor.agents,
+        threadOf: threads.threadOf,
+        liveTurnOf: turns.liveTurnOf,
+      }),
+    }),
     saved: sideChatStore,
     log,
   });
