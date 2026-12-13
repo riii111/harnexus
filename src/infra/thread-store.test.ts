@@ -28,6 +28,25 @@ afterEach(async () => {
 });
 
 describe("openThreadStore", () => {
+  test("keeps a saved rewind point isolated from caller edits when another thread saves", async () => {
+    const store = await openStore();
+    expect((await store.register(ENTRY)).isOk()).toBe(true);
+    const rewind = { sessionId: "session-1", at: "original" };
+    const result = await store.setRewind(ENTRY.threadId, rewind);
+    const saved = result.unwrap();
+    const read = store.get(ENTRY.threadId);
+
+    rewind.at = "input";
+    if (saved.rewind) saved.rewind.at = "result";
+    if (read?.rewind) read.rewind.at = "read";
+    expect((await store.register({ ...ENTRY, threadId: "other" })).isOk()).toBe(
+      true,
+    );
+
+    const reopened = await openStore();
+    expect(reopened.get(ENTRY.threadId)?.rewind?.at).toBe("original");
+  });
+
   test("restores a Cursor binding and prevents another thread from taking it", async () => {
     const store = await openStore();
     await store.register({ ...ENTRY, model: "cursor-model" });

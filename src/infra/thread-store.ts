@@ -204,11 +204,13 @@ const createThreadStore = (
           );
         }
 
-        const next = new Map(mappings).set(threadId, changed);
+        // Keep a private copy of only the persisted fields so each save can serialize unchanged threads directly.
+        const saved = pickMappingFields(changed);
+        const next = new Map(mappings).set(threadId, saved);
         // The change is kept in memory only after the file holds it, so a write that fails before the rename leaves both unchanged.
         yield* Result.await(save(next));
         mappings = next;
-        return Result.ok(changed);
+        return Result.ok(pickMappingFields(saved));
       }),
     );
 
@@ -245,7 +247,10 @@ const createThreadStore = (
     const mapping = mappings.get(threadId);
     return mapping === undefined
       ? undefined
-      : { ...mapping, runState: runStates.get(threadId) ?? "idle" };
+      : {
+          ...pickMappingFields(mapping),
+          runState: runStates.get(threadId) ?? "idle",
+        };
   };
 
   return {
@@ -585,14 +590,7 @@ const parseStateFile = (path: string, text: string) =>
     });
 
 const serializeState = (mappings: ReadonlyMap<string, ThreadMapping>) =>
-  `${JSON.stringify(
-    {
-      version: STATE_VERSION,
-      threads: [...mappings.values()].map(pickMappingFields),
-    },
-    null,
-    2,
-  )}\n`;
+  `${JSON.stringify({ version: STATE_VERSION, threads: [...mappings.values()] })}\n`;
 
 const readState = (value: unknown): ThreadMapping[] | null => {
   if (!isObject(value) || value.version !== STATE_VERSION) return null;
