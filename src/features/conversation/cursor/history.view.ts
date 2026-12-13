@@ -12,9 +12,11 @@ import {
 } from "../history/history.view.ts";
 import {
   closeTurnUnchecked,
+  finishTextDelta,
   renderNotice,
+  renderTextDelta,
+  renderToolProgress,
   renderTurnStarted,
-  renderUserInput,
   type Rendered,
 } from "../turn/turn.view.ts";
 
@@ -42,15 +44,20 @@ export const cursorHistory = (
         noteItems(items, rendered.notifications);
       };
 
-      let user = false;
-      let assistant = false;
-      let incomplete = false;
+      let pendingText = false;
+      const finishText = (phase: "commentary" | "final_answer", at: number) => {
+        if (!pendingText) return;
+        collect(finishTextDelta(state, phase, at));
+        pendingText = false;
+      };
+
       for (const event of events) {
         if (
+          event.runId !== run.runId ||
           event.eventType !== "run_stream_event" ||
           !isObject(event.payload)
         ) {
-          incomplete = true;
+          finishText("commentary", event.createdAt);
           continue;
         }
 
@@ -60,20 +67,65 @@ export const cursorHistory = (
           payload.agentId !== run.agentId ||
           payload.runId !== run.runId
         ) {
-          incomplete = true;
+          finishText("commentary", event.createdAt);
           continue;
         }
 
         if (payload.type === "done" || payload.type === "result") continue;
         if (payload.type !== "sdk_message" || !isObject(payload.message)) {
-          incomplete = true;
+          finishText("commentary", event.createdAt);
           continue;
         }
 
         const message = payload.message;
-        if (message.type !== "user" && message.type !== "assistant") {
-          if (message.type !== "system" && message.type !== "usage")
-            incomplete = true;
+        if (message.agent_id !== run.agentId || message.run_id !== run.runId) {
+          finishText("commentary", event.createdAt);
+          continue;
+        }
+
+        if (message.type === "tool_call") {
+          if (
+            typeof message.name !== "string" ||
+            !/^[\w.-]{1,80}$/.test(message.name) ||
+            typeof message.call_id !== "string" ||
+            message.call_id === "" ||
+            (message.status !== "running" &&
+              message.status !== "completed" &&
+              message.status !== "error")
+          ) {
+            finishText("commentary", event.createdAt);
+            continue;
+          }
+
+          finishText("commentary", event.createdAt);
+          collect(
+            renderToolProgress(
+              state,
+              {
+                id: message.call_id,
+                name: message.name,
+                status: message.status,
+              },
+              event.createdAt,
+            ),
+          );
+          continue;
+        }
+
+        if (message.type !== "assistant") {
+          if (
+            message.type === "user" ||
+            ![
+              "system",
+              "usage",
+              "thinking",
+              "status",
+              "request",
+              "task",
+              "summary",
+            ].includes(String(message.type))
+          )
+            finishText("commentary", event.createdAt);
           continue;
         }
 
@@ -82,54 +134,50 @@ export const cursorHistory = (
           message.message.role !== message.type ||
           !Array.isArray(message.message.content)
         ) {
-          incomplete = true;
+          finishText("commentary", event.createdAt);
           continue;
         }
 
         const content = message.message.content;
+        if (
+          content.some(
+            (part: unknown) =>
+              !isObject(part) ||
+              (part.type !== "tool_use" &&
+                (part.type !== "text" || typeof part.text !== "string")),
+          )
+        ) {
+          finishText("commentary", event.createdAt);
+          continue;
+        }
+
         const texts = content.filter(
           (part: unknown) =>
             isObject(part) &&
             part.type === "text" &&
             typeof part.text === "string",
         );
-        if (texts.length !== content.length) incomplete = true;
         const text = texts.map((part: { text: string }) => part.text).join("");
-        if (message.type === "user") {
-          user = true;
-          collect(
-            renderUserInput(
-              state,
-              [{ type: "text", text, text_elements: [] }],
-              null,
-              event.createdAt,
-            ),
-          );
-        } else if (text) {
-          assistant = true;
-          collect(renderNotice(state, text, "commentary", event.createdAt));
+        if (text) {
+          pendingText = true;
+          collect(renderTextDelta(state, text, event.createdAt));
         }
       }
 
-      if (!assistant && run.result)
-        collect(renderNotice(state, run.result, "final_answer", run.updatedAt));
-      if (
-        !user ||
-        incomplete ||
-        run.status === "queued" ||
-        run.status === "running" ||
-        run.status === "expired"
-      ) {
-        incompleteTurns++;
-        collect(
-          renderNotice(
-            state,
-            "Some Cursor history is unavailable or its outcome is unknown.",
-            "commentary",
-            run.updatedAt,
-          ),
-        );
-      }
+      const phase = run.status === "finished" ? "final_answer" : "commentary";
+      if (pendingText) finishText(phase, run.updatedAt);
+      else if (run.result)
+        collect(renderNotice(state, run.result, phase, run.updatedAt));
+      // The public user event has no identity proving it is the original input rather than injected context.
+      incompleteTurns++;
+      collect(
+        renderNotice(
+          state,
+          "Cursor input is unavailable; some history or its outcome may also be unavailable.",
+          "commentary",
+          run.updatedAt,
+        ),
+      );
 
       const outcome =
         run.status === "finished"
