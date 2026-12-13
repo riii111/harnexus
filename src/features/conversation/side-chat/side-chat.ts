@@ -322,6 +322,10 @@ export const createSideChats = ({
     return result.isOk() ? threadId : null;
   };
 
+  const releaseReservation = async (reservation: string) => {
+    await keep(saved.remove(reservation));
+  };
+
   const release = (threadId: string, ended: ThreadEnd) => {
     if (ended !== "deleted") return;
     const sideChat = sideChats.get(threadId);
@@ -583,6 +587,7 @@ export const createSideChats = ({
     ready: (threadId: string) => sideChats.get(threadId)?.initializing ?? null,
     keeps,
     reserveCursor,
+    releaseReservation,
     release,
     beforeTurn,
     beforeSettings,

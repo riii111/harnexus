@@ -305,8 +305,9 @@ describe("connectClaudeThreads with a Cursor parent", () => {
     active.closeAll();
   });
 
-  test("refuses sending when a captured run disappears or ownership changes", async () => {
-    for (const change of ["missing", "identity"] as const) {
+  test.each([{ change: "missing" }, { change: "identity" }] as const)(
+    "refuses sending when the parent changes: $change",
+    async ({ change }) => {
       const cursor = cursorFixture();
       const opening = await connect({ cursor });
       const fork = line({
@@ -321,8 +322,8 @@ describe("connectClaudeThreads with a Cursor parent", () => {
       expect(await opening.router.fromApp(TURN_ON_CODEX)).toBeNull();
       expect(opening.injects).toEqual([]);
       opening.closeAll();
-    }
-  });
+    },
+  );
 
   test("starts without an injection for a verified empty parent", async () => {
     const cursor = cursorFixture();
@@ -339,6 +340,99 @@ describe("connectClaudeThreads with a Cursor parent", () => {
     expect(active.injects).toEqual([]);
     active.closeAll();
   });
+
+  test("keeps an unbound empty parent's snapshot empty after its first run", async () => {
+    const cursor = cursorFixture();
+    cursor.unbound = true;
+    const active = await connect({ cursor });
+    const fork = line({
+      id: 9,
+      method: "thread/fork",
+      params: {
+        threadId: "th-main",
+        attachToSource: true,
+        model: "gpt-fixture",
+      },
+    });
+    await active.router.fromApp(fork);
+    await active.router.fromServer(SIDE_CHAT_OPENED);
+    const bound = await active.store.bindCursor(
+      "th-main",
+      { ...cursor.identity, agentId: "agent" },
+      new AbortController().signal,
+    );
+    expect(bound.isOk()).toBe(true);
+    expect(await active.router.fromApp(TURN_ON_CODEX)).toEqual(TURN_ON_CODEX);
+    expect(active.injects).toEqual([]);
+    active.closeAll();
+  });
+
+  test.each([{ mismatch: "identity" }, { mismatch: "workspace" }] as const)(
+    "refuses an empty parent's new binding with a different $mismatch",
+    async ({ mismatch }) => {
+      const cursor = cursorFixture();
+      cursor.unbound = true;
+      const active = await connect({ cursor });
+      const fork = line({
+        id: 9,
+        method: "thread/fork",
+        params: { threadId: "th-main", ephemeral: true, model: "gpt-fixture" },
+      });
+      await active.router.fromApp(fork);
+      await active.router.fromServer(SIDE_CHAT_OPENED);
+      const identity =
+        mismatch === "identity"
+          ? { ...cursor.identity, loginId: "other" }
+          : cursor.identity;
+      await active.store.bindCursor(
+        "th-main",
+        { ...identity, agentId: "agent" },
+        new AbortController().signal,
+      );
+      if (mismatch === "workspace")
+        cursor.agents.ownsAgent = async () => Result.ok(false);
+      expect(await active.router.fromApp(TURN_ON_CODEX)).toBeNull();
+      expect(active.injects).toEqual([]);
+      active.closeAll();
+    },
+  );
+
+  test.each([
+    { code: -32602, blocked: false },
+    { code: -32603, blocked: true },
+  ])(
+    "handles fork error $code according to whether creation failed definitively",
+    async ({ code, blocked }) => {
+      const cursor = cursorFixture();
+      const active = await connect({ cursor });
+      const fork = line({
+        id: 9,
+        method: "thread/fork",
+        params: {
+          threadId: "th-main",
+          attachToSource: true,
+          model: "gpt-fixture",
+        },
+      });
+      await active.router.fromApp(fork);
+      const error = line({ id: 9, error: { code, message: "fixture error" } });
+      expect(await active.router.fromServer(error)).toEqual(error);
+      const other = line({
+        id: 10,
+        method: "turn/start",
+        params: { threadId: "th-other", model: "gpt-fixture", input: [] },
+      });
+      expect(await active.router.fromApp(other)).toEqual(
+        blocked ? null : other,
+      );
+      if (!blocked) {
+        expect(await active.router.fromApp(fork)).toEqual(fork);
+        await active.router.fromServer(SIDE_CHAT_OPENED);
+      }
+
+      active.closeAll();
+    },
+  );
 
   test("does not retry an unconfirmed injection after restart", async () => {
     const cursor = cursorFixture();
@@ -424,13 +518,13 @@ const connect = async ({
       model: cursor ? "cursor-model" : MODEL,
       worktree: "/fixture/work",
     });
-    if (cursor)
+    if (cursor && !cursor.unbound)
       await store.bindCursor(
         "th-main",
         { ...cursor.identity, agentId: "agent" },
         new AbortController().signal,
       );
-    else await store.setSessionId("th-main", "session-main");
+    else if (!cursor) await store.setSessionId("th-main", "session-main");
   }
 
   const injects: [string, object[]][] = [];
@@ -479,6 +573,7 @@ const connect = async ({
   });
   return {
     router: threads.router,
+    store,
     closeAll: threads.closeAll,
     injects,
     sent,
@@ -499,6 +594,7 @@ const cursorFixture = () => {
   const runs = [run("a", 1, "answer A")];
   return {
     identity,
+    unbound: false,
     runs,
     session: {
       withSession: async (fn: (arg: unknown) => unknown) =>
@@ -506,6 +602,7 @@ const cursorFixture = () => {
     },
     agents: {
       history: async () => Result.ok([...runs]),
+      ownsAgent: async () => Result.ok(true),
       dispose: async () => Result.ok(),
     },
   };

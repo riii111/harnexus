@@ -97,7 +97,10 @@ type Deps = {
     "adopt" | "threadOf" | "modeOf" | "effortOf" | "consumePick"
   > &
     Partial<Pick<ThreadValues, "isCursorThread">>;
-  sideChats: Pick<SideChats, "remember" | "ready" | "release" | "showsCodex">;
+  sideChats: Pick<
+    SideChats,
+    "remember" | "ready" | "release" | "releaseReservation" | "showsCodex"
+  >;
   subagents: Pick<SubagentRequests, "withChildren" | "remember">;
   compatibility: ReturnType<typeof createCompatibility>;
   claudeModels: ModelCatalog["models"];
@@ -152,7 +155,23 @@ export const createServerResponses = ({
       if (compatibility.judge(request.kind, message)) return line;
     }
 
-    if (!isObject(message.result)) return line;
+    if (!isObject(message.result)) {
+      const reservation =
+        request.kind === "threadOpen"
+          ? request.sideChat?.reservation
+          : undefined;
+      if (
+        reservation !== undefined &&
+        isObject(message.error) &&
+        typeof message.error.code === "number" &&
+        [-32700, -32600, -32601, -32602].includes(message.error.code)
+      ) {
+        return sideChats.releaseReservation(reservation).then(() => line);
+      }
+
+      return line;
+    }
+
     const result = message.result;
     switch (request.kind) {
       case "initialize":

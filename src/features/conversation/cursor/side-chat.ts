@@ -56,11 +56,16 @@ export const createCursorSideChatHistory = ({
       (expected !== undefined &&
         (thread.cwd !== expected.cwd ||
           !sameCursorIdentity(initial.value, expected.identity) ||
-          (link?.agentId ?? null) !== expected.agentId))
+          (expected.agentId !== null && link?.agentId !== expected.agentId)))
     )
       return Result.err(unreadable());
+    if (expected?.agentId === null && link !== undefined) {
+      const owned = await agents.ownsAgent(link.agentId, thread.cwd);
+      if (owned.isErr() || !owned.value) return Result.err(unreadable());
+    }
+
     const entries =
-      link === undefined
+      link === undefined || expected?.agentId === null
         ? Result.ok([])
         : await agents.history(link.agentId, thread.cwd);
     if (entries.isErr()) return Result.err(unreadable());

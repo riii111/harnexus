@@ -2513,23 +2513,30 @@ describe("side chats of a Cursor thread moved to Codex", () => {
     expect(injects.map(([id]) => id)).toEqual(["th-side"]);
   });
 
-  test("refuses normal or historical forks while allowing an explicitly selected Codex model", async () => {
+  test.each([
+    { name: "normal", params: {} },
+    { name: "historical", params: { ephemeral: true, beforeTurnId: "old" } },
+  ])("refuses a $name fork of a Cursor thread", async ({ params }) => {
     const { router } = setup([], {
       cursorThreads: ["th-main"],
       cursorHistory: fixtureCursorHistory(),
     });
-    for (const extra of [{}, { ephemeral: true, beforeTurnId: "old" }]) {
-      expect(
-        await router.fromApp(
-          encode({
-            id: 20,
-            method: "thread/fork",
-            params: { threadId: "th-main", ...extra },
-          }),
-        ),
-      ).toBeNull();
-    }
+    expect(
+      await router.fromApp(
+        encode({
+          id: 20,
+          method: "thread/fork",
+          params: { threadId: "th-main", ...params },
+        }),
+      ),
+    ).toBeNull();
+  });
 
+  test("allows a side chat with an explicitly selected Codex model", async () => {
+    const { router } = setup([], {
+      cursorThreads: ["th-main"],
+      cursorHistory: fixtureCursorHistory(),
+    });
     const fork = encode({
       id: 9,
       method: "thread/fork",
