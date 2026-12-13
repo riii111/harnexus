@@ -228,7 +228,9 @@ export const createRouter = ({
     const request = { id, params };
     const selected =
       requestedModel(params) ??
-      ((method === "turn/start" || method === "thread/settings/update") &&
+      ((method === "turn/start" ||
+        method === "thread/settings/update" ||
+        method === "thread/resume") &&
       typeof params.threadId === "string"
         ? sideChats.cursorChoiceOf(params.threadId)
         : undefined);
@@ -511,64 +513,96 @@ export const createRouter = ({
       method === "thread/resume" && typeof request.params.threadId === "string"
         ? request.params.threadId
         : undefined;
-    const known =
-      threadId === undefined ? undefined : threads.threadOf(threadId);
-    if (
-      method === "thread/resume" &&
-      known === undefined &&
-      isCursorModel(requestedModel(request.params))
-    ) {
-      refuse("thread/resume", request, "backend_change");
-      return null;
-    }
+    const ready =
+      threadId === undefined
+        ? null
+        : sideChats.beforeResume(
+            threadId,
+            requestedModel(request.params),
+            requestedEffort(request.params),
+          );
+    if (ready !== null)
+      return ready.then((refusal) => {
+        if (refusal !== null) {
+          refuse("thread/resume", request, refusal);
+          return null;
+        }
 
-    // A resumed Claude thread stays where it started, and the server is told that directory.
-    const params =
-      known === undefined
-        ? request.params
-        : pinDirectory(request.params, known);
-    // A side chat switched to Codex before its first message is reopened on that model, which a Claude thread would refuse.
-    const chosen =
-      threadId === undefined ? undefined : sideChats.codexChoiceOf(threadId);
-    if (threadId !== undefined && known !== undefined && chosen === undefined) {
-      const checked = checkThread(params, known, undefined);
-      if (checked.isErr()) {
-        refuse("thread/resume", request, checked.error.refusal);
+        return open();
+      });
+    return open();
+
+    function open() {
+      const known =
+        threadId === undefined ? undefined : threads.threadOf(threadId);
+      const cursorChoice =
+        threadId === undefined ? undefined : sideChats.cursorChoiceOf(threadId);
+      if (
+        method === "thread/resume" &&
+        known === undefined &&
+        isCursorModel(requestedModel(request.params)) &&
+        cursorChoice === undefined
+      ) {
+        refuse("thread/resume", request, "backend_change");
         return null;
       }
 
-      if (checked.value.model !== known.model) {
-        threads.changeModel(threadId, checked.value.model);
+      // A resumed Claude thread stays where it started, and the server is told that directory.
+      const params =
+        known === undefined
+          ? request.params
+          : pinDirectory(request.params, known);
+      // A side chat switched to Codex before its first message is reopened on that model, which a Claude thread would refuse.
+      const chosen =
+        threadId === undefined ? undefined : sideChats.codexChoiceOf(threadId);
+      if (
+        threadId !== undefined &&
+        known !== undefined &&
+        chosen === undefined
+      ) {
+        const checked = checkThread(params, known, undefined);
+        if (checked.isErr()) {
+          refuse("thread/resume", request, checked.error.refusal);
+          return null;
+        }
+
+        if (checked.value.model !== known.model) {
+          threads.changeModel(threadId, checked.value.model);
+        }
       }
-    }
 
-    const model = requestedModel(params);
-    const created = method === "thread/start" && isBridgeModel(model);
-    const reopened = threadId !== undefined && known !== undefined;
-    awaitResponse(
-      call,
-      openingThread(params, {
-        createdByStart: method === "thread/start",
-        createdModel: created ? String(model) : null,
-        history:
-          reopened && chosen === undefined ? history.load(threadId) : null,
-        shownModel: chosen ?? null,
-      }),
-    );
-    if (!isBridgeModel(model)) {
-      return params === request.params
-        ? call.line
-        : encode({ ...message, params });
-    }
+      const model = requestedModel(params);
+      const created = method === "thread/start" && isBridgeModel(model);
+      const reopened = threadId !== undefined && known !== undefined;
+      awaitResponse(
+        call,
+        openingThread(params, {
+          createdByStart: method === "thread/start",
+          createdModel: created
+            ? String(model)
+            : known === undefined && cursorChoice !== undefined
+              ? cursorChoice
+              : null,
+          history:
+            reopened && chosen === undefined ? history.load(threadId) : null,
+          shownModel: chosen ?? null,
+        }),
+      );
+      if (!isBridgeModel(model)) {
+        return params === request.params
+          ? call.line
+          : encode({ ...message, params });
+      }
 
-    // The server creates the thread on its default model, so a Claude model never reaches it.
-    return encodeWithoutParams(
-      message,
-      params,
-      isCursorModel(model)
-        ? ["model", "collaborationMode", "effort"]
-        : ["model"],
-    );
+      // The server creates the thread on its default model, so a Claude model never reaches it.
+      return encodeWithoutParams(
+        message,
+        params,
+        isCursorModel(model)
+          ? ["model", "collaborationMode", "effort"]
+          : ["model"],
+      );
+    }
   };
 
   // Forks a thread, or opens a side chat from it.
@@ -821,9 +855,19 @@ export const createRouter = ({
           "collaborationMode",
           "effort",
         ]);
-      if (!claude) return line;
+      const cursorMode = isCursorModel(
+        requestedModel({ collaborationMode: params.collaborationMode }),
+      );
+      if (!claude)
+        return cursorMode
+          ? encodeWithoutParams(message, params, ["collaborationMode"])
+          : line;
       // The server never sees the Claude model.
-      return encodeWithoutParams(message, params, ["model"]);
+      return encodeWithoutParams(
+        message,
+        params,
+        cursorMode ? ["model", "collaborationMode"] : ["model"],
+      );
     });
   };
 

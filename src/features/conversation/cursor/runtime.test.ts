@@ -26,6 +26,15 @@ afterEach(async () => {
 });
 
 describe("Cursor runtime", () => {
+  test("stops a run and keeps its outcome unknown when side chat state cannot be saved", async () => {
+    const rig = await fixture();
+    rig.confirmSideChat = async () => false;
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+    expect(rig.calls.filter((call) => call.startsWith("send"))).toHaveLength(1);
+  });
   test("sends side chat instructions and the parent reference on the first Cursor run only", async () => {
     const rig = await fixture();
     rig.sideChat = {
@@ -615,6 +624,7 @@ const fixture = async (withLink = false) => {
     onCancel: () => {},
     ownsAgent: async () => true,
     canResume: async () => true,
+    confirmSideChat: async () => true,
     followupRun: undefined as Run | undefined,
     firstRun: undefined as Run | undefined,
     unsettled: false,
@@ -735,6 +745,7 @@ const fixture = async (withLink = false) => {
     agents: agents as never,
     store,
     sideChatOf: () => rig.sideChat,
+    confirmSideChat: () => rig.confirmSideChat(),
     send: (message) => {
       const notification = message as {
         params: { tokenUsage: { total: { totalTokens: number } } };
@@ -813,6 +824,12 @@ const fixture = async (withLink = false) => {
     },
     set sideChat(value) {
       rig.sideChat = value;
+    },
+    get confirmSideChat() {
+      return rig.confirmSideChat;
+    },
+    set confirmSideChat(value: () => Promise<boolean>) {
+      rig.confirmSideChat = value;
     },
     turn,
     initialRun: () => run,

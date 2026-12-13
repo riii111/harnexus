@@ -111,6 +111,14 @@ type Deps = {
   ) => Promise<void>;
   saved: SideChatStore;
   cursorHistory?: ReturnType<typeof createCursorSideChatHistory>;
+  savedRun?: (threadId: string) =>
+    | {
+        state: "idle" | "running" | "outcomeUnknown";
+        cursor: boolean;
+        sessionId: string | null;
+        model: string;
+      }
+    | undefined;
   log: (event: SideChatEvent) => void;
 };
 
@@ -130,6 +138,7 @@ export const createSideChats = ({
   restoreFork,
   saved,
   cursorHistory,
+  savedRun = () => undefined,
   log,
 }: Deps) => {
   // Only a side chat the server keeps through a restart is saved, since the server drops an ephemeral one.
@@ -287,7 +296,7 @@ export const createSideChats = ({
           ranOnCodex: false,
           needsFork: false,
           forking: null,
-          stopped: record.stopped || claudeBegun(record.threadId),
+          stopped: record.stopped,
           saved: record,
           handingOver: null,
           initializing: null,
@@ -298,6 +307,7 @@ export const createSideChats = ({
           sideChat.restore = () =>
             restoreCodex(record).then((parent) => {
               if (parent === undefined) sideChat.stopped = true;
+              else if (parent === "started") sideChats.delete(record.threadId);
               else {
                 sideChat.parent = parent;
                 noteSideChat(record.threadId, {
@@ -387,6 +397,30 @@ export const createSideChats = ({
   ) => {
     if (!(await matchesParent(record.threadId, record.point.threadId)))
       return undefined;
+    const run = savedRun(record.threadId);
+    if (run !== undefined) {
+      if (run.state !== "idle") return undefined;
+      let started = false;
+      if (run.cursor) {
+        if (cursorHistory === undefined) return undefined;
+        const hasRuns = await cursorHistory.hasRuns(record.threadId);
+        if (hasRuns.isErr()) return undefined;
+        started = hasRuns.value;
+      } else if (run.sessionId !== null) {
+        const session = await readSession(run.sessionId);
+        if (session.isErr()) return undefined;
+        started = claudeHasReference(session.value, record.point.digest);
+        if (!started) return undefined;
+      } else if (isClaudeModel(run.model)) {
+        return undefined;
+      }
+
+      if (started) {
+        const removed = await keep(saved.remove(record.threadId));
+        return removed.isOk() ? ("started" as const) : undefined;
+      }
+    }
+
     const child = await readPage(record.threadId, OLDEST);
     if (child.isErr() || child.value.turns.length !== 0 || child.value.more)
       return undefined;
@@ -486,6 +520,9 @@ export const createSideChats = ({
         (refusal) => refusal ?? beforeTurn(threadId, requested),
       );
     if (sideChat.stopped) return Promise.resolve("side_chat_stopped");
+    const fixed = fixedBackend(sideChat, threadId, requested);
+    if (fixed !== null)
+      return fixed === "allow" ? null : Promise.resolve(fixed);
     if (sideChat.parent.agent === "Cursor") {
       if (sideChat.ranOnCodex)
         return requested !== undefined &&
@@ -624,6 +661,8 @@ export const createSideChats = ({
           beforeSettings(threadId, requested, effort, checkedReservation),
       );
     if (sideChat.stopped) return "side_chat_stopped";
+    const fixed = fixedBackend(sideChat, threadId, requested);
+    if (fixed !== null) return fixed === "allow" ? null : fixed;
     if (requested === undefined && effort === undefined) return null;
     if (requested === undefined) {
       sideChat.effort = effort;
@@ -673,6 +712,21 @@ export const createSideChats = ({
     }
   };
 
+  const fixedBackend = (
+    sideChat: SideChat,
+    threadId: string,
+    requested: string | undefined,
+  ): Refusal | "allow" | null => {
+    if (sideChat.parent.agent !== "Codex") return null;
+    const run = savedRun(threadId);
+    if (run === undefined) return null;
+    const choice = requested ?? run.model;
+    return isCursorModel(run.model) === isCursorModel(choice) &&
+      isClaudeModel(run.model) === isClaudeModel(choice)
+      ? "allow"
+      : "side_chat_model_fixed";
+  };
+
   const persistChoice = (
     sideChat: SideChat,
   ): Promise<Refusal | null> | null => {
@@ -710,6 +764,24 @@ export const createSideChats = ({
     const restore = sideChat.restore;
     sideChat.restore = null;
     sideChat.initializing = restore();
+  };
+
+  const beforeResume = (
+    threadId: string,
+    requested: string | undefined,
+    effort: string | undefined,
+  ): Promise<Refusal | null> | null => {
+    const sideChat = sideChats.get(threadId);
+    if (sideChat === undefined) return null;
+    startRestore(sideChat);
+    const ready = sideChat.initializing;
+    return Promise.resolve(ready).then(async () => {
+      const currentSide = sideChats.get(threadId);
+      if (currentSide?.stopped) return "side_chat_stopped";
+      if (currentSide === undefined || !isCursorModel(requested)) return null;
+      const selected = await beforeSettings(threadId, requested, effort);
+      return selected === "pass" ? null : selected;
+    });
   };
 
   const reservationRefusal = async (
@@ -755,6 +827,7 @@ export const createSideChats = ({
 
   const cursorChoiceOf = (threadId: string): string | undefined => {
     const sideChat = current(threadId);
+    if (sideChat?.restore != null && claudeBegun(threadId)) return undefined;
     return sideChat?.parent.agent === "Codex" &&
       !sideChat.ranOnCodex &&
       isCursorModel(sideChat.choice)
@@ -762,19 +835,36 @@ export const createSideChats = ({
       : undefined;
   };
 
-  const cursorEffortOf = (threadId: string) => sideChats.get(threadId)?.effort;
+  const cursorEffortOf = (threadId: string) =>
+    claudeBegun(threadId) ? undefined : sideChats.get(threadId)?.effort;
 
   const showsCodex = (threadId: string) =>
-    codexChoiceOf(threadId) !== undefined &&
-    !isCursorModel(codexChoiceOf(threadId));
+    codexChoiceOf(threadId) !== undefined;
 
   const current = (threadId: string) => {
     const sideChat = sideChats.get(threadId);
     if (sideChat === undefined || sideChat.stopped) return sideChat;
+    if (sideChat.restore !== null || sideChat.initializing !== null)
+      return sideChat;
+    if (sideChat.parent.agent === "Codex" && sideChat.saved !== null)
+      return sideChat;
     if (!claudeBegun(threadId)) return sideChat;
     sideChats.delete(threadId);
     if (sideChat.saved !== null) void keep(saved.remove(threadId));
     return undefined;
+  };
+
+  const confirmCursorStarted = async (threadId: string) => {
+    const sideChat = sideChats.get(threadId);
+    if (sideChat === undefined || sideChat.parent.agent !== "Codex")
+      return true;
+    if (sideChat.saved !== null) {
+      const removed = await keep(saved.remove(threadId));
+      if (removed.isErr()) return false;
+    }
+
+    sideChats.delete(threadId);
+    return true;
   };
 
   const runsOnClaude = (threadId: string, model: string | undefined) =>
@@ -898,11 +988,13 @@ export const createSideChats = ({
     release,
     beforeTurn,
     beforeSettings,
+    beforeResume,
     isStopped,
     has: (threadId: string) => sideChats.has(threadId),
     codexChoiceOf,
     cursorChoiceOf,
     cursorEffortOf,
+    confirmCursorStarted,
     showsCodex,
   };
 };
@@ -912,6 +1004,31 @@ const movesAway = (parent: Parent, claude: boolean) =>
 
 const digestReference = (reference: string | null) =>
   createHash("sha256").update(JSON.stringify(reference)).digest("hex");
+
+const claudeHasReference = (
+  messages: readonly unknown[],
+  digest: string | null,
+) => {
+  if (digest === null) return false;
+  const texts = messages.flatMap((entry): string[] => {
+    if (!isObject(entry) || entry.type !== "user" || !isObject(entry.message))
+      return [];
+    const content = entry.message.content;
+    if (typeof content === "string") return [content];
+    return Array.isArray(content)
+      ? content.flatMap((part: unknown) =>
+          isObject(part) &&
+          part.type === "text" &&
+          typeof part.text === "string"
+            ? [part.text]
+            : [],
+        )
+      : [];
+  });
+  return digest === digestReference(null)
+    ? texts.length > 0
+    : texts.some((text) => digestReference(text) === digest);
+};
 
 const matchesThread = (
   thread: Record<string, unknown> | undefined,

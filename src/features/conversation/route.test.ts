@@ -2575,6 +2575,7 @@ const fixtureCursorHistory = (): NonNullable<
       runIds: ["run"],
     }),
   answers: async () => Result.ok(["answer"]),
+  hasRuns: async () => Result.ok(true),
 });
 
 describe("side chats of a Claude thread moved to Codex", () => {
@@ -2905,6 +2906,43 @@ describe("saved side chats of a Claude thread moved to Codex", () => {
 });
 
 describe("side chats of a Codex thread moved to Claude", () => {
+  test.each([{ model: "cursor-model" }, { model: CLAUDE }])(
+    "shows $model on a saved fork and routes an omitted first-turn model",
+    async ({ model }) => {
+      const { router, calls } = setup();
+      await router.fromApp(
+        codexSideChatFork({ ephemeral: false, attachToSource: true, model }),
+      );
+      const response = threadResponse(9, "th-side");
+      const parsed = parse(response);
+      parsed.result.thread.attachedToThreadId = "th-codex";
+      parsed.result.thread.forkedFromId = "th-codex";
+      const opened = parse(await router.fromServer(encode(parsed)));
+      expect(opened.result.model).toBe(model);
+      expect(opened.result.thread.model).toBe(model);
+      await router.fromApp(sideChatTurn({}));
+      expect(calls.map(([name]) => name)).toContain("startTurn");
+    },
+  );
+  test.each([{ model: "gpt-fixture" }, { model: CLAUDE }])(
+    "removes a stale Cursor mode from a fork selecting $model",
+    async ({ model }) => {
+      const { router } = setup();
+      const forwarded = parse(
+        await router.fromApp(
+          codexSideChatFork({
+            model,
+            collaborationMode: {
+              mode: "default",
+              settings: { model: "cursor-model", reasoning_effort: "high" },
+            },
+          }),
+        ),
+      );
+      expect(forwarded.params.collaborationMode).toBeUndefined();
+      expect(forwarded.params.model).toBe(model === CLAUDE ? undefined : model);
+    },
+  );
   test("rechecks an inherited Cursor choice when the model becomes unavailable", async () => {
     let available = true;
     const { router, events } = setup([], {

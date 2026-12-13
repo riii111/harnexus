@@ -717,6 +717,80 @@ describe("createSideChats restoring saved side chats", () => {
     expect(restored.noted.has("th-side")).toBe(false);
   });
 
+  test("recognizes a sent Claude side chat from its saved session reference", async () => {
+    const original = setup({ claudeSides: [] });
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: {
+        threadId: "th-main",
+        digest: original.sideChats.digestReference("parent reference"),
+      },
+      instructions: INSTRUCTIONS,
+      choice: "claude-fixture",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      begun: ["th-side"],
+      savedRun: () => ({
+        state: "idle",
+        cursor: false,
+        sessionId: "child-session",
+        model: "claude-fixture",
+      }),
+      childSession: [prompt("u1", "parent reference")],
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(
+      await restored.sideChats.beforeResume("th-side", undefined, undefined),
+    ).toBeNull();
+    expect(saved.all()).toEqual([]);
+    expect(restored.noted.has("th-side")).toBe(false);
+  });
+
+  test("keeps a saved side chat stopped when its earlier run has unknown outcome", async () => {
+    const saved = await savedWith({
+      threadId: "th-side",
+      parent: "Codex",
+      point: { threadId: "th-main", digest: "digest" },
+      instructions: INSTRUCTIONS,
+      choice: "cursor-model",
+      effort: null,
+      stopped: false,
+    });
+    const restored = setup({
+      saved,
+      claudeSides: [],
+      begun: ["th-side"],
+      savedRun: () => ({
+        state: "outcomeUnknown",
+        cursor: true,
+        sessionId: null,
+        model: "cursor-model",
+      }),
+      threadReads: {
+        "th-side": {
+          id: "th-side",
+          attachedToThreadId: "th-main",
+          forkedFromId: "th-main",
+        },
+      },
+    });
+    expect(
+      await restored.sideChats.beforeResume("th-side", undefined, undefined),
+    ).toBe("side_chat_stopped");
+    expect(saved.all()).toHaveLength(1);
+  });
+
   test("keeps an unread restored parent on Codex without treating it as empty", async () => {
     const saved = await savedWith({
       threadId: "th-side",
@@ -922,6 +996,8 @@ const setup = ({
   onInject = () => {},
   threadReads = {} as Record<string, object>,
   emptyChild = false,
+  savedRun = () => undefined,
+  childSession,
 }: {
   sessions?: Record<string, string>;
   claudeSides?: string[];
@@ -930,6 +1006,8 @@ const setup = ({
   onInject?: () => void;
   threadReads?: Record<string, object>;
   emptyChild?: boolean;
+  savedRun?: Parameters<typeof createSideChats>[0]["savedRun"];
+  childSession?: SessionMessage[];
 } = {}) => {
   const record: SessionMessage[] = [
     prompt("u1", "first question"),
@@ -963,7 +1041,9 @@ const setup = ({
         read: async () => {
           // oxlint-disable-next-line harnexus/no-throw-try-catch -- getSessionMessages rejects when the record cannot be read.
           if (reading.unreadable) throw new Error("unreadable");
-          return [...record];
+          return sessionId === "child-session" && childSession !== undefined
+            ? [...childSession]
+            : [...record];
         },
       }),
     listTurns: async (threadId, request) => {
@@ -995,6 +1075,7 @@ const setup = ({
       restored.push([threadId, thread, source]);
     },
     saved,
+    savedRun,
     log: (event) => logged.push(event),
   });
   return {

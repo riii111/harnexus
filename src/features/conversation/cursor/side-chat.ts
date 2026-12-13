@@ -137,7 +137,12 @@ export const createCursorSideChatHistory = ({
     return Result.ok(answers);
   };
 
-  return { capture, answers };
+  const hasRuns = async (threadId: string) => {
+    const result = await read(threadId);
+    return result.isErr() ? result : Result.ok(result.value.entries.length > 0);
+  };
+
+  return { capture, answers, hasRuns };
 };
 
 const unreadable = () =>

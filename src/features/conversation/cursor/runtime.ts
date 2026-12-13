@@ -53,6 +53,7 @@ type Deps = {
   agents: ReturnType<typeof createCursorAgents>;
   store: ThreadStore;
   sideChatOf?: (threadId: string) => SideChatContext | null;
+  confirmSideChat?: (threadId: string) => Promise<boolean>;
   ownsThread?: (threadId: string) => Promise<boolean>;
   permissionMode?: "default" | "auto";
   links?: {
@@ -74,6 +75,7 @@ export const createCursorRuntime = <Tag extends string>(
     agents,
     store,
     sideChatOf = () => null,
+    confirmSideChat = async () => true,
     send,
     ownsThread = async () => true,
     permissionMode = "auto",
@@ -390,6 +392,16 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       held.steering.setRun(started.value);
+      if (!(await confirmSideChat(turn.threadId))) {
+        stop(held);
+        turn.markOutcomeUnknown();
+        fail(
+          turn,
+          "The Cursor message was sent but its side chat state could not be saved.",
+        );
+        return;
+      }
+
       if (held.abort.signal.aborted) stop(held);
 
       const matched = await agents.hasRun(

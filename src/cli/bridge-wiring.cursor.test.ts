@@ -15,6 +15,7 @@ import { createCursorAgents } from "../infra/cursor/agent.boundary.ts";
 import { cursorSession } from "../infra/cursor/session.ts";
 import { fakeCursorAgent } from "../infra/cursor/testing/fake-agent.ts";
 import { fakeCursor } from "../infra/cursor/testing/fake-cursor.ts";
+import { openSideChatStore, sideChatsPath } from "../infra/side-chat-store.ts";
 import { createMemoryCloudLinks } from "../infra/testing/cloud-links.ts";
 import { openThreadStore } from "../infra/thread-store.ts";
 import { connectClaudeThreads } from "./bridge-wiring.ts";
@@ -27,6 +28,206 @@ afterEach(async () => {
 });
 
 describe("Cursor bridge wiring", () => {
+  test("resumes an unsent saved Cursor side chat with an explicit model", async () => {
+    const request: ServerRequest = async (method, params) => {
+      if (method === "thread/read")
+        return Result.ok({
+          thread: {
+            id: "child",
+            attachedToThreadId: "parent",
+            forkedFromId: "parent",
+          },
+        });
+      if (method === "thread/turns/list")
+        return Result.ok({
+          data:
+            (params as { threadId: string }).threadId === "parent"
+              ? [
+                  {
+                    id: "p1",
+                    status: "completed",
+                    items: [
+                      {
+                        type: "userMessage",
+                        content: [{ type: "text", text: "original parent" }],
+                      },
+                    ],
+                  },
+                ]
+              : [],
+          nextCursor: null,
+        });
+      return Result.ok({});
+    };
+
+    const first = await fixture("default", request);
+    const { dir, sdk, fake } = first;
+    await first.send({
+      id: 50,
+      method: "thread/fork",
+      params: {
+        threadId: "parent",
+        attachToSource: true,
+        model: "cursor-model",
+      },
+    });
+    await first.fromServer({
+      id: 50,
+      result: {
+        thread: {
+          id: "child",
+          attachedToThreadId: "parent",
+          forkedFromId: "parent",
+          cwd: dir,
+          model: "gpt",
+        },
+        cwd: dir,
+        model: "gpt",
+      },
+    });
+    first.close();
+    const second = await fixture("default", request, false, false, {
+      dir,
+      sdk,
+      fake,
+    });
+    try {
+      const forwarded = await second.send({
+        id: 51,
+        method: "thread/resume",
+        params: { threadId: "child", model: "cursor-model" },
+      });
+      expect(JSON.parse(String(forwarded)).params.model).toBeUndefined();
+      const opened = await second.fromServer({
+        id: 51,
+        result: {
+          thread: { id: "child", model: "gpt", cwd: dir },
+          cwd: dir,
+          model: "gpt",
+        },
+      });
+      expect(JSON.parse(opened.toString()).result.model).toBe("cursor-model");
+      await second.send(turn(52, "child", "first"));
+      await until(() => completed(second.sent) === 1);
+      expect(
+        sdk.calls.find((call) => call.operation === "send")?.text,
+      ).toContain("original parent");
+    } finally {
+      second.close();
+    }
+  });
+  test("restores a saved Cursor side chat after its first run and resumes the same agent", async () => {
+    const request: ServerRequest = async (method, params) => {
+      if (method === "thread/read")
+        return Result.ok({
+          thread: {
+            id: "child",
+            attachedToThreadId: "parent",
+            forkedFromId: "parent",
+          },
+        });
+      if (method === "thread/turns/list")
+        return Result.ok({
+          data:
+            (params as { threadId: string }).threadId === "parent"
+              ? [
+                  {
+                    id: "p1",
+                    status: "completed",
+                    items: [
+                      {
+                        type: "userMessage",
+                        content: [{ type: "text", text: "parent question" }],
+                      },
+                      { type: "agentMessage", text: "parent answer" },
+                    ],
+                  },
+                ]
+              : [],
+          nextCursor: null,
+        });
+      return Result.ok({});
+    };
+
+    const first = await fixture("default", request);
+    const { dir, sdk, fake } = first;
+    try {
+      await first.send({
+        id: 40,
+        method: "thread/fork",
+        params: {
+          threadId: "parent",
+          attachToSource: true,
+          model: "cursor-model",
+          developerInstructions: "aside",
+        },
+      });
+      const opened = await first.fromServer({
+        id: 40,
+        result: {
+          thread: {
+            id: "child",
+            attachedToThreadId: "parent",
+            forkedFromId: "parent",
+            cwd: dir,
+            model: "gpt",
+          },
+          cwd: dir,
+          model: "gpt",
+        },
+      });
+      const shown = JSON.parse(opened.toString()).result;
+      expect(shown.model).toBe("cursor-model");
+      expect(shown.thread.model).toBe("cursor-model");
+      const saved = first.sideChatStore.all()[0];
+      if (saved === undefined) return expect.unreachable("saved child missing");
+      await first.send(turn(41, "child", "first", { cwd: dir }));
+      await until(() => completed(first.sent) === 1);
+      await until(() => first.store.get("child")?.runState === "idle");
+      expect(first.sideChatStore.all()).toEqual([]);
+      await first.sideChatStore.save(saved);
+      first.close();
+      const second = await fixture("default", request, false, false, {
+        dir,
+        sdk,
+        fake,
+      });
+      try {
+        await second.send({
+          id: 42,
+          method: "thread/resume",
+          params: { threadId: "child" },
+        });
+        await second.fromServer({
+          id: 42,
+          result: {
+            thread: { id: "child", model: "gpt", cwd: dir },
+            cwd: dir,
+            model: "gpt",
+          },
+        });
+        await second.send(turn(43, "child", "second"));
+        expect(second.sent).not.toContainEqual(
+          expect.objectContaining({ id: 43, error: expect.anything() }),
+        );
+        await until(() => completed(second.sent) === 1);
+        const sends = sdk.calls.filter((call) => call.operation === "send");
+        expect(sends).toHaveLength(2);
+        expect(sends[0]?.text).toContain("parent question");
+        expect(sends[1]?.text).not.toContain("parent question");
+        expect(
+          sdk.calls
+            .filter((call) => call.operation === "resume")
+            .map((call) => call.id),
+        ).toEqual(["local-agent"]);
+        expect(second.sideChatStore.all()).toEqual([]);
+      } finally {
+        second.close();
+      }
+    } finally {
+      first.close();
+    }
+  });
   test("passes a Codex parent's fixed reference only to the first Cursor message", async () => {
     const parentTurns = [
       {
@@ -1588,23 +1789,28 @@ const fixture = async (
   request?: ServerRequest,
   autonomy = false,
   allowClaude = false,
+  reuse?: {
+    dir: string;
+    sdk: ReturnType<typeof fakeCursorAgent>;
+    fake: ReturnType<typeof fakeCursor>;
+  },
 ) => {
-  const dir = await mkdtemp(join(tmpdir(), "cursor-bridge-"));
-  dirs.push(dir);
+  const dir = reuse?.dir ?? (await mkdtemp(join(tmpdir(), "cursor-bridge-")));
+  if (reuse === undefined) dirs.push(dir);
   const skillDir = join(dir, "skills", "demo");
   await mkdir(skillDir, { recursive: true });
   const skillPath = join(skillDir, "SKILL.md");
   await writeFile(skillPath, "Synthetic skill instructions\n");
-  const fake = fakeCursor();
+  const fake = reuse?.fake ?? fakeCursor();
   fake.state.models = [{ id: "model", displayName: "Cursor model" }];
   const session = cursorSession({
     env: { XDG_CONFIG_HOME: dir },
     loadSdk: fake.loadSdk,
   });
-  expect((await session.login(7)).isOk()).toBe(true);
+  if (reuse === undefined) expect((await session.login(7)).isOk()).toBe(true);
   const modelList = await session.models();
   if (modelList.isErr()) return expect.unreachable("catalog missing");
-  const sdk = fakeCursorAgent();
+  const sdk = reuse?.sdk ?? fakeCursorAgent();
   const agents = createCursorAgents({
     stateRoot: join(dir, "cursor"),
     workspaceRef: dir,
@@ -1613,10 +1819,12 @@ const fixture = async (
   const opened = await openThreadStore(join(dir, "threads.json"));
   if (opened.isErr()) return expect.unreachable("store unavailable");
   const store = opened.value;
+  const sideChatStore = (await openSideChatStore(sideChatsPath(dir))).unwrap();
   const sent: object[] = [];
   const catalog = createModelCatalog();
   const threads = connectClaudeThreads({
     store,
+    sideChatStore,
     permissionMode,
     ...(autonomy && { autonomyStatePath: join(dir, "threads.json") }),
     cursor: { session, agents, models: () => modelList.value.models },
@@ -1680,6 +1888,7 @@ const fixture = async (
       threads.router.fromServer(Buffer.from(`${JSON.stringify(message)}\n`)),
     open,
     store,
+    sideChatStore,
     skillPath,
     gateway: threads.callGateway,
     close: threads.closeAll,
