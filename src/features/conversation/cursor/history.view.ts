@@ -12,9 +12,7 @@ import {
 } from "../history/history.view.ts";
 import {
   closeTurnUnchecked,
-  finishTextDelta,
   renderNotice,
-  renderTextDelta,
   renderToolProgress,
   renderTurnStarted,
   type Rendered,
@@ -44,11 +42,12 @@ export const cursorHistory = (
         noteItems(items, rendered.notifications);
       };
 
-      let pendingText = false;
+      let pendingText = "";
+      let damaged = false;
       const finishText = (phase: "commentary" | "final_answer", at: number) => {
-        if (!pendingText) return;
-        collect(finishTextDelta(state, phase, at));
-        pendingText = false;
+        if (pendingText) collect(renderNotice(state, pendingText, phase, at));
+        pendingText = "";
+        damaged = false;
       };
 
       for (const event of events) {
@@ -57,7 +56,7 @@ export const cursorHistory = (
           event.eventType !== "run_stream_event" ||
           !isObject(event.payload)
         ) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
@@ -67,19 +66,19 @@ export const cursorHistory = (
           payload.agentId !== run.agentId ||
           payload.runId !== run.runId
         ) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
         if (payload.type === "done" || payload.type === "result") continue;
         if (payload.type !== "sdk_message" || !isObject(payload.message)) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
         const message = payload.message;
         if (message.agent_id !== run.agentId || message.run_id !== run.runId) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
@@ -113,8 +112,10 @@ export const cursorHistory = (
         }
 
         if (message.type !== "assistant") {
-          if (
-            message.type === "user" ||
+          if (message.type === "user")
+            finishText("commentary", event.createdAt);
+          else if (
+            typeof message.type !== "string" ||
             ![
               "system",
               "usage",
@@ -123,9 +124,9 @@ export const cursorHistory = (
               "request",
               "task",
               "summary",
-            ].includes(String(message.type))
+            ].includes(message.type)
           )
-            finishText("commentary", event.createdAt);
+            damaged = true;
           continue;
         }
 
@@ -134,7 +135,7 @@ export const cursorHistory = (
           message.message.role !== message.type ||
           !Array.isArray(message.message.content)
         ) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
@@ -147,7 +148,7 @@ export const cursorHistory = (
                 (part.type !== "text" || typeof part.text !== "string")),
           )
         ) {
-          finishText("commentary", event.createdAt);
+          damaged = true;
           continue;
         }
 
@@ -158,13 +159,12 @@ export const cursorHistory = (
             typeof part.text === "string",
         );
         const text = texts.map((part: { text: string }) => part.text).join("");
-        if (text) {
-          pendingText = true;
-          collect(renderTextDelta(state, text, event.createdAt));
-        }
+        pendingText += text;
       }
 
       const phase = run.status === "finished" ? "final_answer" : "commentary";
+      if (damaged && run.status === "finished" && run.result)
+        pendingText = run.result;
       if (pendingText) finishText(phase, run.updatedAt);
       else if (run.result)
         collect(renderNotice(state, run.result, phase, run.updatedAt));

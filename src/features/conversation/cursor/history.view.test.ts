@@ -18,26 +18,19 @@ describe("Cursor history", () => {
       createdAt: 1000,
       updatedAt: 2000,
     } as LocalAgentRunDocument;
-    const events = ["a", "bcd", "e", "fg"].map(
-      (text) =>
-        ({
-          runId: "run-a",
-          eventType: "run_stream_event",
-          createdAt: 1100,
-          payload: {
-            schemaVersion: 1,
-            type: "sdk_message",
-            agentId: "agent",
-            runId: "run-a",
-            message: {
-              type: "assistant",
-              agent_id: "agent",
-              run_id: "run-a",
-              message: { role: "assistant", content: [{ type: "text", text }] },
-            },
-          },
-        }) as LocalAgentRunEventDocument,
-    );
+    const events = [
+      sdkEvent({ type: "request", request_id: "request" }),
+      sdkEvent({ type: "status", status: "RUNNING" }),
+      sdkEvent({ type: "thinking", text: "private thought" }),
+      ...["a", "bcd", "e", "fg"].map((text) =>
+        sdkEvent({
+          type: "assistant",
+          message: { role: "assistant", content: [{ type: "text", text }] },
+        }),
+      ),
+      sdkEvent({ type: "usage", usage: {} }),
+      sdkEvent({ type: "status", status: "FINISHED" }),
+    ];
 
     const history = cursorHistory([{ run, events }], {
       threadId: "thread",
@@ -160,8 +153,7 @@ describe("Cursor history", () => {
         .map(({ text, phase }) => ({ text, phase })),
     ).toEqual([
       { text: "before", phase: "commentary" },
-      { text: "after", phase: "commentary" },
-      { text: "end", phase: "final_answer" },
+      { text: "afterend", phase: "final_answer" },
       {
         text: "Cursor input is unavailable; some history or its outcome may also be unavailable.",
         phase: "commentary",
@@ -235,4 +227,103 @@ describe("Cursor history", () => {
     expect(history.turns[0]!.turn.status).toBe("failed");
     expect(history.incomplete).toBe(1);
   });
+
+  test.each([
+    { name: "after the complete answer", fragments: ["abcdefg", null] },
+    { name: "between answer fragments", fragments: ["abcd", null, "fg"] },
+  ])(
+    "uses the saved result once when a malformed event occurs $name",
+    ({ fragments }) => {
+      const run = {
+        runId: "run-a",
+        agentId: "agent",
+        turnNumber: 1,
+        status: "finished",
+        result: "abcdefg",
+        createdAt: 1000,
+        updatedAt: 2000,
+      } as LocalAgentRunDocument;
+      const events = fragments.map(
+        (text) =>
+          ({
+            runId: "run-a",
+            eventType: "run_stream_event",
+            createdAt: 1100,
+            payload: {
+              schemaVersion: 1,
+              type: "sdk_message",
+              agentId: "agent",
+              runId: "run-a",
+              message: {
+                type: "assistant",
+                agent_id: "agent",
+                run_id: "run-a",
+                message:
+                  text === null
+                    ? null
+                    : { role: "assistant", content: [{ type: "text", text }] },
+              },
+            },
+          }) as LocalAgentRunEventDocument,
+      );
+      const history = cursorHistory([{ run, events }], {
+        threadId: "thread",
+        cwd: "/work",
+      });
+      const answers = history.turns[0]!.items.map(({ item }) => item)
+        .filter((item) => item.type === "agentMessage")
+        .filter((item) => !item.text.startsWith("Cursor input"));
+      expect(
+        answers.map((item) => ({ text: item.text, phase: item.phase })),
+      ).toEqual([{ text: "abcdefg", phase: "final_answer" }]);
+    },
+  );
+
+  test("skips an invalid message type without losing the rest of history", () => {
+    const run = {
+      runId: "run-a",
+      agentId: "agent",
+      turnNumber: 1,
+      status: "finished",
+      result: "answer",
+      createdAt: 1000,
+      updatedAt: 2000,
+    } as LocalAgentRunDocument;
+    const event = {
+      runId: "run-a",
+      eventType: "run_stream_event",
+      createdAt: 1100,
+      payload: {
+        schemaVersion: 1,
+        type: "sdk_message",
+        agentId: "agent",
+        runId: "run-a",
+        message: {
+          agent_id: "agent",
+          run_id: "run-a",
+          type: { toString: null },
+        },
+      },
+    } as LocalAgentRunEventDocument;
+    const history = cursorHistory([{ run, events: [event] }], {
+      threadId: "thread",
+      cwd: "/work",
+    });
+    expect(JSON.stringify(history)).toContain("answer");
+    expect(history.incomplete).toBe(1);
+  });
 });
+
+const sdkEvent = (message: object) =>
+  ({
+    runId: "run-a",
+    eventType: "run_stream_event",
+    createdAt: 1100,
+    payload: {
+      schemaVersion: 1,
+      type: "sdk_message",
+      agentId: "agent",
+      runId: "run-a",
+      message: { agent_id: "agent", run_id: "run-a", ...message },
+    },
+  }) as LocalAgentRunEventDocument;
