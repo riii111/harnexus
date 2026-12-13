@@ -19,6 +19,7 @@ import { parseOptions } from "../lib/args.boundary.ts";
 import { loadStatePath } from "../lib/config.ts";
 import { readRegularTextFile } from "../lib/fs.boundary.ts";
 import { EXIT } from "./call-client.ts";
+import { STATE_USAGE } from "./command-usage.ts";
 
 export type StateRun = { code: number; stdout: string; stderr: string };
 
@@ -27,10 +28,6 @@ type Deps = {
   readStdin: () => Promise<string>;
   locks?: LockDeps;
 };
-
-export const STATE_USAGE = `  harnexus state export-cloud-links
-  harnexus state import-cloud-links [--file FILE]
-`;
 
 // Offline operations on the state, run while the app and every bridge are stopped; they start no model and open no socket.
 export const runState = async (

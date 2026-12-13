@@ -1,4 +1,3 @@
-import { lifecycle, origin } from "../infra/autonomy.boundary.ts";
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
@@ -76,6 +75,7 @@ export const runAutonomy = async (
   const path = loadStatePath(deps.env);
   if (path.isErr()) return failed("invalid", path.error.message);
 
+  const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
   const result =
     op === "origin"
       ? origin(path.value, thread)

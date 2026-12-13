@@ -4,9 +4,7 @@ import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
 import { AUTONOMY_USAGE, runAutonomy } from "./autonomy-command.ts";
 import { type ClientAnswer, callV1, EXIT, exitOf } from "./call-client.ts";
-import { runCursor } from "./cursor-command.ts";
-import { OBSERVER_USAGE, runObserver } from "./observer-command.ts";
-import { runState, STATE_USAGE } from "./state-command.ts";
+import { OBSERVER_USAGE, STATE_USAGE } from "./command-usage.ts";
 
 export type CommandRun = { code: number; stdout: string; stderr: string };
 
@@ -35,12 +33,24 @@ export const runHarnexus = async (
   const [command, ...rest] = argv;
   if (command === "-h" || command === "--help")
     return { code: 0, stdout: USAGE, stderr: "" };
-  if (command === "cursor") return runCursor(rest, deps.env);
+  if (command === "cursor") {
+    const { runCursor } = await import("./cursor-command.ts");
+    return runCursor(rest, deps.env);
+  }
+
   if (command === "cloud") return cloud(rest, deps);
   if (command === "call") return call(rest, deps);
   if (command === "autonomy") return runAutonomy(rest, deps);
-  if (command === "observer") return runObserver(rest, deps);
-  if (command === "state") return runState(rest, deps);
+  if (command === "observer") {
+    const { runObserver } = await import("./observer-command.ts");
+    return runObserver(rest, deps);
+  }
+
+  if (command === "state") {
+    const { runState } = await import("./state-command.ts");
+    return runState(rest, deps);
+  }
+
   return usageError("expected a subcommand; see harnexus --help");
 };
 
