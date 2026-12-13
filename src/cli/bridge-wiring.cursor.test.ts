@@ -1680,6 +1680,99 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
+  test.each([
+    { name: "identity", failure: "meFails" as const },
+    { name: "catalog", failure: "modelsFail" as const },
+  ])(
+    "does not open or send when the initial $name lookup fails",
+    async ({ failure }) => {
+      const rig = await fixture();
+      try {
+        await rig.open("thread", 1);
+        rig.fake.state[failure] = true;
+        expect(await rig.send(turn(21, "thread", "request"))).toBeNull();
+        await until(() => completed(rig.sent) === 1);
+        expect(rig.fake.calls.slice(-2).map((call) => call.operation)).toEqual([
+          "me",
+          "models",
+        ]);
+        expect(
+          rig.sdk.calls.filter((call) =>
+            ["create", "resume", "send"].includes(call.operation),
+          ),
+        ).toEqual([]);
+      } finally {
+        rig.close();
+      }
+    },
+  );
+
+  test("does not open or send when the login changes during the catalog lookup", async () => {
+    const rig = await fixture();
+    const release = Promise.withResolvers<void>();
+    try {
+      await rig.open("thread", 1);
+      const entered = Promise.withResolvers<void>();
+      rig.fake.state.beforeModels = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+
+      expect(await rig.send(turn(21, "thread", "request"))).toBeNull();
+      await entered.promise;
+      const session = cursorSession({
+        env: { XDG_CONFIG_HOME: rig.dir },
+        loadSdk: rig.fake.loadSdk,
+      });
+      expect((await session.login(8)).isOk()).toBe(true);
+      release.resolve();
+      await until(() => completed(rig.sent) === 1);
+      expect(
+        rig.sdk.calls.filter((call) =>
+          ["create", "resume", "send"].includes(call.operation),
+        ),
+      ).toEqual([]);
+    } finally {
+      release.resolve();
+      rig.close();
+    }
+  });
+
+  test("does not open or send after interruption during the catalog lookup", async () => {
+    const rig = await fixture();
+    const release = Promise.withResolvers<void>();
+    try {
+      await rig.open("thread", 1);
+      const entered = Promise.withResolvers<void>();
+      rig.fake.state.beforeModels = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+
+      expect(await rig.send(turn(21, "thread", "request"))).toBeNull();
+      await entered.promise;
+      const started = rig.sent.find(
+        (message) => (message as { method?: string }).method === "turn/started",
+      ) as { params: { turn: { id: string } } } | undefined;
+      if (started === undefined) return expect.unreachable("turn not started");
+      await rig.send({
+        id: 22,
+        method: "turn/interrupt",
+        params: { threadId: "thread", turnId: started.params.turn.id },
+      });
+      release.resolve();
+      await until(() => completed(rig.sent) === 1);
+      expect(
+        rig.sdk.calls.filter((call) =>
+          ["create", "resume", "send"].includes(call.operation),
+        ),
+      ).toEqual([]);
+    } finally {
+      release.resolve();
+      rig.close();
+    }
+  });
+
   test("runs two threads while their identity checks and runs overlap", async () => {
     const rig = await fixture();
     try {

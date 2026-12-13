@@ -16,10 +16,7 @@ import {
   cursorModels,
   selectCursorModel,
 } from "../../../infra/cursor/models.ts";
-import {
-  cursorCall,
-  validateCursorModels,
-} from "../../../infra/cursor/sdk.boundary.ts";
+import { validateCursorModels } from "../../../infra/cursor/sdk.boundary.ts";
 import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
 import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
@@ -146,15 +143,13 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const context = await session.withSession(async (value) =>
-        Result.ok(value),
-      );
+      const context = await session.forTurn();
       if (context.isErr()) {
         fail(turn, "Cursor login is unavailable or has changed.");
         return;
       }
 
-      const { api, options, identity } = context.value;
+      const { options, identity, catalog: listed } = context.value;
       const prior = turn.record.cursor;
       if (prior && !sameCursorIdentity(prior, identity)) {
         fail(
@@ -179,7 +174,11 @@ export const createCursorRuntime = <Tag extends string>(
         }
       }
 
-      const listed = await cursorCall(() => api.Cursor.models.list(options));
+      if (listed === null) {
+        fail(turn, "Cursor models are unavailable.");
+        return;
+      }
+
       const catalog = listed.isOk()
         ? validateCursorModels(listed.value)
         : listed;

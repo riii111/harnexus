@@ -148,17 +148,16 @@ export const cursorSession = (deps: Deps) => {
       return Result.ok({ api, options, settings: settings.data });
     });
 
-  const withSession = async <T>(
-    operation: (context: {
-      api: CursorSdk;
-      options: { apiKey: string; teamId?: number };
-      identity: CursorIdentity;
-    }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
-  ) => {
+  const authenticate = async (prefetchModels: boolean) => {
     const initial = await snapshot();
     if (initial.isErr()) return initial;
     const { api, options, settings } = initial.value;
-    const user = await cursorCall(() => api.Cursor.me(options));
+    const [user, catalog] = await Promise.all([
+      cursorCall(() => api.Cursor.me(options)),
+      prefetchModels
+        ? cursorCall(() => api.Cursor.models.list(options))
+        : Promise.resolve(null),
+    ]);
     if (user.isErr()) return user;
     const userId = validateCursorUserId(user.value);
     if (userId.isErr()) return Result.err(userId.error);
@@ -171,9 +170,10 @@ export const cursorSession = (deps: Deps) => {
       checked.value.options.apiKey !== options.apiKey
     )
       return Result.err(cursorFailure("configuration"));
-    return operation({
+    return Result.ok({
       api,
       options,
+      catalog,
       identity: {
         userId: userId.value,
         loginId: settings.loginId,
@@ -181,6 +181,20 @@ export const cursorSession = (deps: Deps) => {
       },
     });
   };
+
+  const withSession = async <T>(
+    operation: (context: {
+      api: CursorSdk;
+      options: { apiKey: string; teamId?: number };
+      identity: CursorIdentity;
+    }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
+  ) => {
+    const context = await authenticate(false);
+    if (context.isErr()) return context;
+    return operation(context.value);
+  };
+
+  const forTurn = () => authenticate(true);
 
   const models = () =>
     withSession(async ({ api, options, identity }) => {
@@ -190,7 +204,7 @@ export const cursorSession = (deps: Deps) => {
       if (checked.isErr()) return Result.err(checked.error);
       return Result.ok({ identity, models: cursorModels(checked.value) });
     });
-  return { login, logout, models, withSession };
+  return { login, logout, models, withSession, forTurn };
 };
 
 export const inspectCursorLogin = async (deps: Pick<Deps, "env" | "home">) => {

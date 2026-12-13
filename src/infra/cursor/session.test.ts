@@ -27,6 +27,65 @@ const fixture = async (env: Record<string, string> = {}) => {
 };
 
 describe("cursorSession", () => {
+  test.each([
+    { name: "identity first", first: "me" as const },
+    { name: "catalog first", first: "models" as const },
+  ])("waits for both concurrent turn checks with $name", async ({ first }) => {
+    const { session, fake } = await fixture();
+    expect((await session.login(7)).isOk()).toBe(true);
+    const me = Promise.withResolvers<void>();
+    const models = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let count = 0;
+    const wait = async (gate: Promise<void>) => {
+      if (++count === 2) entered.resolve();
+      await gate;
+    };
+
+    fake.state.beforeMe = () => wait(me.promise);
+    fake.state.beforeModels = () => wait(models.promise);
+    let finished = false;
+    const pending = session.forTurn().then((result) => {
+      finished = true;
+      return result;
+    });
+    const overlapped = await Promise.race([
+      entered.promise.then(() => true),
+      Bun.sleep(2000).then(() => false),
+    ]);
+    (first === "me" ? me : models).resolve();
+    await Bun.sleep(10);
+    expect(finished).toBe(false);
+    me.resolve();
+    models.resolve();
+    const result = await pending;
+    expect(overlapped).toBe(true);
+    expect(result.isOk() && result.value.identity.teamId).toBe(7);
+    expect(result.isOk() && result.value.catalog?.isOk()).toBe(true);
+    expect(fake.calls.slice(1)).toEqual([
+      { operation: "me", apiKey: fake.state.key, teamId: 7 },
+      { operation: "models", apiKey: fake.state.key, teamId: 7 },
+    ]);
+  });
+
+  test("rejects a turn when the login changes during concurrent checks", async () => {
+    const { session, fake } = await fixture();
+    expect((await session.login(1)).isOk()).toBe(true);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fake.state.beforeModels = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+
+    const pending = session.forTurn();
+    await entered.promise;
+    expect((await session.login(2)).isOk()).toBe(true);
+    release.resolve();
+    const result = await pending;
+    expect(result.isErr() && result.error.kind).toBe("configuration");
+  });
+
   test("allows concurrent identity checks and operations under the same login", async () => {
     const { session, fake } = await fixture();
     expect((await session.login(1)).isOk()).toBe(true);
