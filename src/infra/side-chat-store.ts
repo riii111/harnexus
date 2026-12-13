@@ -16,6 +16,8 @@ import { createSerialQueue } from "../lib/serial-queue.ts";
 // A saved side chat of a Claude thread that no agent has taken a message in yet, with what its first message needs after a restart. point is where the main conversation stood when the side chat opened: null when it held none yet, and "unread" when that could not be read.
 export type SavedSideChat = z.infer<typeof SAVED>;
 
+export const SIDE_CHAT_RESERVATION_PREFIX = "harnexus-cursor-reservation:";
+
 const NAME = z.string().min(1);
 
 const POINT = z.strictObject({
@@ -25,7 +27,7 @@ const POINT = z.strictObject({
   cwd: NAME,
 });
 
-const SAVED = z.strictObject({
+const CLAUDE_SAVED = z.strictObject({
   threadId: NAME,
   // The model and directory of the Claude thread the side chat runs as until a message goes to Codex; null for one opened on Codex.
   claude: z.strictObject({ model: NAME, cwd: NAME }).nullable(),
@@ -36,6 +38,28 @@ const SAVED = z.strictObject({
   // A hand-over that may have written the main conversation; such a side chat takes no more messages.
   stopped: z.boolean(),
 });
+
+const CURSOR_SAVED = z.strictObject({
+  threadId: NAME,
+  parent: z.literal("Cursor"),
+  point: z.strictObject({
+    threadId: NAME,
+    cwd: NAME,
+    model: NAME,
+    identity: z.strictObject({
+      loginId: NAME,
+      userId: z.number().int().positive().safe().nullable(),
+      teamId: z.number().int().positive().safe().nullable(),
+    }),
+    agentId: NAME.nullable(),
+    runIds: z.array(NAME),
+  }),
+  instructions: z.string().nullable(),
+  choice: NAME.nullable(),
+  stopped: z.boolean(),
+});
+
+const SAVED = z.union([CLAUDE_SAVED, CURSOR_SAVED]);
 
 export type SideChatStore = {
   // The side chats the folder held when it was opened; one whose file cannot be read is listed as a stopped side chat.
@@ -103,8 +127,15 @@ export const unsavedSideChats = (): SideChatStore => {
   };
 
   return {
-    all: () => [...records.values()],
-    usable: true,
+    all: () =>
+      [...records.values()].filter(
+        ({ threadId }) => !threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      ),
+    get usable() {
+      return ![...records.keys()].some((id) =>
+        id.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      );
+    },
     save: (saved) => change((current) => current.set(saved.threadId, saved)),
     remove: (threadId) => change((current) => current.delete(threadId)),
   };
@@ -126,8 +157,15 @@ const createFileStore = (
   const queue = createSerialQueue();
 
   return {
-    all: () => [...records.values()],
-    usable: true,
+    all: () =>
+      [...records.values()].filter(
+        ({ threadId }) => !threadId.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      ),
+    get usable() {
+      return ![...records.keys()].some((id) =>
+        id.startsWith(SIDE_CHAT_RESERVATION_PREFIX),
+      );
+    },
     save: (saved) =>
       queue.run(saved.threadId, async () => {
         const made = await prepareDirectory(folder);
