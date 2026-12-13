@@ -15,18 +15,21 @@ import {
   writeFileAtomic,
 } from "../../lib/fs.boundary.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
+import { createSerialQueue } from "../../lib/serial-queue.ts";
 import { acquireLock } from "../state-locks.ts";
 import type { CursorIdentity } from "./identity.ts";
 import { cursorModels } from "./models.ts";
 import {
   cursorCall,
   cursorFailure,
+  type CursorFailure,
   type CursorSdk,
   loadCursorSdk,
   validateCursorModels,
   validateCursorUserId,
 } from "./sdk.boundary.ts";
 
+const LOCK_WAIT_MS = 10000;
 const SETTINGS = z.strictObject({
   version: z.literal(1),
   loginId: z.uuid(),
@@ -47,12 +50,17 @@ export const cursorSession = (deps: Deps) => {
   const authPath = join(dir, "cursor-auth.json");
   const sdk = deps.loadSdk ?? loadCursorSdk;
 
+  const snapshots = createSerialQueue();
   const locked = async <T>(
-    operation: () => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
+    operation: () => Promise<Result<T, CursorFailure>>,
+    deadline?: number,
   ) => {
     const made = await prepareDirectory(dir);
     if (made.isErr()) return Result.err(cursorFailure("storage"));
-    const lock = await acquireLock(join(dir, "cursor.lock"), 10000);
+    const remaining =
+      deadline === undefined ? LOCK_WAIT_MS : deadline - performance.now();
+    if (remaining <= 0) return Result.err(cursorFailure("storage"));
+    const lock = await acquireLock(join(dir, "cursor.lock"), remaining);
     if (lock.isErr()) return Result.err(cursorFailure("storage"));
     try {
       return await operation();
@@ -125,39 +133,60 @@ export const cursorSession = (deps: Deps) => {
         : Result.ok();
     });
 
-  const snapshot = () =>
-    locked(async () => {
-      if (!safeEnvironment(deps.env))
-        return Result.err(cursorFailure("configuration"));
-      const read = await readTextFileIfExists(settingsPath);
-      if (read.isErr()) return Result.err(cursorFailure("storage"));
-      if (read.value === null) return Result.err(cursorFailure("logged_out"));
-      const settings = SETTINGS.safeParse(parseJson(read.value).unwrapOr(null));
-      if (!settings.success) return Result.err(cursorFailure("configuration"));
-      const loaded = await load();
-      if (loaded.isErr()) return loaded;
-      const { api, store } = loaded.value;
-      const current = await credentialsFor(api, store, settings.data);
-      if (current.isErr()) return current;
-      const options = {
-        apiKey: current.value.apiKey,
-        ...(settings.data.teamId !== null
-          ? { teamId: settings.data.teamId }
-          : {}),
-      };
-      return Result.ok({ api, options, settings: settings.data });
+  const snapshot = () => {
+    // Competing checks in this bridge would otherwise poll the same file lock every 20 ms.
+    const deadline = performance.now() + LOCK_WAIT_MS;
+    const timeout = Promise.withResolvers<Result<never, CursorFailure>>();
+    const timer = setTimeout(
+      () => timeout.resolve(Result.err(cursorFailure("storage"))),
+      LOCK_WAIT_MS,
+    );
+    const queued = snapshots.run(dir, async () => {
+      clearTimeout(timer);
+      if (performance.now() >= deadline)
+        return Result.err(cursorFailure("storage"));
+      return locked(readSnapshot, deadline);
     });
+    return Promise.race([queued, timeout.promise]);
+  };
 
-  const authenticate = async (prefetchModels: boolean) => {
+  const readSnapshot = async () => {
+    if (!safeEnvironment(deps.env))
+      return Result.err(cursorFailure("configuration"));
+    const read = await readTextFileIfExists(settingsPath);
+    if (read.isErr()) return Result.err(cursorFailure("storage"));
+    if (read.value === null) return Result.err(cursorFailure("logged_out"));
+    const settings = SETTINGS.safeParse(parseJson(read.value).unwrapOr(null));
+    if (!settings.success) return Result.err(cursorFailure("configuration"));
+    const loaded = await load();
+    if (loaded.isErr()) return loaded;
+    const { api, store } = loaded.value;
+    const current = await credentialsFor(api, store, settings.data);
+    if (current.isErr()) return current;
+    const options = {
+      apiKey: current.value.apiKey,
+      ...(settings.data.teamId !== null
+        ? { teamId: settings.data.teamId }
+        : {}),
+    };
+    return Result.ok({ api, options, settings: settings.data });
+  };
+
+  const authenticate = async (
+    prefetchModels: boolean,
+    prepare?: () => void,
+  ) => {
     const initial = await snapshot();
     if (initial.isErr()) return initial;
     const { api, options, settings } = initial.value;
-    const [user, catalog] = await Promise.all([
+    const lookups = Promise.all([
       cursorCall(() => api.Cursor.me(options)),
       prefetchModels
         ? cursorCall(() => api.Cursor.models.list(options))
         : Promise.resolve(null),
     ]);
+    prepare?.();
+    const [user, catalog] = await lookups;
     if (user.isErr()) return user;
     const userId = validateCursorUserId(user.value);
     if (userId.isErr()) return Result.err(userId.error);
@@ -187,14 +216,14 @@ export const cursorSession = (deps: Deps) => {
       api: CursorSdk;
       options: { apiKey: string; teamId?: number };
       identity: CursorIdentity;
-    }) => Promise<Result<T, ReturnType<typeof cursorFailure>>>,
+    }) => Promise<Result<T, CursorFailure>>,
   ) => {
     const context = await authenticate(false);
     if (context.isErr()) return context;
     return operation(context.value);
   };
 
-  const forTurn = () => authenticate(true);
+  const forTurn = (prepare?: () => void) => authenticate(true, prepare);
 
   const models = () =>
     withSession(async ({ api, options, identity }) => {

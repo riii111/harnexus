@@ -143,7 +143,7 @@ export const createCursorRuntime = <Tag extends string>(
         return;
       }
 
-      const context = await session.forTurn();
+      const context = await session.forTurn(agents.preloadModules);
       if (context.isErr()) {
         fail(turn, "Cursor login is unavailable or has changed.");
         return;
@@ -307,6 +307,7 @@ export const createCursorRuntime = <Tag extends string>(
         const history = await agents.history(
           prior.agentId,
           turn.record.worktree,
+          "runs",
         );
         if (history.isErr()) {
           fail(turn, "The Cursor conversation history could not be verified.");

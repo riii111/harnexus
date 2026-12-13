@@ -181,6 +181,46 @@ describe("createCursorAgents", () => {
     expect(calls).toHaveLength(6);
   });
 
+  test("checks ownership across run pages without reading side chat events", async () => {
+    let foreign = false;
+    let events = 0;
+    const store = {
+      agents: { get: async () => ({ agentId: "agent", cwd: "/work" }) },
+      runs: {
+        list: async ({ filter }: { filter: { cursor?: string } }) =>
+          filter.cursor
+            ? {
+                items: [
+                  { agentId: foreign ? "other" : "agent", runId: "second" },
+                ],
+              }
+            : {
+                items: [{ agentId: "agent", runId: "first" }],
+                nextCursor: "next",
+              },
+      },
+      runEvents: {
+        list: async () => {
+          events++;
+          return { items: [] };
+        },
+      },
+    } as unknown as LocalAgentStore & { dispose(): Promise<void> };
+    const agents = createCursorAgents({
+      stateRoot: "/state",
+      workspaceRef: "/state",
+      load: async () => Result.ok({ store, Agent: {} as never }),
+    });
+    const read = await agents.history("agent", "/work", "runs");
+    expect(read.isOk() && read.value.map(({ run }) => run.runId)).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(events).toBe(0);
+    foreign = true;
+    expect((await agents.history("agent", "/work", "runs")).isErr()).toBe(true);
+  });
+
   test("reads stable run and event IDs from the official local SQLite store without authentication", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cursor-history-store-"));
     const store = await SqliteLocalAgentStore.open({
