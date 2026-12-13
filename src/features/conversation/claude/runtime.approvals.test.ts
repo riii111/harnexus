@@ -362,6 +362,21 @@ describe("tool approval that must default to no", () => {
 });
 
 describe("permission mode", () => {
+  test("requests effort while the mode is pending but waits for the mode to take effect before sending", async () => {
+    const mode = createGate();
+    const claude = fakeClaude(SUBSCRIPTION, {
+      permissionModeAnswered: mode.promise,
+    });
+    const { turns } = await harness([claude]);
+
+    turns.startTurn(turnStart(10, "hello"), undefined);
+    await until(() => claude.efforts().length === 1);
+
+    expect(claude.prompted()).toBe(false);
+    mode.open();
+    expect(await firstPrompt(claude.prompt())).toBe("hello");
+  });
+
   test("uses manual approvals when explicitly configured", async () => {
     const claude = fakeClaude(SUBSCRIPTION);
     const { turns } = await harness([claude], { permissionMode: "default" });

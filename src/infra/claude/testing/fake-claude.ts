@@ -19,6 +19,7 @@ export const fakeClaude = (
   {
     interruptError,
     permissionModeError,
+    permissionModeAnswered,
     effortError,
     interruptAnswered,
     accountAnswered,
@@ -30,6 +31,7 @@ export const fakeClaude = (
   }: {
     interruptError?: Error;
     permissionModeError?: Error;
+    permissionModeAnswered?: Promise<void>;
     effortError?: Error;
     // Holds the interrupt receipt back, as the CLI may send it after the turn's result.
     interruptAnswered?: Promise<void>;
@@ -84,6 +86,7 @@ export const fakeClaude = (
     setPermissionMode: async (mode) => {
       // oxlint-disable-next-line harnexus/no-throw-try-catch -- fakes the Claude SDK, which reports failures by throwing.
       if (permissionModeError !== undefined) throw permissionModeError;
+      await permissionModeAnswered;
       modes.push(mode);
     },
     applyFlagSettings: async (settings) => {

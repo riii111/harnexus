@@ -524,25 +524,22 @@ export const createClaudeRuntime = ({
     const sessionStartMs = reused ? null : now() - sessionAskedAt;
     turn.useLink(slot.value.link);
     // Claude leaves plan mode when a plan is approved, so the mode the app asks for is set again on every turn.
-    const mode = await slot.value.session.setPermissionMode(
+    const settingMode = slot.value.session.setPermissionMode(
       input.permissionMode === "plan" ? "plan" : permissionMode,
     );
-    if (mode.isErr()) {
+    // The session flag only sets effort, so it can be requested while the mode is pending.
+    const effort = effortRule(model, input.effort);
+    const settingEffort =
+      effort === null ? Result.ok() : slot.value.session.setEffort(effort);
+    const mode = await settingMode;
+    const configured = mode.isErr() ? mode : await settingEffort;
+    if (configured.isErr()) {
       slots.drop(threadId, slot.value);
-      turn.fail(mode.error);
+      turn.fail(configured.error);
       return;
     }
 
-    // Set on every turn, even with none picked, so Claude runs at the level the app shows rather than at project settings, and a restarted session gets it again.
-    const effort = effortRule(model, input.effort);
     if (effort !== null) {
-      const applied = await slot.value.session.setEffort(effort);
-      if (applied.isErr()) {
-        slots.drop(threadId, slot.value);
-        turn.fail(applied.error);
-        return;
-      }
-
       log({ event: "claude_turn", step: "effort_applied", effort });
     }
 
