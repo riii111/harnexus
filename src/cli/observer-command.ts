@@ -15,10 +15,8 @@ import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
 import { EXIT, exitOf } from "./call-client.ts";
+import { OBSERVER_USAGE } from "./command-usage.ts";
 import type { CommandRun } from "./harnexus-command.ts";
-
-export const OBSERVER_USAGE =
-  "  harnexus observer enable|disable|status|probe\n  harnexus observer register|unregister|parents NAME\n  harnexus observer event NAME < JSON\n";
 
 const PROBE_TIMEOUT_MS = 10_000;
 // Longer than the bridge's longest send, including loading the parent again, so the bridge answers first.

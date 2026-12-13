@@ -67,6 +67,52 @@ test("feedback includes messages from both sides of log rotation", async () => {
   );
 });
 
+describe("harnexus autonomy", () => {
+  test("forwards an event once without loading local state schemas", async () => {
+    const preload = join(dir, "no-schemas.ts");
+    await writeFile(
+      preload,
+      `
+      Bun.plugin({
+        name: "reject schema loading",
+        setup(builder) {
+          builder.onLoad({ filter: /node_modules[/]zod[/]/ }, () => process.exit(77));
+        },
+      });
+    `,
+    );
+    const received = await fakeBridge((line) =>
+      JSON.stringify(
+        isQuery(line)
+          ? { version: 1, outcome: "done", operations: ["autonomy_event"] }
+          : { version: 1, outcome: "done" },
+      ),
+    );
+    const input = {
+      threadId: "parent",
+      generation: "g",
+      eventId: "e",
+      prompt: "ready",
+    };
+
+    const run = await harnexus(["autonomy", "event"], {
+      preload,
+      stdin: JSON.stringify(input),
+    });
+
+    expect(run.code).toBe(0);
+    expect(received).toEqual([
+      { version: 1, query: "capabilities" },
+      {
+        version: 1,
+        threadId: CALLER,
+        tool: "autonomy_event",
+        arguments: input,
+      },
+    ]);
+  });
+});
+
 describe("harnexus call", () => {
   test("asks for protocol 1 first, then sends the call with the caller's thread", async () => {
     const received = await fakeBridge((line) =>
