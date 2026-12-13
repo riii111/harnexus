@@ -20,6 +20,36 @@ const models = [
 ];
 
 describe("withCursorModels", () => {
+  test("labels Cursor names once while preserving IDs and other providers", () => {
+    const result = withCursorModels(
+      { data: [{ id: "claude-sonnet", displayName: "Claude Sonnet 5.5" }] },
+      [
+        { ...models[0]!, displayName: "Claude Sonnet 5.5" },
+        { ...models[0]!, id: "cursor-grok", displayName: "Grok 4.7" },
+        { ...models[0]!, id: "cursor-composer", displayName: "Composer 2.5" },
+        { ...models[0]!, id: "cursor-cost", displayName: "Auto (Cost)" },
+        { ...models[0]!, id: "cursor-marked", displayName: "Already (Cursor)" },
+      ],
+    );
+
+    expect(
+      (
+        result.data as { id: string; model?: string; displayName: string }[]
+      ).map(({ id, model, displayName }) => [id, model, displayName]),
+    ).toEqual([
+      ["claude-sonnet", undefined, "Claude Sonnet 5.5"],
+      [
+        "cursor-claude-sonnet",
+        "cursor-claude-sonnet",
+        "Claude Sonnet 5.5 (Cursor)",
+      ],
+      ["cursor-grok", "cursor-grok", "Grok 4.7 (Cursor)"],
+      ["cursor-composer", "cursor-composer", "Composer 2.5 (Cursor)"],
+      ["cursor-cost", "cursor-cost", "Auto (Cost) (Cursor)"],
+      ["cursor-marked", "cursor-marked", "Already (Cursor)"],
+    ]);
+  });
+
   test("adds text-only Cursor entries only on the last page", () => {
     const first = { data: [{ id: "claude-sonnet" }], nextCursor: "next" };
     expect(withCursorModels(first, models)).toBe(first);

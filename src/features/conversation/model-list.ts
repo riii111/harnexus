@@ -54,7 +54,9 @@ export const withCursorModels = (
     .map((model) => ({
       id: model.id,
       model: model.id,
-      displayName: model.displayName,
+      displayName: model.displayName.endsWith(" (Cursor)")
+        ? model.displayName
+        : `${model.displayName} (Cursor)`,
       description: "Cursor",
       upgrade: null,
       upgradeInfo: null,
