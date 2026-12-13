@@ -45,14 +45,20 @@ describe("cursorSession", () => {
     fake.state.beforeMe = () => wait(me.promise);
     fake.state.beforeModels = () => wait(models.promise);
     let finished = false;
-    const pending = session.forTurn().then((result) => {
-      finished = true;
-      return result;
-    });
+    let prepared = false;
+    const pending = session
+      .forTurn(() => {
+        prepared = true;
+      })
+      .then((result) => {
+        finished = true;
+        return result;
+      });
     const overlapped = await Promise.race([
       entered.promise.then(() => true),
       Bun.sleep(2000).then(() => false),
     ]);
+    expect(prepared).toBe(true);
     (first === "me" ? me : models).resolve();
     await Bun.sleep(10);
     expect(finished).toBe(false);

@@ -45,14 +45,22 @@ type OpenOptions = {
 export const createCursorAgents = ({
   stateRoot,
   workspaceRef,
-  load = loadBackend,
+  load,
 }: {
   stateRoot: string;
   workspaceRef: string;
   load?: Loader;
 }) => {
   let backend: Promise<Result<Backend, CursorFailure>> | null = null;
-  const getBackend = () => (backend ??= load(stateRoot, workspaceRef));
+  let modules: ReturnType<typeof loadModules> | undefined;
+  const preloadModules = () => {
+    if (load === undefined && backend === null) modules ??= loadModules();
+  };
+
+  const getBackend = () =>
+    (backend ??= load
+      ? load(stateRoot, workspaceRef)
+      : loadBackend(stateRoot, workspaceRef, modules ?? loadModules()));
   const open = async ({
     credentials,
     model,
@@ -162,7 +170,11 @@ export const createCursorAgents = ({
     });
   };
 
-  const history = async (agentId: string, cwd: string) => {
+  const history = async (
+    agentId: string,
+    cwd: string,
+    detail: "runs" | "events" = "events",
+  ) => {
     if (!agentId || agentId.startsWith("bc-"))
       return Result.err(cursorFailure("configuration"));
     const loaded = await getBackend();
@@ -184,6 +196,11 @@ export const createCursorAgents = ({
           if (run.agentId !== agentId || !run.runId || seen.has(run.runId))
             throw new Error("Cursor run ownership does not match");
           seen.add(run.runId);
+          if (detail === "runs") {
+            runs.push({ run, events: [] });
+            continue;
+          }
+
           const events = [];
           const offsets = new Set<string>();
           let afterOffset: string | undefined;
@@ -214,17 +231,31 @@ export const createCursorAgents = ({
     });
   };
 
-  return { open, ownsAgent, canResume, hasRun, history, dispose };
+  return {
+    preloadModules,
+    open,
+    ownsAgent,
+    canResume,
+    hasRun,
+    history,
+    dispose,
+  };
 };
 
-const loadBackend: Loader = async (stateRoot, workspaceRef) => {
-  const modules = await cursorCall(async () => {
+const loadModules = () =>
+  cursorCall(async () => {
     const [sdk, sqlite] = await Promise.all([
       import("@cursor/sdk"),
       import("@cursor/sdk/sqlite"),
     ]);
     return { sdk, sqlite };
   });
+const loadBackend = async (
+  stateRoot: string,
+  workspaceRef: string,
+  loading: ReturnType<typeof loadModules>,
+) => {
+  const modules = await loading;
   if (modules.isErr()) return modules;
   const store = await cursorCall(() =>
     modules.value.sqlite.SqliteLocalAgentStore.open({

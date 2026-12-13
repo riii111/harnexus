@@ -67,7 +67,7 @@ export const createCursorSideChatHistory = ({
     const entries =
       link === undefined || expected?.agentId === null
         ? Result.ok([])
-        : await agents.history(link.agentId, thread.cwd);
+        : await agents.history(link.agentId, thread.cwd, "runs");
     if (entries.isErr()) return Result.err(unreadable());
     const final = await session.withSession(async ({ identity }) =>
       Result.ok(identity),
