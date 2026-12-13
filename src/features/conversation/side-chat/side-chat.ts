@@ -307,8 +307,13 @@ export const createSideChats = ({
           sideChat.restore = () =>
             restoreCodex(record).then((parent) => {
               if (parent === undefined) sideChat.stopped = true;
-              else if (parent === "started") sideChats.delete(record.threadId);
-              else {
+              else if (parent === "started") {
+                noteSideChat(record.threadId, {
+                  instructions: record.instructions,
+                  reference: null,
+                });
+                sideChats.delete(record.threadId);
+              } else {
                 sideChat.parent = parent;
                 noteSideChat(record.threadId, {
                   instructions: record.instructions,
@@ -416,10 +421,12 @@ export const createSideChats = ({
       }
 
       if (started) {
-        const removed = await keep(saved.remove(record.threadId));
-        return removed.isOk() ? ("started" as const) : undefined;
+        const written = await keep(saved.save({ ...record, started: true }));
+        return written.isOk() ? ("started" as const) : undefined;
       }
     }
+
+    if (record.started === true) return undefined;
 
     const child = await readPage(record.threadId, OLDEST);
     if (child.isErr() || child.value.turns.length !== 0 || child.value.more)
@@ -486,7 +493,9 @@ export const createSideChats = ({
     if (ended !== "deleted") return;
     const sideChat = sideChats.get(threadId);
     if (sideChat !== undefined) sideChat.stopped = true;
-    const record = sideChat?.saved;
+    const record =
+      sideChat?.saved ??
+      saved.all().find((record) => record.threadId === threadId);
     sideChats.delete(threadId);
     if (record != null) void keep(saved.remove(threadId));
   };
@@ -778,7 +787,7 @@ export const createSideChats = ({
     return Promise.resolve(ready).then(async () => {
       const currentSide = sideChats.get(threadId);
       if (currentSide?.stopped) return "side_chat_stopped";
-      if (currentSide === undefined || !isCursorModel(requested)) return null;
+      if (currentSide === undefined || requested === undefined) return null;
       const selected = await beforeSettings(threadId, requested, effort);
       return selected === "pass" ? null : selected;
     });
@@ -835,6 +844,16 @@ export const createSideChats = ({
       : undefined;
   };
 
+  const bridgeChoiceOf = (threadId: string): string | undefined => {
+    const sideChat = current(threadId);
+    if (claudeBegun(threadId)) return undefined;
+    return sideChat?.parent.agent === "Codex" &&
+      !sideChat.ranOnCodex &&
+      (isCursorModel(sideChat.choice) || isClaudeModel(sideChat.choice))
+      ? sideChat.choice
+      : undefined;
+  };
+
   const cursorEffortOf = (threadId: string) =>
     claudeBegun(threadId) ? undefined : sideChats.get(threadId)?.effort;
 
@@ -859,8 +878,10 @@ export const createSideChats = ({
     if (sideChat === undefined || sideChat.parent.agent !== "Codex")
       return true;
     if (sideChat.saved !== null) {
-      const removed = await keep(saved.remove(threadId));
-      if (removed.isErr()) return false;
+      const record = sideChat.saved;
+      if (!("parent" in record) || record.parent !== "Codex") return false;
+      const written = await keep(saved.save({ ...record, started: true }));
+      if (written.isErr()) return false;
     }
 
     sideChats.delete(threadId);
@@ -993,6 +1014,7 @@ export const createSideChats = ({
     has: (threadId: string) => sideChats.has(threadId),
     codexChoiceOf,
     cursorChoiceOf,
+    bridgeChoiceOf,
     cursorEffortOf,
     confirmCursorStarted,
     showsCodex,

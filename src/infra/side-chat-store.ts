@@ -66,6 +66,7 @@ const CODEX_SAVED = z.strictObject({
   instructions: z.string().nullable(),
   choice: NAME.nullable(),
   effort: NAME.nullable(),
+  started: z.boolean().optional(),
   stopped: z.boolean(),
 });
 

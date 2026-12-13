@@ -232,7 +232,7 @@ export const createRouter = ({
         method === "thread/settings/update" ||
         method === "thread/resume") &&
       typeof params.threadId === "string"
-        ? sideChats.cursorChoiceOf(params.threadId)
+        ? sideChats.bridgeChoiceOf(params.threadId)
         : undefined);
     if (
       isRefusedMethod(method) &&
@@ -385,11 +385,11 @@ export const createRouter = ({
   const routeTurnStart = (call: AppCall) => {
     const chosen =
       typeof call.request.params.threadId === "string"
-        ? sideChats.cursorChoiceOf(call.request.params.threadId)
+        ? sideChats.bridgeChoiceOf(call.request.params.threadId)
         : undefined;
     const effort =
       typeof call.request.params.threadId === "string" &&
-      isCursorModel(requestedModel(call.request.params) ?? chosen)
+      isBridgeModel(requestedModel(call.request.params) ?? chosen)
         ? sideChats.cursorEffortOf(call.request.params.threadId)
         : undefined;
     const request =
@@ -537,6 +537,8 @@ export const createRouter = ({
         threadId === undefined ? undefined : threads.threadOf(threadId);
       const cursorChoice =
         threadId === undefined ? undefined : sideChats.cursorChoiceOf(threadId);
+      const bridgeChoice =
+        threadId === undefined ? undefined : sideChats.bridgeChoiceOf(threadId);
       if (
         method === "thread/resume" &&
         known === undefined &&
@@ -580,8 +582,8 @@ export const createRouter = ({
           createdByStart: method === "thread/start",
           createdModel: created
             ? String(model)
-            : known === undefined && cursorChoice !== undefined
-              ? cursorChoice
+            : known === undefined && bridgeChoice !== undefined
+              ? bridgeChoice
               : null,
           history:
             reopened && chosen === undefined ? history.load(threadId) : null,

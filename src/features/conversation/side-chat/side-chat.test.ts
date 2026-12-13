@@ -753,8 +753,11 @@ describe("createSideChats restoring saved side chats", () => {
     expect(
       await restored.sideChats.beforeResume("th-side", undefined, undefined),
     ).toBeNull();
-    expect(saved.all()).toEqual([]);
-    expect(restored.noted.has("th-side")).toBe(false);
+    expect(saved.all()[0]).toMatchObject({ started: true });
+    expect(restored.noted.get("th-side")).toEqual({
+      instructions: INSTRUCTIONS,
+      reference: null,
+    });
   });
 
   test("keeps a saved side chat stopped when its earlier run has unknown outcome", async () => {
