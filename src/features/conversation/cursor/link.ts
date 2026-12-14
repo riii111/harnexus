@@ -1,7 +1,6 @@
 import type { SDKCustomTool, SDKJsonValue } from "@cursor/sdk";
 import { z } from "zod";
 
-import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { createCodexLink } from "../../link/codex-link.ts";
 
 const THREAD_TOOLS = [
@@ -38,17 +37,15 @@ export const cursorLink = ({
   mode,
   link,
   call,
-  approve,
+  isOpen,
+  turnSignal,
 }: {
   threadId: string;
   mode: "plan" | "default";
   link: ReturnType<typeof createCodexLink>;
   call: (line: string) => Promise<string>;
-  approve: (
-    name: string,
-    args: Record<string, SDKJsonValue>,
-    signal?: AbortSignal,
-  ) => Promise<boolean>;
+  isOpen: () => boolean;
+  turnSignal: AbortSignal;
 }) => {
   let stopped = false;
   if (mode === "plan") link.stopWrites();
@@ -57,26 +54,11 @@ export const cursorLink = ({
     args: Record<string, SDKJsonValue>,
     signal?: AbortSignal,
   ) => {
-    if (stopped || signal?.aborted)
-      return JSON.stringify({
-        outcome: "not_sent",
-        message: "The turn has ended.",
-      });
-    if (WRITE_TOOLS.has(name)) {
-      const approval = approve(name, args, signal);
-      const allowed =
-        signal === undefined
-          ? await approval
-          : await waitForAbort(approval, signal);
-
-      if (allowed === ABORTED || !allowed)
-        return JSON.stringify({
-          outcome: "not_sent",
-          message: "The operation was not approved.",
-        });
-    }
-
-    if (stopped || signal?.aborted)
+    if (
+      stopped ||
+      signal?.aborted ||
+      (WRITE_TOOLS.has(name) && (turnSignal.aborted || !isOpen()))
+    )
       return JSON.stringify({
         outcome: "not_sent",
         message: "The turn has ended.",

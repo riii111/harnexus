@@ -694,27 +694,18 @@ describe("Cursor bridge wiring", () => {
       if (!tools?.send_message_to_thread || !tools.current_thread_id)
         return expect.unreachable("Cursor tools missing");
       expect(await tools.current_thread_id.execute({}, {})).toBe("worker");
-      const reply = tools.send_message_to_thread.execute(
+      const reply = await tools.send_message_to_thread.execute(
         { threadId: "parent", prompt: "finished" },
         {},
       );
-      await until(() =>
+      expect(JSON.parse(reply as string).outcome).toBe("done");
+      expect(
         rig.sent.some(
           (message) =>
             "method" in message &&
             message.method === "item/tool/requestUserInput",
         ),
-      );
-      const question = rig.sent.find(
-        (message) =>
-          "method" in message &&
-          message.method === "item/tool/requestUserInput",
-      ) as { id: string };
-      await rig.send({
-        id: question.id,
-        result: { answers: { approval: { answers: ["Allow"] } } },
-      });
-      expect(JSON.parse((await reply) as string).outcome).toBe("done");
+      ).toBe(false);
       expect(calls.at(-1)).toMatchObject({
         threadId: "worker",
         tool: "send_message_to_thread",
@@ -1037,7 +1028,7 @@ describe("Cursor bridge wiring", () => {
     { kind: "Codex", model: "gpt" },
     { kind: "Claude", model: "claude-sonnet-5" },
   ])(
-    "a Cursor parent creates and follows up with a $kind child after approval",
+    "a Cursor parent creates and follows up with a $kind child without approval",
     async ({ model }) => {
       let rig!: Awaited<ReturnType<typeof fixture>>;
       const app = parentApp(() => rig, "Child asks for clarification");
@@ -1064,26 +1055,6 @@ describe("Cursor bridge wiring", () => {
           !tools.read_thread
         )
           return expect.unreachable("parent tools missing");
-        const approve = async (index: number) => {
-          await until(
-            () =>
-              rig.sent.filter(
-                (message) =>
-                  "method" in message &&
-                  message.method === "item/tool/requestUserInput",
-              ).length > index,
-          );
-          const question = rig.sent.filter(
-            (message) =>
-              "method" in message &&
-              message.method === "item/tool/requestUserInput",
-          )[index] as { id: string };
-          await rig.send({
-            id: question.id,
-            result: { answers: { approval: { answers: ["Allow"] } } },
-          });
-        };
-
         const create = tools.create_thread.execute(
           {
             target: {
@@ -1096,7 +1067,6 @@ describe("Cursor bridge wiring", () => {
           },
           {},
         );
-        await approve(0);
         expect(JSON.parse((await create) as string)).toMatchObject({
           outcome: "done",
           threadId: "child",
@@ -1135,12 +1105,18 @@ describe("Cursor bridge wiring", () => {
           { threadId: "child", prompt: "Continue work" },
           {},
         );
-        await approve(1);
         expect(JSON.parse((await follow) as string).outcome).toBe("done");
         expect(forwarded.at(-1)?.arguments).toMatchObject({
           threadId: "child",
           prompt: "Continue work",
         });
+        expect(
+          rig.sent.some(
+            (message) =>
+              "method" in message &&
+              message.method === "item/tool/requestUserInput",
+          ),
+        ).toBe(false);
         expect(
           forwarded
             .filter((entry) => entry.tool !== "read_thread")
@@ -1196,25 +1172,6 @@ describe("Cursor bridge wiring", () => {
         environment: { type: "local" },
       };
       const args = { target, model: "gpt", prompt: "Perform work" };
-      const denied = tools.create_thread.execute(args, {});
-      await until(() =>
-        rig.sent.some(
-          (message) =>
-            "method" in message &&
-            message.method === "item/tool/requestUserInput",
-        ),
-      );
-      const question = rig.sent.find(
-        (message) =>
-          "method" in message &&
-          message.method === "item/tool/requestUserInput",
-      ) as { id: string };
-      await rig.send({
-        id: question.id,
-        result: { answers: { approval: { answers: ["Deny"] } } },
-      });
-      expect(JSON.parse((await denied) as string).outcome).toBe("not_sent");
-      expect(forwarded).toHaveLength(0);
       const delegate = { generation, eventId: "launch", arguments: args };
       expect(
         JSON.parse(
