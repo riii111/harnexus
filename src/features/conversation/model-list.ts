@@ -85,7 +85,19 @@ export const withCursorModels = (
       availableAccessPrograms: null,
       isDefault: false,
     }));
-  return { ...result, data: [...served, ...added] };
+
+  // Cursor supplies no family field. Use the name before the first space or hyphen for display only.
+  const families = new Map<string, typeof added>();
+  for (const entry of added) {
+    const family =
+      entry.displayName.trimStart().split(/[\s-]/, 1)[0]?.toLowerCase() ?? "";
+    const group = families.get(family);
+    if (group) group.push(entry);
+    else families.set(family, [entry]);
+  }
+
+  const grouped = [...families.values()].flat();
+  return { ...result, data: [...served, ...grouped] };
 };
 
 const defaultCursorEffort = (model: CursorModel) => {

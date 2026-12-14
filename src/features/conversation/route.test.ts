@@ -687,52 +687,20 @@ describe("model/list", () => {
     { name: "a single page", pages: [["sol", "luna"]] },
     { name: "multiple pages", pages: [["sol"], ["luna"]] },
   ])(
-    "keeps provider order and names across $name and a refresh",
+    "keeps providers and Cursor model families together across $name and a refresh",
     async ({ pages }) => {
       const { router, catalog } = setup([], {
         cursorModels: () => [
-          {
-            id: "cursor-sonnet",
-            displayName: "Claude Sonnet 5.5",
-            selection: { id: "sonnet" },
-            efforts: [],
-            unavailable: null,
-          },
-          {
-            id: "cursor-opus",
-            displayName: "Claude Opus 5.5",
-            selection: { id: "opus" },
-            efforts: [],
-            unavailable: null,
-          },
-          {
-            id: "cursor-grok",
-            displayName: "Grok 4.7",
-            selection: { id: "grok" },
-            efforts: [],
-            unavailable: null,
-          },
-          {
-            id: "cursor-composer",
-            displayName: "Composer 2.5",
-            selection: { id: "composer" },
-            efforts: [],
-            unavailable: null,
-          },
-          {
-            id: "cursor-cost",
-            displayName: "Auto (Cost)",
-            selection: { id: "auto" },
-            efforts: [],
-            unavailable: null,
-          },
-          {
-            id: "cursor-marked",
-            displayName: "Marked (Cursor)",
-            selection: { id: "marked" },
-            efforts: [],
-            unavailable: null,
-          },
+          cursorModel("sonnet", "Claude Sonnet 5.5"),
+          cursorModel("neon", "Gemini 4 Neon"),
+          cursorModel("sol", "GPT-6 Sol"),
+          cursorModel("grok", "Grok 4.7"),
+          cursorModel("carbon", "Gemini 4 Carbon"),
+          cursorModel("opus", "Claude Opus 5.5"),
+          cursorModel("astra", "GPT-6.3 Astra"),
+          cursorModel("composer", "Composer 2.5"),
+          cursorModel("cost", "Auto (Cost)", "auto"),
+          cursorModel("marked", "Marked (Cursor)"),
         ],
       });
       catalog.replace([
@@ -794,6 +762,10 @@ describe("model/list", () => {
           ["claude-opus-5-5", "Claude Opus 5.5"],
           ["cursor-sonnet", "Claude Sonnet 5.5 (Cursor)"],
           ["cursor-opus", "Claude Opus 5.5 (Cursor)"],
+          ["cursor-neon", "Gemini 4 Neon (Cursor)"],
+          ["cursor-carbon", "Gemini 4 Carbon (Cursor)"],
+          ["cursor-sol", "GPT-6 Sol (Cursor)"],
+          ["cursor-astra", "GPT-6.3 Astra (Cursor)"],
           ["cursor-grok", "Grok 4.7 (Cursor)"],
           ["cursor-composer", "Composer 2.5 (Cursor)"],
           ["cursor-cost", "Auto (Cost) (Cursor)"],
@@ -3460,6 +3432,14 @@ const fixtureLines = (file: string) =>
         line: encode(record.message),
       };
     });
+
+const cursorModel = (id: string, displayName: string, selection = id) => ({
+  id: `cursor-${id}`,
+  displayName,
+  selection: { id: selection },
+  efforts: [],
+  unavailable: null,
+});
 
 const modelList = (
   id: number,
