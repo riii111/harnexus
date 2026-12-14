@@ -126,24 +126,6 @@ const rejected = () => ({
   reason: "The operation was not approved in the app.",
 });
 
-export const cursorLinkApproval =
-  <Tag extends string>({
-    turn,
-    signal,
-  }: {
-    turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
-    signal: AbortSignal;
-  }) =>
-  async (
-    name: string,
-    args: Record<string, unknown>,
-    toolSignal?: AbortSignal,
-  ) => {
-    const stopped =
-      toolSignal === undefined ? signal : AbortSignal.any([signal, toolSignal]);
-    return askApproval(turn, name, args, stopped);
-  };
-
 const askApproval = async <Tag extends string>(
   turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">,
   name: string,

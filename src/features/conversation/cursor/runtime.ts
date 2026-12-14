@@ -28,7 +28,7 @@ import type { SideChatContext } from "../thread-values.ts";
 import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { createTurnRecords } from "../turn/turn-records.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
-import { cursorApprovals, cursorLinkApproval } from "./approvals.ts";
+import { cursorApprovals } from "./approvals.ts";
 import type { CursorLogEvent } from "./diagnostics.ts";
 import { cursorLink } from "./link.ts";
 import { createRunDisplay } from "./run-display.ts";
@@ -237,10 +237,8 @@ export const createCursorRuntime = <Tag extends string>(
               mode: turn.input.permissionMode,
               link: openedLink.link,
               call: links.call,
-              approve: cursorLinkApproval({
-                turn: approvalTurn,
-                signal: held.abort.signal,
-              }),
+              isOpen: turn.isOpen,
+              turnSignal: held.abort.signal,
             });
       if (bridgeLink !== undefined) {
         held.link = bridgeLink.turnLink;

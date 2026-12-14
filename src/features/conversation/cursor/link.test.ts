@@ -56,7 +56,7 @@ describe("cursorLink", () => {
 
   test("refuses ordinary and autonomous writes in plan mode", async () => {
     const calls: unknown[] = [];
-    const link = fixture("thread", calls, async () => true, "plan");
+    const link = fixture("thread", calls, { mode: "plan" });
     expect(link.tools.send_message_to_thread).toBeUndefined();
     expect(link.tools.create_thread).toBeUndefined();
     expect(link.tools.autonomy_event).toBeUndefined();
@@ -71,74 +71,86 @@ describe("cursorLink", () => {
     expect(fromSocket.isError).toBe(true);
   });
 
-  test("does not send a write rejected by approval", async () => {
+  test.each([
+    {
+      name: "thread creation after stopping",
+      tool: "create_thread",
+      end: "stopWrites",
+    },
+    {
+      name: "message sending after stopping",
+      tool: "send_message_to_thread",
+      end: "stopWrites",
+    },
+    {
+      name: "thread creation after finishing",
+      tool: "create_thread",
+      end: "finishTurn",
+    },
+    {
+      name: "message sending after finishing",
+      tool: "send_message_to_thread",
+      end: "finishTurn",
+    },
+  ] as const)("refuses $name", async ({ tool, end }) => {
     const calls: unknown[] = [];
-    const link = fixture("thread", calls, async () => false);
-    const result = await link.tools.send_message_to_thread!.execute(
-      { threadId: "parent", prompt: "hi" },
-      {},
-    );
+    const link = fixture("thread", calls);
+    link.turnLink[end]();
+    const result = await link.tools[tool]!.execute({}, {});
     expect(JSON.parse(result as string).outcome).toBe("not_sent");
-    expect(calls).toEqual([]);
-  });
-
-  test("does not send when the SDK cancels a pending approval", async () => {
-    const calls: unknown[] = [];
-    let answer!: (allowed: boolean) => void;
-    const link = fixture(
-      "thread",
-      calls,
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    const controller = new AbortController();
-    const pending = link.tools.send_message_to_thread!.execute(
-      { threadId: "parent", prompt: "hi" },
-      { signal: controller.signal },
-    );
-    controller.abort();
-    expect(JSON.parse((await pending) as string).outcome).toBe("not_sent");
-    answer(true);
-    expect(calls).toEqual([]);
-  });
-
-  test("drops an approved write if the turn stops while approval is pending", async () => {
-    const calls: unknown[] = [];
-    let answer!: (allowed: boolean) => void;
-    const link = fixture(
-      "thread",
-      calls,
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    const pending = link.tools.send_message_to_thread!.execute(
-      { threadId: "parent", prompt: "hi" },
-      {},
-    );
-    link.turnLink.stopWrites();
-    answer(true);
-    expect(JSON.parse((await pending) as string).outcome).toBe("not_sent");
     expect(
-      JSON.parse(
-        (await link.tools.autonomy_event!.execute(
-          { generation: "g", eventId: "e" },
-          {},
-        )) as string,
-      ).outcome,
+      JSON.parse((await link.tools.autonomy_event!.execute({}, {})) as string)
+        .outcome,
     ).toBe("not_sent");
     expect(calls).toEqual([]);
   });
+
+  test.each([
+    { name: "thread creation", tool: "create_thread" },
+    { name: "message sending", tool: "send_message_to_thread" },
+  ] as const)(
+    "refuses $name after cancellation or turn closure",
+    async ({ tool }) => {
+      const calls: unknown[] = [];
+      const controller = new AbortController();
+      const turn = new AbortController();
+      let open = true;
+      const link = fixture("thread", calls, {
+        isOpen: () => open,
+        turnSignal: turn.signal,
+      });
+      controller.abort();
+      expect(
+        JSON.parse(
+          (await link.tools[tool]!.execute(
+            {},
+            { signal: controller.signal },
+          )) as string,
+        ).outcome,
+      ).toBe("not_sent");
+      turn.abort();
+      expect(
+        JSON.parse((await link.tools[tool]!.execute({}, {})) as string).outcome,
+      ).toBe("not_sent");
+      open = false;
+      const closed = fixture("thread", calls, { isOpen: () => open });
+      expect(
+        JSON.parse((await closed.tools[tool]!.execute({}, {})) as string)
+          .outcome,
+      ).toBe("not_sent");
+      expect(calls).toEqual([]);
+    },
+  );
 });
 
 const fixture = (
   threadId: string,
   calls: unknown[],
-  approve = async () => true,
-  mode: "plan" | "default" = "default",
+  options: {
+    mode?: "plan" | "default";
+    isOpen?: () => boolean;
+    turnSignal?: AbortSignal;
+  } = {},
 ) => {
   const link = createCodexLink({
     callerThreadId: threadId,
@@ -151,9 +163,10 @@ const fixture = (
   return {
     ...cursorLink({
       threadId,
-      mode,
+      mode: options.mode ?? "default",
       link,
-      approve,
+      isOpen: options.isOpen ?? (() => true),
+      turnSignal: options.turnSignal ?? new AbortController().signal,
       call: async (line) => {
         calls.push(JSON.parse(line));
         return JSON.stringify({ outcome: "done" });
