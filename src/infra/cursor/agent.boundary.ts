@@ -37,7 +37,7 @@ type OpenOptions = {
     tools: NonNullable<AgentOptions["tools"]>;
     local: Pick<
       NonNullable<AgentOptions["local"]>,
-      "autoReview" | "onToolApproval"
+      "autoReview" | "onToolApproval" | "sandboxOptions"
     >;
   };
 };

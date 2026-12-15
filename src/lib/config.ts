@@ -7,6 +7,10 @@ class PermissionModeInvalid extends TaggedError("PermissionModeInvalid")<{
   message: string;
 }> {}
 
+class CursorToolsInvalid extends TaggedError("CursorToolsInvalid")<{
+  message: string;
+}> {}
+
 class LogPathNotAbsolute extends TaggedError("LogPathNotAbsolute")<{
   path: string;
   message: string;
@@ -34,6 +38,21 @@ export const loadPermissionMode = (
   return Result.err(
     new PermissionModeInvalid({
       message: "HARNEXUS_PERMISSION_MODE must be default or auto",
+    }),
+  );
+};
+
+// Cursor chats stay read-only unless the user opts in, since their file edits are not offered for approval one by one.
+export const loadCursorTools = (
+  env: Record<string, string | undefined>,
+): Result<"read" | "edit", CursorToolsInvalid> => {
+  const tools = env.HARNEXUS_CURSOR_TOOLS;
+  if (tools === undefined || tools === "" || tools === "read")
+    return Result.ok("read");
+  if (tools === "edit") return Result.ok("edit");
+  return Result.err(
+    new CursorToolsInvalid({
+      message: "HARNEXUS_CURSOR_TOOLS must be read or edit",
     }),
   );
 };

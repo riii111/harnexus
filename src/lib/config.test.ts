@@ -4,6 +4,7 @@ import {
   loadCallerSocket,
   loadCodexHome,
   loadCallSocketPath,
+  loadCursorTools,
   loadLogPath,
   loadPermissionMode,
   loadShutdownGraceMs,
@@ -29,6 +30,25 @@ describe("loadPermissionMode", () => {
     });
 
     expect(loaded.isErr() && loaded.error._tag).toBe("PermissionModeInvalid");
+  });
+});
+
+describe("loadCursorTools", () => {
+  test.each([
+    { name: "unset", value: undefined, expected: "read" },
+    { name: "empty", value: "", expected: "read" },
+    { name: "read", value: "read", expected: "read" },
+    { name: "edit", value: "edit", expected: "edit" },
+  ])("allows $expected tools when $name", ({ value, expected }) => {
+    const loaded = loadCursorTools({ HARNEXUS_CURSOR_TOOLS: value });
+
+    expect(loaded.isOk() && loaded.value).toBe(expected);
+  });
+
+  test("rejects an unknown value instead of widening Cursor's tools", () => {
+    const loaded = loadCursorTools({ HARNEXUS_CURSOR_TOOLS: "all" });
+
+    expect(loaded.isErr() && loaded.error._tag).toBe("CursorToolsInvalid");
   });
 });
 
