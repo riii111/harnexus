@@ -46,6 +46,7 @@ export const APP_ENV_NAMES = [
   "HARNEXUS_UNVERIFIED_CODEX",
   "HARNEXUS_PERMISSION_MODE",
   "HARNEXUS_CALL_SOCKET",
+  "HARNEXUS_CURSOR_TOOLS",
 ] as const;
 
 // Another tool may point CODEX_CLI_PATH at its own launcher, so only a value naming this launcher counts as harnexus's.

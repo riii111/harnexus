@@ -64,7 +64,18 @@ A chat that archives itself is archived after its reply, unless that turn is sto
 ### Cursor chats
 
 Ask Cursor to review code in a trusted workspace.
-It can read files but can't edit them or run commands.
+By default it can read files but can't edit them or run commands.
+
+To let Cursor edit files and run commands, quit the app and reopen with:
+
+```sh
+HARNEXUS_CURSOR_TOOLS=edit harnexus open-app
+```
+
+In Auto mode, Cursor edits workspace files without asking and asks the app about deletions and files outside the workspace.
+Cursor's Auto-review, your team's command allowlist and any `~/.cursor/sandbox.json` decide which commands run without asking.
+With manual approvals, Cursor asks the app before each command and deletion, and edits files through those commands.
+Plan mode stays read-only.
 
 The [official Cursor SDK](https://cursor.com/changelog/sdk-release) sends prompts and relevant context to Cursor.
 Check your plan and spending limits. Even Auto can incur charges.

@@ -340,6 +340,7 @@ const facts = (overrides: Partial<FeedbackFacts>): FeedbackFacts => ({
     otherCheckout: false,
     settings: {
       permissionMode: "auto",
+      cursorTools: "read",
       unverifiedCodex: "run",
       statePath: "default",
       logPath: "default",

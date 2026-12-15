@@ -35,6 +35,7 @@ import type { openThreadStore } from "../infra/thread-store.ts";
 import {
   type loadCallSocketPath,
   loadLogPath,
+  type loadCursorTools,
   type loadPermissionMode,
   loadStatePath,
 } from "../lib/config.ts";
@@ -97,6 +98,7 @@ type LogFileFailure =
 
 type ClaudeUnavailable =
   | InferErr<ReturnType<typeof loadPermissionMode>>["_tag"]
+  | InferErr<ReturnType<typeof loadCursorTools>>["_tag"]
   | InferErr<ReturnType<typeof loadStatePath>>["_tag"]
   | InferErr<Awaited<ReturnType<typeof openThreadStore>>>["_tag"]
   | "StateLockFailed";
@@ -165,6 +167,7 @@ const serializeLogEvent = (entry: LogEvent) => {
         claudeCode: entry.claudeCode,
         settings: {
           permissionMode: entry.settings.permissionMode,
+          cursorTools: entry.settings.cursorTools,
           unverifiedCodex: entry.settings.unverifiedCodex,
           statePath: entry.settings.statePath,
           logPath: entry.settings.logPath,

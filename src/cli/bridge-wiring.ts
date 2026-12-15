@@ -131,6 +131,7 @@ export const connectClaudeThreads = ({
     session: ReturnType<typeof cursorSession>;
     agents: ReturnType<typeof createCursorAgents>;
     models: () => readonly CursorModel[];
+    tools?: "read" | "edit";
   };
   // The side chats of Claude threads that the server keeps through a restart and that have sent no message yet.
   sideChatStore?: SideChatStore;
@@ -344,6 +345,7 @@ export const connectClaudeThreads = ({
           },
           send,
           permissionMode,
+          ...(cursor.tools !== undefined && { tools: cursor.tools }),
           log,
           links: {
             open: (threadId) => {

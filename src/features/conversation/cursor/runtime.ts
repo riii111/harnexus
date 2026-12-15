@@ -53,6 +53,7 @@ type Deps = {
   confirmSideChat?: (threadId: string) => Promise<boolean>;
   ownsThread?: (threadId: string) => Promise<boolean>;
   permissionMode?: "default" | "auto";
+  tools?: "read" | "edit";
   links?: {
     open: (threadId: string) => {
       link: ReturnType<typeof createCodexLink>;
@@ -76,6 +77,7 @@ export const createCursorRuntime = <Tag extends string>(
     send,
     ownsThread = async () => true,
     permissionMode = "auto",
+    tools = "read",
     links,
     now = Date.now,
     log = () => {},
@@ -223,6 +225,7 @@ export const createCursorRuntime = <Tag extends string>(
         turn: approvalTurn,
         mode: turn.input.permissionMode,
         permissionMode,
+        access: tools,
         signal: held.abort.signal,
         log: (kind) => log({ event: "cursor_diagnostic", kind }),
       });

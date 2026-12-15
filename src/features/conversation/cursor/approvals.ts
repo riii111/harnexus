@@ -15,12 +15,14 @@ export const cursorApprovals = <Tag extends string>({
   turn,
   mode,
   permissionMode,
+  access = "read",
   signal,
   log = () => {},
 }: {
   turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
   mode: "plan" | "default";
   permissionMode: "default" | "auto";
+  access?: "read" | "edit";
   signal: AbortSignal;
   log?: (kind: CursorDiagnostic) => void;
 }): {
@@ -28,7 +30,7 @@ export const cursorApprovals = <Tag extends string>({
   tools: NonNullable<AgentOptions["tools"]>;
   local: Pick<
     NonNullable<AgentOptions["local"]>,
-    "autoReview" | "onToolApproval"
+    "autoReview" | "onToolApproval" | "sandboxOptions"
   >;
 } => {
   const onToolApproval: ToolApprovalHandler = async (request, context) => {
@@ -50,16 +52,34 @@ export const cursorApprovals = <Tag extends string>({
     return approved ? { kind: "approved" } : rejected();
   };
 
+  const edits = access === "edit" && mode !== "plan";
+  const manual = permissionMode === "default";
   return {
     mode: mode === "plan" ? "plan" : "agent",
-    // Organization settings can enable sandbox rules that bypass individual approvals, so side-effecting tools remain unavailable until that behavior is verified.
-    tools: ["read", "grep", "glob", "ls"],
+    tools: !edits
+      ? [...READ_TOOLS]
+      : manual
+        ? // Cursor runs workspace edits without asking even in its ask-every-time mode, so manual approvals leave edits to shell commands, which are asked one by one.
+          [...READ_TOOLS, ...SHELL_TOOLS, "delete"]
+        : [...READ_TOOLS, "edit", ...SHELL_TOOLS, "delete"],
     local: {
       autoReview: permissionMode === "auto",
       onToolApproval,
+      // A sandbox from ~/.cursor/sandbox.json switches Cursor to its allowlist mode, which runs what the sandbox permits without asking, so manual approvals turn it off.
+      ...(edits && manual && { sandboxOptions: { enabled: false } }),
     },
   };
 };
+
+const READ_TOOLS: NonNullable<AgentOptions["tools"]> = [
+  "read",
+  "grep",
+  "glob",
+  "ls",
+];
+
+// The "shell" group also lets Cursor type into a running process, which is never asked, so an approved interpreter could run anything; only new commands are offered.
+const SHELL_TOOLS: NonNullable<AgentOptions["tools"]> = ["shell_tool_call"];
 
 const approvalEvent = (
   request: unknown,

@@ -184,6 +184,50 @@ describe("cursorApprovals", () => {
     },
   );
 
+  test("keeps plan mode read-only even when edits are allowed", () => {
+    const options = setup(async () => answer("Allow"), {
+      mode: "plan",
+      access: "edit",
+    });
+    expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
+    expect("sandboxOptions" in options.local).toBe(false);
+  });
+
+  test("offers edits, commands and deletes in auto mode when edits are allowed", () => {
+    const options = setup(async () => answer("Allow"), {
+      permissionMode: "auto",
+      access: "edit",
+    });
+    expect(options.tools).toEqual([
+      "read",
+      "grep",
+      "glob",
+      "ls",
+      "edit",
+      "shell_tool_call",
+      "delete",
+    ]);
+    expect(options.local.autoReview).toBe(true);
+    expect("sandboxOptions" in options.local).toBe(false);
+  });
+
+  test("leaves edits to asked commands and turns the sandbox off in manual mode", () => {
+    const options = setup(async () => answer("Allow"), {
+      permissionMode: "default",
+      access: "edit",
+    });
+    expect(options.tools).toEqual([
+      "read",
+      "grep",
+      "glob",
+      "ls",
+      "shell_tool_call",
+      "delete",
+    ]);
+    expect(options.local.autoReview).toBe(false);
+    expect(options.local.sandboxOptions).toEqual({ enabled: false });
+  });
+
   test.each([
     { name: "default", auto: false },
     { name: "auto", auto: true },
@@ -219,6 +263,7 @@ const setup = (
   overrides: {
     mode?: "plan" | "default";
     permissionMode?: "default" | "auto";
+    access?: "read" | "edit";
     signal?: AbortSignal;
     isOpen?: () => boolean;
   } = {},
@@ -232,5 +277,6 @@ const setup = (
     },
     mode: overrides.mode ?? "default",
     permissionMode: overrides.permissionMode ?? "default",
+    ...(overrides.access !== undefined && { access: overrides.access }),
     signal: overrides.signal ?? new AbortController().signal,
   });
