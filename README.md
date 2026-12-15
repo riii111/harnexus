@@ -72,8 +72,9 @@ To let Cursor edit files and run commands, quit the app and reopen with:
 HARNEXUS_CURSOR_TOOLS=edit harnexus open-app
 ```
 
-In Auto mode, Cursor's Auto-review decides which commands run, and file edits in the workspace aren't asked.
-With manual approvals, the app asks before every command and deletion, and Cursor edits files through those commands.
+In Auto mode, Cursor edits workspace files without asking and asks the app about deletions and files outside the workspace.
+Cursor's Auto-review, your team's command allowlist and any `~/.cursor/sandbox.json` decide which commands run without asking.
+With manual approvals, Cursor asks the app before each command and deletion, and edits files through those commands.
 Plan mode stays read-only.
 
 The [official Cursor SDK](https://cursor.com/changelog/sdk-release) sends prompts and relevant context to Cursor.

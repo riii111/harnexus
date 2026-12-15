@@ -60,8 +60,8 @@ export const cursorApprovals = <Tag extends string>({
       ? [...READ_TOOLS]
       : manual
         ? // Cursor runs workspace edits without asking even in its ask-every-time mode, so manual approvals leave edits to shell commands, which are asked one by one.
-          [...READ_TOOLS, "shell", "delete"]
-        : [...READ_TOOLS, "edit", "shell", "delete"],
+          [...READ_TOOLS, ...SHELL_TOOLS, "delete"]
+        : [...READ_TOOLS, "edit", ...SHELL_TOOLS, "delete"],
     local: {
       autoReview: permissionMode === "auto",
       onToolApproval,
@@ -77,6 +77,9 @@ const READ_TOOLS: NonNullable<AgentOptions["tools"]> = [
   "glob",
   "ls",
 ];
+
+// The "shell" group also lets Cursor type into a running process, which is never asked, so an approved interpreter could run anything; only new commands are offered.
+const SHELL_TOOLS: NonNullable<AgentOptions["tools"]> = ["shell_tool_call"];
 
 const approvalEvent = (
   request: unknown,

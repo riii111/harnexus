@@ -4,6 +4,7 @@ import {
 } from "../../infra/checkout.ts";
 import {
   loadCallSocketPath,
+  loadCursorTools,
   loadLogPath,
   loadPermissionMode,
   loadStatePath,
@@ -21,6 +22,7 @@ export type BridgeIdentity = {
 
 export type BridgeSettings = {
   permissionMode: "default" | "auto" | "invalid";
+  cursorTools: "read" | "edit" | "invalid";
   unverifiedCodex: "run" | "fallback";
   statePath: "default" | "custom" | "invalid";
   logPath: "default" | "custom" | "off" | "invalid";
@@ -48,11 +50,13 @@ export const bridgeSettings = (
   env: Record<string, string | undefined>,
 ): BridgeSettings => {
   const permission = loadPermissionMode(env);
+  const cursorTools = loadCursorTools(env);
   const state = loadStatePath(env);
   const log = state.andThen((path) => loadLogPath(env, path));
   const socket = state.andThen((path) => loadCallSocketPath(env, path));
   return {
     permissionMode: permission.isOk() ? permission.value : "invalid",
+    cursorTools: cursorTools.isOk() ? cursorTools.value : "invalid",
     unverifiedCodex: loadUnverifiedCodexPolicy(env),
     statePath: state.isErr()
       ? "invalid"

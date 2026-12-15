@@ -204,7 +204,7 @@ describe("cursorApprovals", () => {
       "glob",
       "ls",
       "edit",
-      "shell",
+      "shell_tool_call",
       "delete",
     ]);
     expect(options.local.autoReview).toBe(true);
@@ -221,7 +221,7 @@ describe("cursorApprovals", () => {
       "grep",
       "glob",
       "ls",
-      "shell",
+      "shell_tool_call",
       "delete",
     ]);
     expect(options.local.autoReview).toBe(false);

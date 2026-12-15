@@ -82,7 +82,15 @@ describe("Cursor runtime", () => {
     {
       name: "edit",
       tools: "edit",
-      expected: ["read", "grep", "glob", "ls", "edit", "shell", "delete"],
+      expected: [
+        "read",
+        "grep",
+        "glob",
+        "ls",
+        "edit",
+        "shell_tool_call",
+        "delete",
+      ],
     },
   ] as const)(
     "opens Cursor with the tools the bridge allows when $name",

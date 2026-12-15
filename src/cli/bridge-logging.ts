@@ -167,6 +167,7 @@ const serializeLogEvent = (entry: LogEvent) => {
         claudeCode: entry.claudeCode,
         settings: {
           permissionMode: entry.settings.permissionMode,
+          cursorTools: entry.settings.cursorTools,
           unverifiedCodex: entry.settings.unverifiedCodex,
           statePath: entry.settings.statePath,
           logPath: entry.settings.logPath,
