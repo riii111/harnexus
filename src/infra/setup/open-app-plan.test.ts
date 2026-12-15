@@ -30,11 +30,10 @@ describe("openArguments", () => {
       HARNEXUS_UNVERIFIED_CODEX: "pause",
       HARNEXUS_PERMISSION_MODE: "auto",
       HARNEXUS_CALL_SOCKET: "off",
-      HARNEXUS_CURSOR_TOOLS: "edit",
       ANTHROPIC_API_KEY: "sk-fixture",
     });
 
-    expect(args.slice(-10)).toEqual([
+    expect(args.slice(-8)).toEqual([
       "--env",
       "HARNEXUS_LOG_PATH=/tmp/harnexus.log",
       "--env",
@@ -43,8 +42,6 @@ describe("openArguments", () => {
       "HARNEXUS_PERMISSION_MODE=auto",
       "--env",
       "HARNEXUS_CALL_SOCKET=off",
-      "--env",
-      "HARNEXUS_CURSOR_TOOLS=edit",
     ]);
     expect(args.join(" ")).not.toContain("sk-fixture");
   });

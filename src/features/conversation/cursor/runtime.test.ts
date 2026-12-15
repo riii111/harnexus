@@ -73,33 +73,19 @@ describe("Cursor runtime", () => {
     expect(rig.usageTotals).toEqual([3, 6, 3]);
   });
 
-  test.each([
-    {
-      name: "unset",
-      tools: undefined,
-      expected: ["read", "grep", "glob", "ls"],
-    },
-    {
-      name: "edit",
-      tools: "edit",
-      expected: [
-        "read",
-        "grep",
-        "glob",
-        "ls",
-        "edit",
-        "shell_tool_call",
-        "delete",
-      ],
-    },
-  ] as const)(
-    "opens Cursor with the tools the bridge allows when $name",
-    async ({ tools, expected }) => {
-      const rig = await fixture(false, tools);
-      await rig.runtime.run(rig.turn);
-      expect(rig.approval()?.tools).toEqual([...expected]);
-    },
-  );
+  test("opens Cursor able to edit files and run commands", async () => {
+    const rig = await fixture();
+    await rig.runtime.run(rig.turn);
+    expect(rig.approval()?.tools).toEqual([
+      "read",
+      "grep",
+      "glob",
+      "ls",
+      "edit",
+      "shell_tool_call",
+      "delete",
+    ]);
+  });
 
   test("saves the local conversation before sending once and completes the run", async () => {
     const rig = await fixture();
@@ -603,7 +589,7 @@ const deferredValue = <T>() => {
   return { promise, resolve };
 };
 
-const fixture = async (withLink = false, tools?: "read" | "edit") => {
+const fixture = async (withLink = false) => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-runtime-"));
   dirs.push(dir);
   const openedStore = await openThreadStore(join(dir, "threads.json"));
@@ -787,7 +773,6 @@ const fixture = async (withLink = false, tools?: "read" | "edit") => {
       usageTotals.push(notification.params.tokenUsage.total.totalTokens);
     },
     log: ({ kind }) => diagnostics.push(kind),
-    ...(tools !== undefined && { tools }),
     ...(withLink && {
       links: {
         open: () => ({

@@ -11,7 +11,6 @@ import {
 import {
   loadCallSocketPath,
   loadLogPath,
-  loadCursorTools,
   loadPermissionMode,
   loadStatePath,
 } from "../lib/config.ts";
@@ -95,8 +94,6 @@ async function findProblem() {
   // The bridge and the launcher refuse a relative path where nobody sees it, so it is refused here first.
   const permissionMode = loadPermissionMode(process.env);
   if (permissionMode.isErr()) return permissionMode.error.message;
-  const cursorTools = loadCursorTools(process.env);
-  if (cursorTools.isErr()) return cursorTools.error.message;
   const state = loadStatePath(process.env);
   if (state.isErr()) return state.error.message;
   const log = loadLogPath(process.env, state.value);

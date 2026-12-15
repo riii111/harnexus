@@ -15,14 +15,12 @@ export const cursorApprovals = <Tag extends string>({
   turn,
   mode,
   permissionMode,
-  access = "read",
   signal,
   log = () => {},
 }: {
   turn: Pick<RunningTurn<Tag>, "ask" | "isOpen" | "threadId" | "turnId">;
   mode: "plan" | "default";
   permissionMode: "default" | "auto";
-  access?: "read" | "edit";
   signal: AbortSignal;
   log?: (kind: CursorDiagnostic) => void;
 }): {
@@ -52,11 +50,11 @@ export const cursorApprovals = <Tag extends string>({
     return approved ? { kind: "approved" } : rejected();
   };
 
-  const edits = access === "edit" && mode !== "plan";
+  const plan = mode === "plan";
   const manual = permissionMode === "default";
   return {
-    mode: mode === "plan" ? "plan" : "agent",
-    tools: !edits
+    mode: plan ? "plan" : "agent",
+    tools: plan
       ? [...READ_TOOLS]
       : manual
         ? // Cursor runs workspace edits without asking even in its ask-every-time mode, so manual approvals leave edits to shell commands, which are asked one by one.
@@ -66,7 +64,7 @@ export const cursorApprovals = <Tag extends string>({
       autoReview: permissionMode === "auto",
       onToolApproval,
       // A sandbox from ~/.cursor/sandbox.json switches Cursor to its allowlist mode, which runs what the sandbox permits without asking, so manual approvals turn it off.
-      ...(edits && manual && { sandboxOptions: { enabled: false } }),
+      ...(!plan && manual && { sandboxOptions: { enabled: false } }),
     },
   };
 };

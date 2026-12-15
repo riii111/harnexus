@@ -537,10 +537,17 @@ describe("Cursor bridge wiring", () => {
           "grep",
           "glob",
           "ls",
+          "shell_tool_call",
+          "delete",
           "get_mcp_tools_tool_call",
           "mcp_tool_call",
         ],
-        local: { cwd: dir, settingSources: ["team", "mdm"], autoReview: false },
+        local: {
+          cwd: dir,
+          settingSources: ["team", "mdm"],
+          autoReview: false,
+          sandboxOptions: { enabled: false },
+        },
       });
       expect(
         sdk.calls[1]?.text?.match(/Synthetic skill instructions/g),

@@ -128,7 +128,6 @@ describe("createBridgeLogger bridge_started", () => {
   test("records the code and setting kinds without anything outside them", () => {
     const settings = {
       permissionMode: "auto",
-      cursorTools: "read",
       unverifiedCodex: "run",
       statePath: "custom",
       logPath: "default",
