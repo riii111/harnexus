@@ -177,26 +177,20 @@ describe("cursorApprovals", () => {
     { name: "default", permissionMode: "default" },
     { name: "auto", permissionMode: "auto" },
   ] as const)(
-    "keeps side-effecting tool groups unavailable in $name mode",
+    "keeps plan mode read-only in $name mode",
     ({ permissionMode }) => {
-      const options = setup(async () => answer("Allow"), { permissionMode });
+      const options = setup(async () => answer("Allow"), {
+        mode: "plan",
+        permissionMode,
+      });
       expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
+      expect("sandboxOptions" in options.local).toBe(false);
     },
   );
 
-  test("keeps plan mode read-only even when edits are allowed", () => {
-    const options = setup(async () => answer("Allow"), {
-      mode: "plan",
-      access: "edit",
-    });
-    expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
-    expect("sandboxOptions" in options.local).toBe(false);
-  });
-
-  test("offers edits, commands and deletes in auto mode when edits are allowed", () => {
+  test("offers edits, commands and deletes in auto mode", () => {
     const options = setup(async () => answer("Allow"), {
       permissionMode: "auto",
-      access: "edit",
     });
     expect(options.tools).toEqual([
       "read",
@@ -214,7 +208,6 @@ describe("cursorApprovals", () => {
   test("leaves edits to asked commands and turns the sandbox off in manual mode", () => {
     const options = setup(async () => answer("Allow"), {
       permissionMode: "default",
-      access: "edit",
     });
     expect(options.tools).toEqual([
       "read",
@@ -263,7 +256,6 @@ const setup = (
   overrides: {
     mode?: "plan" | "default";
     permissionMode?: "default" | "auto";
-    access?: "read" | "edit";
     signal?: AbortSignal;
     isOpen?: () => boolean;
   } = {},
@@ -277,6 +269,5 @@ const setup = (
     },
     mode: overrides.mode ?? "default",
     permissionMode: overrides.permissionMode ?? "default",
-    ...(overrides.access !== undefined && { access: overrides.access }),
     signal: overrides.signal ?? new AbortController().signal,
   });

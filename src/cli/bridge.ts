@@ -65,7 +65,6 @@ import { openThreadStore } from "../infra/thread-store.ts";
 import {
   loadCallSocketPath,
   loadCodexHome,
-  loadCursorTools,
   loadPermissionMode,
   loadShutdownGraceMs,
   loadStatePath,
@@ -283,15 +282,6 @@ async function withClaude(relay: {
     return plain();
   }
 
-  const cursorTools = loadCursorTools(process.env);
-  if (cursorTools.isErr()) {
-    logger.log({
-      event: "claude_unavailable",
-      reason: cursorTools.error._tag,
-    });
-    return plain();
-  }
-
   const catalog = createModelCatalog();
   const cursor = cursorSession({ env: process.env });
   const cursorAgents = createCursorAgents({
@@ -368,7 +358,6 @@ async function withClaude(relay: {
       session: cursor,
       agents: cursorAgents,
       models: () => cursorModels,
-      tools: cursorTools.value,
     },
     cloudLinks: openCloudLinkReservations(
       cloudLinksPath(dirname(statePath.value)),

@@ -400,7 +400,6 @@ const FIELD_PATTERNS: Record<string, RegExp> = {
 
 const SETTING_KEYS = new Set([
   "permissionMode",
-  "cursorTools",
   "unverifiedCodex",
   "statePath",
   "logPath",
