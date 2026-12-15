@@ -173,11 +173,20 @@ describe("cursorApprovals", () => {
     ).toBe("rejected");
   });
 
-  test("keeps plan mode read-only", () => {
-    const options = setup(async () => answer("Allow"), { mode: "plan" });
-    expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
-    expect("sandboxOptions" in options.local).toBe(false);
-  });
+  test.each([
+    { name: "default", permissionMode: "default" },
+    { name: "auto", permissionMode: "auto" },
+  ] as const)(
+    "keeps plan mode read-only in $name mode",
+    ({ permissionMode }) => {
+      const options = setup(async () => answer("Allow"), {
+        mode: "plan",
+        permissionMode,
+      });
+      expect(options.tools).toEqual(["read", "grep", "glob", "ls"]);
+      expect("sandboxOptions" in options.local).toBe(false);
+    },
+  );
 
   test("offers edits, commands and deletes in auto mode", () => {
     const options = setup(async () => answer("Allow"), {

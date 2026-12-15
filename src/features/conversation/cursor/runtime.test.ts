@@ -87,6 +87,15 @@ describe("Cursor runtime", () => {
     ]);
   });
 
+  test("opens Cursor read-only for a plan turn", async () => {
+    const rig = await fixture();
+    await rig.runtime.run({
+      ...rig.turn,
+      input: { ...rig.turn.input, permissionMode: "plan" },
+    });
+    expect(rig.approval()?.tools).toEqual(["read", "grep", "glob", "ls"]);
+  });
+
   test("saves the local conversation before sending once and completes the run", async () => {
     const rig = await fixture();
     await rig.runtime.run(rig.turn);
