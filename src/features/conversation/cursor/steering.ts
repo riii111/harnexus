@@ -171,6 +171,7 @@ export const cursorSteering = (
       await cancelled.get(runKey(run));
     },
     hasUnconfirmed: () => unconfirmed || unsettled > 0,
+    steered: () => accepted > 0,
   };
 };
 

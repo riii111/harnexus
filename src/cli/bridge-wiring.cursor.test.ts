@@ -1898,6 +1898,8 @@ describe("Cursor bridge wiring", () => {
     try {
       const { sdk, sent, send, open, store } = rig;
       await open("thread", 1);
+      const messages = sdk.state.messages;
+      sdk.state.messages = [];
       sdk.state.notStarted = true;
       sdk.state.runError = {
         code: "unavailable",
@@ -1915,6 +1917,7 @@ describe("Cursor bridge wiring", () => {
         "the run never started, so nothing ran",
       );
       expect(store.get("thread")?.runState).not.toBe("outcomeUnknown");
+      sdk.state.messages = messages;
       sdk.state.notStarted = false;
       delete sdk.state.runError;
       expect(

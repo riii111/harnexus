@@ -219,14 +219,16 @@ const unfinishedMessage = (
   started: boolean,
   code: string | null,
 ) => {
-  const message = !started
-    ? status === "queued"
-      ? "The Cursor run was still waiting to start and never ran."
-      : "The Cursor run ended before it started, so nothing ran."
-    : status === "error"
-      ? "The Cursor run failed after it started; some changes may already have been applied."
-      : status === "expired"
-        ? "The Cursor run expired after it started; some changes may already have been applied."
-        : "The Cursor run did not report a result; some changes may already have been applied.";
+  const message =
+    !started && status === "queued"
+      ? "The Cursor run was still waiting to start; check its outcome before sending it again."
+      : !started &&
+          (status === "cancelled" || status === "error" || status === "expired")
+        ? "The Cursor run ended before it started, so nothing ran."
+        : status === "error"
+          ? "The Cursor run failed after it started; some changes may already have been applied."
+          : status === "expired"
+            ? "The Cursor run expired after it started; some changes may already have been applied."
+            : "The Cursor run did not report a result; some changes may already have been applied.";
   return code === null ? message : `${message} Cursor reported ${code}.`;
 };

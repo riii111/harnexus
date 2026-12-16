@@ -1,6 +1,11 @@
 import { join } from "node:path";
 
-import type { Run, SDKAgent, TokenUsage } from "@cursor/sdk";
+import type {
+  LocalAgentRunStatus,
+  Run,
+  SDKAgent,
+  TokenUsage,
+} from "@cursor/sdk";
 import { Result } from "better-result";
 
 import {
@@ -83,6 +88,7 @@ type Deps = {
   send: (message: object) => void;
   now?: () => number;
   log?: (event: CursorLogEvent) => void;
+  inspectTimeoutMs?: number;
 };
 
 export const createCursorRuntime = <Tag extends string>(
@@ -99,6 +105,7 @@ export const createCursorRuntime = <Tag extends string>(
     links,
     now = Date.now,
     log = () => {},
+    inspectTimeoutMs = 5000,
   }: Deps,
 ): TurnRuntime<Tag | CursorTag> => {
   type Turn = RunningTurn<Tag | CursorTag>;
@@ -130,6 +137,7 @@ export const createCursorRuntime = <Tag extends string>(
     };
     live.set(turn.threadId, held);
     let stage: CursorStage = "preparing";
+    let streamed = false;
     let unknown = false;
     const reach = (next: Exclude<CursorStage, "preparing">) => {
       if (STAGES.indexOf(next) <= STAGES.indexOf(stage)) return;
@@ -483,34 +491,48 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       const firstRun = started.value;
-      // Only a first run that nothing else touched can be told apart as never started, since a steer or a follow-up could have run in its place.
-      const inspect = async (current: Run) => {
+      // Only a plain first run that nothing else touched can be told apart as never started, since a steer, a follow-up or a recovery could have run in its place.
+      const inspect = async (current: Run, interrupted: boolean) => {
         if (
           agent === null ||
+          interrupted ||
+          turn.recovering ||
           current !== firstRun ||
+          streamed ||
           followupQueue.length > 0 ||
+          held.steering.steered() ||
           held.steering.hasUnconfirmed() ||
           held.link?.hasUnsettledWrite()
         )
           return null;
         stop(held);
-        await held.steering.cancellation(current);
-        const state = await agents.runState(
-          agent.agentId,
-          turn.record.worktree,
-          current.id,
+        const { agentId } = agent;
+        const state = await waitForAbort(
+          held.steering
+            .cancellation(current)
+            .then(() =>
+              agents.runState(agentId, turn.record.worktree, current.id),
+            ),
+          AbortSignal.timeout(inspectTimeoutMs),
         );
-        return state.isOk() ? state.value : null;
+        return state !== ABORTED && state.isOk() ? state.value : null;
       };
 
       // A failed run that the store shows ended without starting ran nothing, so the turn fails plainly and the message can be sent again; otherwise its outcome stays unknown.
       const failRun = async (
         current: Run,
         message: string,
-        error: CursorErrorDetail | null | undefined,
-        code: string | null = null,
+        {
+          error = null,
+          code = null,
+          interrupted = held.abort.signal.aborted,
+        }: {
+          error?: CursorErrorDetail | null | undefined;
+          code?: string | null;
+          interrupted?: boolean;
+        } = {},
       ) => {
-        const state = await inspect(current);
+        const state = await inspect(current, interrupted);
         if (state !== null && !state.started && ENDED.has(state.status)) {
           fail(NOT_STARTED, { error, code, state, outcome: "not_started" });
           return;
@@ -596,11 +618,12 @@ export const createCursorRuntime = <Tag extends string>(
             stop(held);
             fail(STEER_UNCONFIRMED, { error: openedStream.error.detail });
           } else {
+            const interrupted = held.abort.signal.aborted;
             stop(held);
             await failRun(
               current,
               "The Cursor stream could not be opened; check its outcome before continuing.",
-              openedStream.error.detail,
+              { error: openedStream.error.detail, interrupted },
             );
           }
 
@@ -620,11 +643,12 @@ export const createCursorRuntime = <Tag extends string>(
               stop(held);
               fail(STEER_UNCONFIRMED, { error: next.error.detail });
             } else {
+              const interrupted = held.abort.signal.aborted;
               stop(held);
               await failRun(
                 current,
                 "The Cursor stream ended unexpectedly; check its outcome before continuing.",
-                next.error.detail,
+                { error: next.error.detail, interrupted },
               );
             }
 
@@ -632,6 +656,7 @@ export const createCursorRuntime = <Tag extends string>(
           }
 
           if (next.value.done) break;
+          streamed = true;
           reach("started");
           if (turn.isOpen()) display.show(next.value.value);
         }
@@ -659,7 +684,7 @@ export const createCursorRuntime = <Tag extends string>(
           await failRun(
             current,
             "The Cursor result is unknown; check it before continuing.",
-            ended.error.detail,
+            { error: ended.error.detail },
           );
           return;
         }
@@ -708,8 +733,7 @@ export const createCursorRuntime = <Tag extends string>(
           await failRun(
             current,
             "The Cursor result is unknown; check it before continuing.",
-            null,
-            errorCode(result.error?.code),
+            { code: errorCode(result.error?.code) },
           );
         }
       }
@@ -767,7 +791,11 @@ export const createCursorRuntime = <Tag extends string>(
   };
 };
 
-const ENDED = new Set(["cancelled", "error", "expired"]);
+const ENDED: ReadonlySet<LocalAgentRunStatus> = new Set([
+  "cancelled",
+  "error",
+  "expired",
+]);
 
 const isKnownTerminalFailure = (code: string | undefined) =>
   code === "run_limit_reached" ||

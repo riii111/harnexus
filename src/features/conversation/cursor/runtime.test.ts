@@ -217,6 +217,69 @@ describe("Cursor runtime", () => {
     });
   });
 
+  test("keeps a recovery unknown even when its run ended without starting", async () => {
+    const rig = await fixture();
+    await rig.store.bindCursor(
+      "thread",
+      { ...rig.identity, agentId: "agent-1" },
+      new AbortController().signal,
+    );
+    const record = rig.store.get("thread");
+    if (!record) return expect.unreachable("thread missing");
+    rig.turn.record = record;
+    rig.turn.recovering = true;
+    rig.streamThrows = sdkError("NetworkError", "unavailable", 503);
+    rig.beforeWait = () => new Promise(() => {});
+    rig.runState = { status: "cancelled", started: false, code: null };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.calls).not.toContain("runState");
+  });
+
+  test("keeps the outcome unknown when a steer was queued before the run failed", async () => {
+    const rig = await fixture();
+    const initial = deferred();
+    rig.beforeStream = () => initial.promise;
+    rig.beforeWait = () => new Promise(() => {});
+    rig.steer = async () => ({
+      outcome: "queued",
+      run: { ...rig.initialRun(), id: "steered" },
+    });
+    rig.runState = { status: "cancelled", started: false, code: null };
+    const running = rig.runtime.run(rig.turn);
+    await rig.streaming.promise;
+    expect(
+      await rig.runtime.steer(rig.turn, { text: "more", images: [] }),
+    ).toBeNull();
+    await Promise.resolve();
+    rig.streamThrows = sdkError("NetworkError", "unavailable", 503);
+    initial.resolve();
+    await running;
+    expect(rig.unknown()).toBe(true);
+    expect(rig.calls).not.toContain("runState");
+  });
+
+  test("keeps the outcome unknown when cancelling the run never settles", async () => {
+    const rig = await fixture();
+    rig.streamThrows = sdkError("NetworkError", "unavailable", 503);
+    rig.beforeWait = () => new Promise(() => {});
+    rig.onCancel = () => new Promise(() => {});
+    rig.runState = { status: "cancelled", started: false, code: null };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.terminal).toEqual(["failed"]);
+  });
+
+  test("keeps the outcome unknown when the run showed output before failing", async () => {
+    const rig = await fixture();
+    rig.waitStatus = "error";
+    rig.waitErrorCode = "internal";
+    rig.runState = { status: "error", started: false, code: "internal" };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.calls).not.toContain("runState");
+  });
+
   test("keeps the outcome unknown when the run's state cannot be read", async () => {
     const rig = await fixture();
     rig.waitThrows = sdkError("UnknownAgentError", "internal", null);
@@ -233,6 +296,7 @@ describe("Cursor runtime", () => {
 
   test("names the code of a failed run that never started", async () => {
     const rig = await fixture();
+    rig.silent = true;
     rig.waitStatus = "error";
     rig.waitErrorCode = "model_unavailable";
     rig.runState = {
@@ -776,7 +840,7 @@ const fixture = async (withLink = false) => {
     beforeSend: async () => {},
     beforeStream: async () => {},
     beforeWait: async () => {},
-    onCancel: () => {},
+    onCancel: (): void | Promise<void> => {},
     ownsAgent: async () => true,
     canResume: async () => true,
     confirmSideChat: async () => true,
@@ -787,6 +851,7 @@ const fixture = async (withLink = false) => {
     waitErrorCode: undefined as string | undefined,
     waitThrows: null as Error | null,
     streamThrows: null as Error | null,
+    silent: false,
     runState: null as CursorRunState | null,
     steer: undefined as
       | ((text: string) => Promise<SteerAckOutcome>)
@@ -811,6 +876,7 @@ const fixture = async (withLink = false) => {
       await rig.beforeStream();
       // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports failure by throwing.
       if (rig.streamThrows) throw rig.streamThrows;
+      if (rig.silent) return;
       if (rig.systemModel)
         yield {
           type: "system",
@@ -845,7 +911,7 @@ const fixture = async (withLink = false) => {
     },
     cancel: async () => {
       calls.push("cancel");
-      rig.onCancel();
+      await rig.onCancel();
     },
   } as unknown as Run;
   let sends = 0;
@@ -922,6 +988,7 @@ const fixture = async (withLink = false) => {
     store,
     sideChatOf: () => rig.sideChat,
     confirmSideChat: () => rig.confirmSideChat(),
+    inspectTimeoutMs: 20,
     send: (message) => {
       const notification = message as {
         params: { tokenUsage: { total: { totalTokens: number } } };
@@ -1111,6 +1178,12 @@ const fixture = async (withLink = false) => {
     },
     set streamThrows(value) {
       rig.streamThrows = value;
+    },
+    get silent() {
+      return rig.silent;
+    },
+    set silent(value) {
+      rig.silent = value;
     },
     get runState() {
       return rig.runState;

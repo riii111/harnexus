@@ -233,7 +233,8 @@ describe("Cursor history", () => {
       name: "a run still waiting to start",
       run: { status: "queued" },
       events: [],
-      message: "The Cursor run was still waiting to start and never ran.",
+      message:
+        "The Cursor run was still waiting to start; check its outcome before sending it again.",
     },
     {
       name: "a run that failed before it started",
@@ -255,6 +256,13 @@ describe("Cursor history", () => {
       events: [sdkEvent({ type: "status", status: "RUNNING" })],
       message:
         "The Cursor run expired after it started; some changes may already have been applied.",
+    },
+    {
+      name: "a run left running without a start time",
+      run: { status: "running" },
+      events: [],
+      message:
+        "The Cursor run did not report a result; some changes may already have been applied.",
     },
     {
       name: "a run left running",
