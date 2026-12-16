@@ -34,6 +34,7 @@ export const fakeCursorAgent = () => {
     missingRun: boolean;
     result?: string;
     runError?: { code?: string; message: string };
+    notStarted: boolean;
     cancelled: boolean;
   } = {
     messages: [],
@@ -41,6 +42,7 @@ export const fakeCursorAgent = () => {
     sendFails: false,
     resumeBusy: false,
     missingRun: false,
+    notStarted: false,
     cancelled: false,
   };
   const savedAgents = new Map<string, { agentId: string; cwd: string }>();
@@ -86,9 +88,11 @@ export const fakeCursorAgent = () => {
           runId,
           agentId,
           turnNumber: runNumber,
-          status: "running",
+          // The SDK stamps a run's start as it leaves the queue.
+          status: state.notStarted ? "queued" : "running",
           createdAt: Date.now(),
           updatedAt: Date.now(),
+          startedAt: state.notStarted ? null : Date.now(),
         });
         for (const delta of state.deltas)
           await options?.onDelta?.({

@@ -35,6 +35,34 @@ describe("createBridgeLogger", () => {
         code: "EPERM",
       },
     },
+    {
+      name: "how far a Cursor turn got",
+      entry: { event: "cursor_turn", step: "sent" },
+      expected: { event: "cursor_turn", step: "sent" },
+    },
+    {
+      name: "a failed Cursor turn with its stage, outcome and error kind",
+      entry: {
+        event: "cursor_turn",
+        step: "failed",
+        stage: "sent",
+        outcome: "not_started",
+        runStatus: "cancelled",
+        error: "NetworkError",
+        code: "unavailable",
+        httpStatus: 503,
+      },
+      expected: {
+        event: "cursor_turn",
+        step: "failed",
+        stage: "sent",
+        outcome: "not_started",
+        runStatus: "cancelled",
+        error: "NetworkError",
+        code: "unavailable",
+        httpStatus: 503,
+      },
+    },
   ])("records $name", ({ entry, expected }) => {
     const [record] = logged(entry);
 

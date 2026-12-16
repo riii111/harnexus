@@ -200,6 +200,19 @@ const serializeLogEvent = (entry: LogEvent) => {
       return serializeExternalEvent(entry);
     case "cursor_diagnostic":
       return { event: entry.event, kind: entry.kind };
+    case "cursor_turn":
+      return entry.step === "failed"
+        ? {
+            event: entry.event,
+            step: entry.step,
+            stage: entry.stage,
+            outcome: entry.outcome,
+            runStatus: entry.runStatus,
+            error: entry.error,
+            code: entry.code,
+            httpStatus: entry.httpStatus,
+          }
+        : { event: entry.event, step: entry.step };
     case "external_state_unavailable":
     case "side_chat_state_unavailable":
       return { event: entry.event };

@@ -228,6 +228,72 @@ describe("Cursor history", () => {
     expect(JSON.stringify(history)).not.toContain("hidden input");
   });
 
+  test.each([
+    {
+      name: "a run still waiting to start",
+      run: { status: "queued" },
+      events: [],
+      message:
+        "The Cursor run was still waiting to start; check its outcome before sending it again.",
+    },
+    {
+      name: "a run that failed before it started",
+      run: { status: "error", error: "[model_unavailable] secret detail" },
+      events: [],
+      message:
+        "The Cursor run ended before it started, so nothing ran. Cursor reported model_unavailable.",
+    },
+    {
+      name: "a run that failed after it started",
+      run: { status: "error", startedAt: 1500, error: "no code here" },
+      events: [],
+      message:
+        "The Cursor run failed after it started; some changes may already have been applied.",
+    },
+    {
+      name: "a run that expired after an event",
+      run: { status: "expired" },
+      events: [sdkEvent({ type: "status", status: "RUNNING" })],
+      message:
+        "The Cursor run expired after it started; some changes may already have been applied.",
+    },
+    {
+      name: "a run left running without a start time",
+      run: { status: "running" },
+      events: [],
+      message:
+        "The Cursor run did not report a result; some changes may already have been applied.",
+    },
+    {
+      name: "a run left running",
+      run: { status: "running", startedAt: 1500 },
+      events: [],
+      message:
+        "The Cursor run did not report a result; some changes may already have been applied.",
+    },
+  ])("tells whether $name ran", ({ run, events, message }) => {
+    const history = cursorHistory(
+      [
+        {
+          run: {
+            runId: "run-a",
+            agentId: "agent",
+            turnNumber: 1,
+            createdAt: 1000,
+            updatedAt: 2000,
+            ...run,
+          } as LocalAgentRunDocument,
+          events,
+        },
+      ],
+      { threadId: "thread", cwd: "/work" },
+    );
+    const turn = history.turns[0]!.turn;
+    expect(turn.status).toBe("failed");
+    expect(turn.error?.message).toBe(message);
+    expect(JSON.stringify(history)).not.toContain("secret");
+  });
+
   test("keeps partial text as commentary when a run is unfinished", () => {
     const run = {
       runId: "run-a",

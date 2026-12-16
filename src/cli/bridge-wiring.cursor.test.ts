@@ -1893,6 +1893,50 @@ describe("Cursor bridge wiring", () => {
     }
   });
 
+  test("accepts the next ordinary message after a run that failed without starting", async () => {
+    const rig = await fixture();
+    try {
+      const { sdk, sent, send, open, store } = rig;
+      await open("thread", 1);
+      const messages = sdk.state.messages;
+      sdk.state.messages = [];
+      sdk.state.notStarted = true;
+      sdk.state.runError = {
+        code: "unavailable",
+        message: "synthetic disconnect",
+      };
+      expect(
+        await send(
+          turn(40, "thread", "request", {
+            clientUserMessageId: "unstarted-1",
+          }),
+        ),
+      ).toBeNull();
+      await until(() => completed(sent) === 1);
+      expect(JSON.stringify(sent)).toContain(
+        "the run never started, so nothing ran",
+      );
+      expect(store.get("thread")?.runState).not.toBe("outcomeUnknown");
+      sdk.state.messages = messages;
+      sdk.state.notStarted = false;
+      delete sdk.state.runError;
+      expect(
+        await send(
+          turn(41, "thread", "again", { clientUserMessageId: "unstarted-2" }),
+        ),
+      ).toBeNull();
+      await until(() => completed(sent) === 2);
+      expect(
+        sdk.calls.filter((call) => call.operation === "send"),
+      ).toHaveLength(2);
+      expect(JSON.stringify(sent)).not.toContain(
+        "stopped before its outcome was known",
+      );
+    } finally {
+      rig.close();
+    }
+  });
+
   test("clears the running marker for a documented terminal limit failure", async () => {
     const rig = await fixture();
     try {

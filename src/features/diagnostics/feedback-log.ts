@@ -366,6 +366,9 @@ const FIELD_PATTERNS: Record<string, RegExp> = {
   command: WORD,
   reply: WORD,
   effort: WORD,
+  stage: WORD,
+  outcome: WORD,
+  runStatus: WORD,
   method: METHOD,
   version: VERSION,
   bun: VERSION,
@@ -396,6 +399,7 @@ const FIELD_PATTERNS: Record<string, RegExp> = {
   sessionStartMs: NUMBER_ONLY,
   firstMessageMs: NUMBER_ONLY,
   turnMs: NUMBER_ONLY,
+  httpStatus: NUMBER_ONLY,
 };
 
 const SETTING_KEYS = new Set([
