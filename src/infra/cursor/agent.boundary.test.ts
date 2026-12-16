@@ -292,6 +292,75 @@ describe("createCursorAgents", () => {
     }
   });
 
+  test("tells from the local store whether a run ever started", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cursor-run-state-"));
+    const store = await SqliteLocalAgentStore.open({
+      stateRoot: dir,
+      workspaceRef: dir,
+    });
+    try {
+      await store.agents.create({
+        agent: {
+          agentId: "agent",
+          cwd: dir,
+          status: "idle",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      });
+      let turnNumber = 0;
+      const run = (runId: string, extra: object) =>
+        store.runs.create({
+          run: {
+            runId,
+            agentId: "agent",
+            turnNumber: ++turnNumber,
+            status: "queued",
+            createdAt: 1,
+            updatedAt: 2,
+            ...extra,
+          },
+        });
+      await run("queued", {});
+      await run("failed", {
+        status: "error",
+        error: "[model_unavailable] text",
+      });
+      await run("evented", { status: "error" });
+      await store.runEvents.append({
+        runId: "evented",
+        eventType: "run_stream_event",
+        payload: { schemaVersion: 1, type: "done" },
+      });
+      const agents = createCursorAgents({
+        stateRoot: dir,
+        workspaceRef: dir,
+        load: async () => Result.ok({ store, Agent: {} as never }),
+      });
+      const state = async (runId: string, cwd = dir) => {
+        const read = await agents.runState("agent", cwd, runId);
+        return read.isOk() ? read.value : "failed to read";
+      };
+
+      expect(await state("queued")).toEqual({
+        status: "queued",
+        started: false,
+        code: null,
+      });
+      expect(await state("failed")).toEqual({
+        status: "error",
+        started: false,
+        code: "model_unavailable",
+      });
+      expect(await state("evented")).toMatchObject({ started: true });
+      expect(await state("missing")).toBeNull();
+      expect(await state("queued", "/elsewhere")).toBeNull();
+    } finally {
+      await store.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("allows the SDK to clear an orphaned run before checking availability", async () => {
     const rig = await recoveryStore(false);
     try {

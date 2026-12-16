@@ -13,6 +13,7 @@ import type {
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
+import type { CursorRunState } from "../../../infra/cursor/agent.boundary.ts";
 import { openThreadStore } from "../../../infra/thread-store.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
 import { renderTurnStarted } from "../turn/turn.view.ts";
@@ -138,6 +139,129 @@ describe("Cursor runtime", () => {
     expect(rig.calls.filter((call) => call === "wait")).toHaveLength(1);
     expect(rig.terminal).toHaveLength(1);
     expect(rig.diagnostics).toEqual(["stop_requested"]);
+  });
+
+  test("records each stage a completed turn reaches", async () => {
+    const rig = await fixture();
+    await rig.runtime.run(rig.turn);
+    expect(rig.turnEvents).toEqual([
+      { event: "cursor_turn", step: "model_selected" },
+      { event: "cursor_turn", step: "sent" },
+      { event: "cursor_turn", step: "started" },
+      { event: "cursor_turn", step: "result_received" },
+    ]);
+  });
+
+  test("lets a message be sent again when its run ended without starting", async () => {
+    const rig = await fixture();
+    rig.streamThrows = sdkError("NetworkError", "unavailable", 503);
+    rig.beforeWait = () => new Promise(() => {});
+    rig.runState = { status: "cancelled", started: false, code: null };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(false);
+    expect(rig.terminal).toEqual(["failed"]);
+    expect(rig.failureMessages).toEqual([
+      "Cursor accepted the message but the run never started, so nothing ran; it can be sent again. Cursor reported unavailable.",
+    ]);
+    expect(rig.calls.filter((call) => call === "cancel")).toHaveLength(1);
+    expect(rig.calls.indexOf("cancel")).toBeLessThan(
+      rig.calls.indexOf("runState"),
+    );
+    expect(rig.turnEvents.at(-1)).toEqual({
+      event: "cursor_turn",
+      step: "failed",
+      stage: "sent",
+      outcome: "not_started",
+      runStatus: "cancelled",
+      error: "NetworkError",
+      code: "unavailable",
+      httpStatus: 503,
+    });
+    expect(JSON.stringify(rig.turnEvents)).not.toContain("secret");
+  });
+
+  test("keeps the outcome unknown when its run is still waiting to start", async () => {
+    const rig = await fixture();
+    rig.streamThrows = sdkError("NetworkError", "unavailable", 503);
+    rig.runState = { status: "queued", started: false, code: null };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.failureMessages[0]).toStartWith(
+      "Cursor accepted the message but the run was still waiting to start",
+    );
+    expect(rig.turnEvents.at(-1)).toMatchObject({
+      step: "failed",
+      outcome: "queued",
+      runStatus: "queued",
+    });
+  });
+
+  test("keeps the outcome unknown when its run had started", async () => {
+    const rig = await fixture();
+    rig.streamThrows = new Error("secret");
+    rig.runState = { status: "running", started: true, code: null };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.failureMessages).toEqual([
+      "The Cursor stream ended unexpectedly; check its outcome before continuing.",
+    ]);
+    expect(rig.turnEvents.at(-1)).toEqual({
+      event: "cursor_turn",
+      step: "failed",
+      stage: "sent",
+      outcome: "unknown",
+      runStatus: "running",
+      error: "other",
+      code: null,
+      httpStatus: null,
+    });
+  });
+
+  test("keeps the outcome unknown when the run's state cannot be read", async () => {
+    const rig = await fixture();
+    rig.waitThrows = sdkError("UnknownAgentError", "internal", null);
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(true);
+    expect(rig.turnEvents.at(-1)).toMatchObject({
+      stage: "sent",
+      outcome: "unknown",
+      runStatus: null,
+      error: "UnknownAgentError",
+      code: "internal",
+    });
+  });
+
+  test("names the code of a failed run that never started", async () => {
+    const rig = await fixture();
+    rig.waitStatus = "error";
+    rig.waitErrorCode = "model_unavailable";
+    rig.runState = {
+      status: "error",
+      started: false,
+      code: "model_unavailable",
+    };
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(false);
+    expect(rig.failureMessages).toEqual([
+      "Cursor accepted the message but the run never started, so nothing ran; it can be sent again. Cursor reported model_unavailable.",
+    ]);
+    expect(rig.turnEvents.at(-1)).toMatchObject({
+      stage: "result_received",
+      outcome: "not_started",
+      runStatus: "error",
+    });
+  });
+
+  test("fails a run that stopped at a known limit without asking for a check", async () => {
+    const rig = await fixture();
+    rig.waitStatus = "error";
+    rig.waitErrorCode = "run_limit_reached";
+    await rig.runtime.run(rig.turn);
+    expect(rig.unknown()).toBe(false);
+    expect(rig.failureMessages).toEqual([
+      "The Cursor run failed. Cursor reported run_limit_reached.",
+    ]);
+    expect(rig.calls).not.toContain("runState");
   });
 
   test("keeps the outcome unknown when sending fails", async () => {
@@ -598,6 +722,13 @@ const deferredValue = <T>() => {
   return { promise, resolve };
 };
 
+const sdkError = (name: string, code: string, status: number | null) =>
+  Object.assign(new Error("secret prompt text"), {
+    name,
+    code,
+    ...(status !== null && { status }),
+  });
+
 const fixture = async (withLink = false) => {
   const dir = await mkdtemp(join(tmpdir(), "cursor-runtime-"));
   dirs.push(dir);
@@ -616,6 +747,7 @@ const fixture = async (withLink = false) => {
   const output: string[] = [];
   const failureMessages: string[] = [];
   const diagnostics: string[] = [];
+  const turnEvents: object[] = [];
   const usageTotals: number[] = [];
   let unknown = false;
   let stoppedLink = false;
@@ -651,7 +783,11 @@ const fixture = async (withLink = false) => {
     followupRun: undefined as Run | undefined,
     firstRun: undefined as Run | undefined,
     unsettled: false,
-    waitStatus: "finished" as "finished" | "cancelled",
+    waitStatus: "finished" as "finished" | "cancelled" | "error",
+    waitErrorCode: undefined as string | undefined,
+    waitThrows: null as Error | null,
+    streamThrows: null as Error | null,
+    runState: null as CursorRunState | null,
     steer: undefined as
       | ((text: string) => Promise<SteerAckOutcome>)
       | undefined,
@@ -673,6 +809,8 @@ const fixture = async (withLink = false) => {
     stream: async function* () {
       streaming.resolve();
       await rig.beforeStream();
+      // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports failure by throwing.
+      if (rig.streamThrows) throw rig.streamThrows;
       if (rig.systemModel)
         yield {
           type: "system",
@@ -693,9 +831,14 @@ const fixture = async (withLink = false) => {
     wait: async () => {
       calls.push("wait");
       await rig.beforeWait();
+      // oxlint-disable-next-line harnexus/no-throw-try-catch -- the SDK reports failure by throwing.
+      if (rig.waitThrows) throw rig.waitThrows;
       return {
         id: "run",
         status: rig.waitStatus,
+        ...(rig.waitErrorCode !== undefined && {
+          error: { message: "secret detail", code: rig.waitErrorCode },
+        }),
         model: { id: "model" },
         usage: rig.usage,
       };
@@ -750,6 +893,10 @@ const fixture = async (withLink = false) => {
     ownsAgent: async () => Result.ok(await rig.ownsAgent()),
     canResume: async () => Result.ok(await rig.canResume()),
     hasRun: async () => Result.ok(true),
+    runState: async () => {
+      calls.push("runState");
+      return Result.ok(rig.runState);
+    },
     open: async (options: {
       approval: Pick<AgentOptions, "tools" | "local">;
     }) => {
@@ -781,7 +928,10 @@ const fixture = async (withLink = false) => {
       };
       usageTotals.push(notification.params.tokenUsage.total.totalTokens);
     },
-    log: ({ kind }) => diagnostics.push(kind),
+    log: (entry) => {
+      if (entry.event === "cursor_diagnostic") diagnostics.push(entry.kind);
+      else turnEvents.push(entry);
+    },
     ...(withLink && {
       links: {
         open: () => ({
@@ -846,6 +996,7 @@ const fixture = async (withLink = false) => {
       rig.usage = value;
     },
     diagnostics,
+    turnEvents,
     runtime,
     sentTexts: rig.sentTexts,
     get sideChat() {
@@ -942,6 +1093,30 @@ const fixture = async (withLink = false) => {
     },
     set systemModel(value) {
       rig.systemModel = value;
+    },
+    get waitErrorCode() {
+      return rig.waitErrorCode;
+    },
+    set waitErrorCode(value) {
+      rig.waitErrorCode = value;
+    },
+    get waitThrows() {
+      return rig.waitThrows;
+    },
+    set waitThrows(value) {
+      rig.waitThrows = value;
+    },
+    get streamThrows() {
+      return rig.streamThrows;
+    },
+    set streamThrows(value) {
+      rig.streamThrows = value;
+    },
+    get runState() {
+      return rig.runState;
+    },
+    set runState(value) {
+      rig.runState = value;
     },
     get sendFails() {
       return rig.sendFails;

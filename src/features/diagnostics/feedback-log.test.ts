@@ -37,6 +37,33 @@ describe("parseLog", () => {
     expect(JSON.stringify(parsed.lines)).not.toContain("synthetic-secret");
     expect(JSON.stringify(selected.window)).not.toContain("synthetic-secret");
   });
+  test("keeps how far a Cursor turn got without its free text", () => {
+    const parsed = parseLog(
+      lines({
+        time: TIME,
+        pid: 1,
+        event: "cursor_turn",
+        step: "failed",
+        stage: "sent",
+        outcome: "not_started",
+        runStatus: "cancelled",
+        error: "NetworkError",
+        code: "unavailable",
+        httpStatus: 503,
+        message: "synthetic-secret",
+      }),
+    );
+    expect(parsed.lines[0]?.fields).toEqual({
+      step: "failed",
+      stage: "sent",
+      outcome: "not_started",
+      runStatus: "cancelled",
+      error: "NetworkError",
+      code: "unavailable",
+      httpStatus: 503,
+    });
+  });
+
   test("keeps known fields whose values look like what harnexus writes", () => {
     const parsed = parseLog(
       lines({

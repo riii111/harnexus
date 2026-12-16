@@ -1,10 +1,11 @@
 import { join } from "node:path";
 
-import type { SDKAgent, TokenUsage } from "@cursor/sdk";
+import type { Run, SDKAgent, TokenUsage } from "@cursor/sdk";
 import { Result } from "better-result";
 
 import {
   closeCursor,
+  type CursorRunState,
   type createCursorAgents,
   nextCursorMessage,
   sendCursor,
@@ -16,9 +17,13 @@ import {
   cursorModels,
   selectCursorModel,
 } from "../../../infra/cursor/models.ts";
-import { validateCursorModels } from "../../../infra/cursor/sdk.boundary.ts";
+import {
+  type CursorErrorDetail,
+  validateCursorModels,
+} from "../../../infra/cursor/sdk.boundary.ts";
 import type { cursorSession } from "../../../infra/cursor/session.ts";
 import type { ThreadStore } from "../../../infra/thread-store.ts";
+import { errorCode } from "../../../lib/error-code.ts";
 import { readRegularTextFileIfExists } from "../../../lib/fs.boundary.ts";
 import { ABORTED, waitForAbort } from "../../../lib/wait-for-abort.ts";
 import type { createCodexLink } from "../../link/codex-link.ts";
@@ -29,7 +34,11 @@ import { RECOVERY_CONTEXT } from "../turn/recovery.view.ts";
 import { createTurnRecords } from "../turn/turn-records.ts";
 import type { RunningTurn, TurnRuntime } from "../turn/turn-runtime.ts";
 import { cursorApprovals } from "./approvals.ts";
-import type { CursorLogEvent } from "./diagnostics.ts";
+import type {
+  CursorLogEvent,
+  CursorOutcome,
+  CursorStage,
+} from "./diagnostics.ts";
 import { cursorLink } from "./link.ts";
 import { createRunDisplay } from "./run-display.ts";
 import { cursorSteering } from "./steering.ts";
@@ -37,6 +46,17 @@ import { cursorSteering } from "./steering.ts";
 type CursorTag = "CursorFailed";
 const STEER_UNCONFIRMED =
   "The Cursor additional instruction is unconfirmed; inspect the history before continuing.";
+const NOT_STARTED =
+  "Cursor accepted the message but the run never started, so nothing ran; it can be sent again.";
+const STILL_QUEUED =
+  "Cursor accepted the message but the run was still waiting to start; check its outcome before sending it again.";
+const STAGES: CursorStage[] = [
+  "preparing",
+  "model_selected",
+  "sent",
+  "started",
+  "result_received",
+];
 type ActiveCursorTurn = {
   turnId: string;
   abort: AbortController;
@@ -93,12 +113,6 @@ export const createCursorRuntime = <Tag extends string>(
     held.steering.stop();
   };
 
-  const fail = (turn: Turn, message: string) => {
-    if (turn.recovering)
-      log({ event: "cursor_diagnostic", kind: "recovery_unconfirmed" });
-    turn.fail({ _tag: "CursorFailed", message });
-  };
-
   const run = async (turn: Turn) => {
     if (!isCursor(turn)) return inner.run(turn as RunningTurn<Tag>);
     const abort = new AbortController();
@@ -115,6 +129,55 @@ export const createCursorRuntime = <Tag extends string>(
       link: null,
     };
     live.set(turn.threadId, held);
+    let stage: CursorStage = "preparing";
+    let unknown = false;
+    const reach = (next: Exclude<CursorStage, "preparing">) => {
+      if (STAGES.indexOf(next) <= STAGES.indexOf(stage)) return;
+      stage = next;
+      log({ event: "cursor_turn", step: next });
+    };
+
+    const markUnknown = () => {
+      unknown = true;
+      turn.markOutcomeUnknown();
+    };
+
+    const fail = (
+      message: string,
+      {
+        error = null,
+        code = null,
+        state = null,
+        outcome = unknown ? "unknown" : "failed",
+      }: {
+        error?: CursorErrorDetail | null | undefined;
+        code?: string | null;
+        state?: CursorRunState | null;
+        outcome?: CursorOutcome;
+      } = {},
+    ) => {
+      if (turn.recovering)
+        log({ event: "cursor_diagnostic", kind: "recovery_unconfirmed" });
+      const reported = code ?? error?.code ?? state?.code ?? null;
+      log({
+        event: "cursor_turn",
+        step: "failed",
+        stage,
+        outcome,
+        runStatus: state?.status ?? null,
+        error: error?.name ?? null,
+        code: reported,
+        httpStatus: error?.status ?? null,
+      });
+      turn.fail({
+        _tag: "CursorFailed",
+        message:
+          reported === null
+            ? message
+            : `${message} Cursor reported ${reported}.`,
+      });
+    };
+
     let agent: SDKAgent | null = null;
     let closeLink: (() => void) | undefined;
     try {
@@ -123,7 +186,7 @@ export const createCursorRuntime = <Tag extends string>(
         turn.input.images.length ||
         turn.input.tabCandidates.length
       ) {
-        fail(turn, "Cursor currently accepts text input only.");
+        fail("Cursor currently accepts text input only.");
         return;
       }
 
@@ -134,7 +197,7 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       if (!(await ownsThread(turn.threadId))) {
-        fail(turn, "The thread's conversation ownership cannot be confirmed.");
+        fail("The thread's conversation ownership cannot be confirmed.");
         return;
       }
 
@@ -145,17 +208,16 @@ export const createCursorRuntime = <Tag extends string>(
 
       const context = await session.forTurn(agents.preloadModules);
       if (context.isErr()) {
-        fail(turn, "Cursor login is unavailable or has changed.");
+        fail("Cursor login is unavailable or has changed.", {
+          error: context.error.detail,
+        });
         return;
       }
 
       const { options, identity, catalog: listed } = context.value;
       const prior = turn.record.cursor;
       if (prior && !sameCursorIdentity(prior, identity)) {
-        fail(
-          turn,
-          "This Cursor conversation belongs to a different login or team.",
-        );
+        fail("This Cursor conversation belongs to a different login or team.");
         return;
       }
 
@@ -165,9 +227,8 @@ export const createCursorRuntime = <Tag extends string>(
           ? await agents.ownsAgent(prior.agentId, turn.record.worktree)
           : null;
         if (available === null || available.isErr() || !available.value) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           fail(
-            turn,
             "Cursor recovery cannot be verified; inspect the previous result before continuing.",
           );
           return;
@@ -175,7 +236,7 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       if (listed === null) {
-        fail(turn, "Cursor models are unavailable.");
+        fail("Cursor models are unavailable.");
         return;
       }
 
@@ -183,7 +244,9 @@ export const createCursorRuntime = <Tag extends string>(
         ? validateCursorModels(listed.value)
         : listed;
       if (catalog.isErr()) {
-        fail(turn, "Cursor models are unavailable.");
+        fail("Cursor models are unavailable.", {
+          error: catalog.error.detail,
+        });
         return;
       }
 
@@ -195,9 +258,11 @@ export const createCursorRuntime = <Tag extends string>(
           : (turn.input.effort ?? undefined);
       const selected = selectCursorModel(catalog.value, turn.model, effort);
       if (selected.selection === null) {
-        fail(turn, "The selected Cursor model or effort is unavailable.");
+        fail("The selected Cursor model or effort is unavailable.");
         return;
       }
+
+      reach("model_selected");
 
       if (held.abort.signal.aborted) {
         turn.finish({ status: "interrupted" }, null);
@@ -255,7 +320,9 @@ export const createCursorRuntime = <Tag extends string>(
         ...(bridgeLink !== undefined && { customTools: bridgeLink.tools }),
       });
       if (opened.isErr()) {
-        fail(turn, "The Cursor conversation could not be opened.");
+        fail("The Cursor conversation could not be opened.", {
+          error: opened.error.detail,
+        });
         return;
       }
 
@@ -265,7 +332,7 @@ export const createCursorRuntime = <Tag extends string>(
         agent.agentId.startsWith("bc-") ||
         (prior && agent.agentId !== prior.agentId)
       ) {
-        fail(turn, "Cursor returned an invalid local conversation identifier.");
+        fail("Cursor returned an invalid local conversation identifier.");
         return;
       }
 
@@ -284,7 +351,6 @@ export const createCursorRuntime = <Tag extends string>(
           turn.finish({ status: "interrupted" }, null);
         else
           fail(
-            turn,
             "The Cursor conversation could not be saved or is already in use.",
           );
         return;
@@ -294,7 +360,7 @@ export const createCursorRuntime = <Tag extends string>(
         join(turn.record.worktree, "AGENTS.md"),
       );
       if (instructions.isErr()) {
-        fail(turn, "The workspace instructions could not be read.");
+        fail("The workspace instructions could not be read.");
         return;
       }
 
@@ -308,7 +374,7 @@ export const createCursorRuntime = <Tag extends string>(
           "runs",
         );
         if (history.isErr()) {
-          fail(turn, "The Cursor conversation history could not be verified.");
+          fail("The Cursor conversation history could not be verified.");
           return;
         }
 
@@ -338,7 +404,7 @@ export const createCursorRuntime = <Tag extends string>(
         Result.ok(value.identity),
       );
       if (rechecked.isErr() || !sameCursorIdentity(rechecked.value, identity)) {
-        fail(turn, "The Cursor login changed before the message was sent.");
+        fail("The Cursor login changed before the message was sent.");
         return;
       }
 
@@ -353,9 +419,8 @@ export const createCursorRuntime = <Tag extends string>(
           turn.record.worktree,
         );
         if (available.isErr() || !available.value) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           fail(
-            turn,
             "Cursor recovery cannot be verified; inspect the previous result before continuing.",
           );
           return;
@@ -363,20 +428,22 @@ export const createCursorRuntime = <Tag extends string>(
       }
 
       if (held.abort.signal.aborted) {
-        if (turn.recovering) turn.markOutcomeUnknown();
+        if (turn.recovering) markUnknown();
         turn.finish({ status: "interrupted" }, null);
         return;
       }
 
       const started = await sendCursor(agent, text, selected.selection, mode);
       if (started.isErr()) {
-        turn.markOutcomeUnknown();
+        markUnknown();
         fail(
-          turn,
           "The Cursor message may have been sent; check its outcome before continuing.",
+          { error: started.error.detail },
         );
         return;
       }
+
+      reach("sent");
 
       if (
         started.value.agentId !== agent.agentId ||
@@ -384,17 +451,16 @@ export const createCursorRuntime = <Tag extends string>(
         started.value.id === ""
       ) {
         stop(held);
-        turn.markOutcomeUnknown();
-        fail(turn, "The Cursor run could not be matched to this conversation.");
+        markUnknown();
+        fail("The Cursor run could not be matched to this conversation.");
         return;
       }
 
       held.steering.setRun(started.value);
       if (!(await confirmSideChat(turn.threadId))) {
         stop(held);
-        turn.markOutcomeUnknown();
+        markUnknown();
         fail(
-          turn,
           "The Cursor message was sent but its side chat state could not be saved.",
         );
         return;
@@ -411,10 +477,55 @@ export const createCursorRuntime = <Tag extends string>(
         records.note(turn.threadId, turn.turnId, started.value.id);
       else if (turn.recovering) {
         stop(held);
-        turn.markOutcomeUnknown();
-        fail(turn, "The Cursor run could not be matched to its history.");
+        markUnknown();
+        fail("The Cursor run could not be matched to its history.");
         return;
       }
+
+      const firstRun = started.value;
+      // Only a first run that nothing else touched can be told apart as never started, since a steer or a follow-up could have run in its place.
+      const inspect = async (current: Run) => {
+        if (
+          agent === null ||
+          current !== firstRun ||
+          followupQueue.length > 0 ||
+          held.steering.hasUnconfirmed() ||
+          held.link?.hasUnsettledWrite()
+        )
+          return null;
+        stop(held);
+        await held.steering.cancellation(current);
+        const state = await agents.runState(
+          agent.agentId,
+          turn.record.worktree,
+          current.id,
+        );
+        return state.isOk() ? state.value : null;
+      };
+
+      // A failed run that the store shows ended without starting ran nothing, so the turn fails plainly and the message can be sent again; otherwise its outcome stays unknown.
+      const failRun = async (
+        current: Run,
+        message: string,
+        error: CursorErrorDetail | null | undefined,
+        code: string | null = null,
+      ) => {
+        const state = await inspect(current);
+        if (state !== null && !state.started && ENDED.has(state.status)) {
+          fail(NOT_STARTED, { error, code, state, outcome: "not_started" });
+          return;
+        }
+
+        markUnknown();
+        const queued =
+          state !== null && !state.started && state.status === "queued";
+        fail(queued ? STILL_QUEUED : message, {
+          error,
+          code,
+          state,
+          ...(queued && { outcome: "queued" as const }),
+        });
+      };
 
       const followupQueue: (
         | { run: typeof started.value }
@@ -425,19 +536,15 @@ export const createCursorRuntime = <Tag extends string>(
         const nextRun = followupQueue.shift();
         if (nextRun === undefined) break;
         if (held.abort.signal.aborted && "text" in nextRun) {
-          turn.markOutcomeUnknown();
-          fail(
-            turn,
-            "The Cursor result is unknown; check it before continuing.",
-          );
+          markUnknown();
+          fail("The Cursor result is unknown; check it before continuing.");
           return;
         }
 
         if ("text" in nextRun && held.link?.hasUnsettledWrite()) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           stop(held);
           fail(
-            turn,
             "A Cursor thread write is unconfirmed; inspect its outcome before continuing.",
           );
           return;
@@ -448,10 +555,9 @@ export const createCursorRuntime = <Tag extends string>(
             ? Result.ok(nextRun.run)
             : await sendCursor(agent, nextRun.text, selected.selection, mode);
         if (next.isErr()) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           stop(held);
           fail(
-            turn,
             "The Cursor follow-up may have been sent; check its outcome before continuing.",
           );
           return;
@@ -465,9 +571,8 @@ export const createCursorRuntime = <Tag extends string>(
           ("text" in nextRun && seenRuns.has(current.id))
         ) {
           stop(held);
-          turn.markOutcomeUnknown();
+          markUnknown();
           fail(
-            turn,
             "The Cursor follow-up could not be matched to a new run; inspect the history before continuing.",
           );
           return;
@@ -486,14 +591,19 @@ export const createCursorRuntime = <Tag extends string>(
         const display = createRunDisplay(turn, selected.selection.id, now, log);
         const openedStream = await streamCursor(current);
         if (openedStream.isErr()) {
-          turn.markOutcomeUnknown();
-          stop(held);
-          fail(
-            turn,
-            held.steering.hasUnconfirmed()
-              ? STEER_UNCONFIRMED
-              : "The Cursor stream could not be opened; check its outcome before continuing.",
-          );
+          if (held.steering.hasUnconfirmed()) {
+            markUnknown();
+            stop(held);
+            fail(STEER_UNCONFIRMED, { error: openedStream.error.detail });
+          } else {
+            stop(held);
+            await failRun(
+              current,
+              "The Cursor stream could not be opened; check its outcome before continuing.",
+              openedStream.error.detail,
+            );
+          }
+
           return;
         }
 
@@ -505,40 +615,62 @@ export const createCursorRuntime = <Tag extends string>(
           );
           if (next === ABORTED) break;
           if (next.isErr()) {
-            turn.markOutcomeUnknown();
-            stop(held);
-            fail(
-              turn,
-              held.steering.hasUnconfirmed()
-                ? STEER_UNCONFIRMED
-                : "The Cursor stream ended unexpectedly; check its outcome before continuing.",
-            );
+            if (held.steering.hasUnconfirmed()) {
+              markUnknown();
+              stop(held);
+              fail(STEER_UNCONFIRMED, { error: next.error.detail });
+            } else {
+              stop(held);
+              await failRun(
+                current,
+                "The Cursor stream ended unexpectedly; check its outcome before continuing.",
+                next.error.detail,
+              );
+            }
+
             return;
           }
 
           if (next.value.done) break;
+          reach("started");
           if (turn.isOpen()) display.show(next.value.value);
         }
 
         const ended =
           terminal ?? (await waitForAbort(waiting, held.abort.signal));
-        if (ended === ABORTED || ended.isErr()) {
-          turn.markOutcomeUnknown();
+        if (
+          ended === ABORTED ||
+          (ended.isErr() && held.steering.hasUnconfirmed())
+        ) {
+          markUnknown();
           fail(
-            turn,
             held.steering.hasUnconfirmed()
               ? STEER_UNCONFIRMED
               : "The Cursor result is unknown; check it before continuing.",
+            {
+              error:
+                ended !== ABORTED && ended.isErr() ? ended.error.detail : null,
+            },
           );
           return;
         }
 
+        if (ended.isErr()) {
+          await failRun(
+            current,
+            "The Cursor result is unknown; check it before continuing.",
+            ended.error.detail,
+          );
+          return;
+        }
+
+        reach("result_received");
         const result = ended.value;
         const followups = await held.steering.afterRun();
         if (followups === null) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           stop(held);
-          fail(turn, STEER_UNCONFIRMED);
+          fail(STEER_UNCONFIRMED);
           return;
         }
 
@@ -552,9 +684,9 @@ export const createCursorRuntime = <Tag extends string>(
             followupQueue.push(followup);
           }
         } else if (followups.length > 0 || followupQueue.length > 0) {
-          turn.markOutcomeUnknown();
+          markUnknown();
           stop(held);
-          fail(turn, STEER_UNCONFIRMED);
+          fail(STEER_UNCONFIRMED);
           return;
         }
 
@@ -568,16 +700,17 @@ export const createCursorRuntime = <Tag extends string>(
           turn.finish({ status: "interrupted" }, null);
         else if (result.status === "finished")
           turn.finish({ status: "completed" }, null);
-        else {
-          if (!isKnownTerminalFailure(result.error?.code)) {
-            turn.markOutcomeUnknown();
-            fail(
-              turn,
-              "The Cursor result is unknown; check it before continuing.",
-            );
-          } else {
-            fail(turn, "The Cursor run failed.");
-          }
+        else if (isKnownTerminalFailure(result.error?.code)) {
+          fail("The Cursor run failed.", {
+            code: errorCode(result.error?.code),
+          });
+        } else {
+          await failRun(
+            current,
+            "The Cursor result is unknown; check it before continuing.",
+            null,
+            errorCode(result.error?.code),
+          );
         }
       }
     } finally {
@@ -633,6 +766,8 @@ export const createCursorRuntime = <Tag extends string>(
     },
   };
 };
+
+const ENDED = new Set(["cancelled", "error", "expired"]);
 
 const isKnownTerminalFailure = (code: string | undefined) =>
   code === "run_limit_reached" ||

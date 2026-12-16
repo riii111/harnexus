@@ -1,8 +1,10 @@
 import type {
   LocalAgentRunDocument,
   LocalAgentRunEventDocument,
+  LocalAgentRunStatus,
 } from "@cursor/sdk";
 
+import { leadingErrorCode } from "../../../lib/error-code.ts";
 import { isObject } from "../../../lib/object.ts";
 import {
   historyTurnId,
@@ -198,11 +200,33 @@ export const cursorHistory = (
             ? { status: "interrupted" as const }
             : {
                 status: "failed" as const,
-                message: "Cursor run outcome is unavailable.",
+                message: unfinishedMessage(
+                  run.status,
+                  run.startedAt != null || events.length > 0,
+                  leadingErrorCode(run.error),
+                ),
               };
       const closed = closeTurnUnchecked(state, outcome, run.updatedAt);
       noteItems(items, closed.notifications);
       return { turn: closed.turn, items: [...items.values()] };
     });
   return { turns, incomplete: incompleteTurns };
+};
+
+// A run that never started ran nothing, so it can be sent again; one that started may have changed files before it stopped.
+const unfinishedMessage = (
+  status: LocalAgentRunStatus,
+  started: boolean,
+  code: string | null,
+) => {
+  const message = !started
+    ? status === "queued"
+      ? "The Cursor run was still waiting to start and never ran."
+      : "The Cursor run ended before it started, so nothing ran."
+    : status === "error"
+      ? "The Cursor run failed after it started; some changes may already have been applied."
+      : status === "expired"
+        ? "The Cursor run expired after it started; some changes may already have been applied."
+        : "The Cursor run did not report a result; some changes may already have been applied.";
+  return code === null ? message : `${message} Cursor reported ${code}.`;
 };

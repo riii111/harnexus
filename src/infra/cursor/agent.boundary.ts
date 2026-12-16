@@ -1,6 +1,7 @@
 import type {
   Agent,
   AgentOptions,
+  LocalAgentRunStatus,
   LocalAgentStore,
   ModelSelection,
   Run,
@@ -10,11 +11,19 @@ import type {
 } from "@cursor/sdk";
 import { Result } from "better-result";
 
+import { leadingErrorCode } from "../../lib/error-code.ts";
 import {
   cursorCall,
   cursorFailure,
   type CursorFailure,
 } from "./sdk.boundary.ts";
+
+// How far a run got, read from the local store: whether it ever started and whether it left any event.
+export type CursorRunState = {
+  status: LocalAgentRunStatus;
+  started: boolean;
+  code: string | null;
+};
 
 type AgentApi = Pick<typeof Agent, "create" | "resume">;
 type Backend = {
@@ -116,6 +125,29 @@ export const createCursorAgents = ({
         return false;
       const run = await loaded.value.store.runs.get({ agentId, runId });
       return run !== null && run.agentId === agentId && run.runId === runId;
+    });
+  };
+
+  const runState = async (agentId: string, cwd: string, runId: string) => {
+    if (!agentId || agentId.startsWith("bc-") || !runId)
+      return Result.err(cursorFailure("configuration"));
+    const loaded = await getBackend();
+    if (loaded.isErr()) return loaded;
+    return cursorCall(async (): Promise<CursorRunState | null> => {
+      const { store } = loaded.value;
+      const agent = await store.agents.get({ agentId });
+      if (agent === null || agent.agentId !== agentId || agent.cwd !== cwd)
+        return null;
+      const run = await store.runs.get({ agentId, runId });
+      if (run === null || run.agentId !== agentId || run.runId !== runId)
+        return null;
+      const events = await store.runEvents.list({ runId, limit: 1 });
+      return {
+        status: run.status,
+        started: run.startedAt != null || events.items.length > 0,
+        // The local store keeps a run's error as "[code] message", and only the code is read.
+        code: leadingErrorCode(run.error),
+      };
     });
   };
 
@@ -237,6 +269,7 @@ export const createCursorAgents = ({
     ownsAgent,
     canResume,
     hasRun,
+    runState,
     history,
     dispose,
   };

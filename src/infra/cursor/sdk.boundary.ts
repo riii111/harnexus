@@ -2,17 +2,62 @@ import type { Cursor, SdkCredentialStore } from "@cursor/sdk";
 import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 
+import { errorCode } from "../../lib/error-code.ts";
+
 export type CursorSdk = {
   Cursor: Pick<typeof Cursor, "auth" | "me" | "models">;
   FileCredentialStore: new (path?: string) => SdkCredentialStore;
 };
 
+// Only the error's class, its stable code and its HTTP status are kept, never its message, which can quote the input or a credential.
+export type CursorErrorDetail = {
+  name: CursorErrorName;
+  code: string | null;
+  status: number | null;
+};
+
+const ERROR_NAMES = [
+  "AuthenticationError",
+  "RateLimitError",
+  "ConfigurationError",
+  "AgentBusyError",
+  "IntegrationNotConnectedError",
+  "NetworkError",
+  "UnknownAgentError",
+  "FeatureUnavailableError",
+  "RunLimitReachedError",
+  "AgentNotFoundError",
+  "UnsupportedRunOperationError",
+  "CursorSdkError",
+  "CursorAgentError",
+] as const;
+export type CursorErrorName = (typeof ERROR_NAMES)[number] | "other";
+
 export class CursorFailure extends TaggedError("CursorFailure")<{
   kind: "sdk" | "storage" | "configuration" | "logged_out";
+  detail?: CursorErrorDetail;
 }> {}
 
 export const cursorFailure = (kind: CursorFailure["kind"]) =>
   new CursorFailure({ kind });
+
+export const describeCursorError = (error: unknown): CursorErrorDetail => {
+  if (!(error instanceof Error))
+    return { name: "other", code: null, status: null };
+  const fields = error as Error & { code?: unknown; status?: unknown };
+  const name = ERROR_NAMES.find((known) => known === error.name) ?? "other";
+  return {
+    name,
+    code: name === "other" ? null : errorCode(fields.code),
+    status:
+      name !== "other" &&
+      Number.isInteger(fields.status) &&
+      (fields.status as number) >= 100 &&
+      (fields.status as number) <= 599
+        ? (fields.status as number)
+        : null,
+  };
+};
 
 export const loadCursorSdk = (): Promise<Result<CursorSdk, CursorFailure>> =>
   Result.tryPromise({
@@ -23,7 +68,8 @@ export const loadCursorSdk = (): Promise<Result<CursorSdk, CursorFailure>> =>
 export const cursorCall = <T>(operation: () => Promise<T>) =>
   Result.tryPromise({
     try: operation,
-    catch: () => cursorFailure("sdk"),
+    catch: (error) =>
+      new CursorFailure({ kind: "sdk", detail: describeCursorError(error) }),
   });
 
 const MODEL_PARAMETER = z.object({

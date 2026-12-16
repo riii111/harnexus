@@ -22,7 +22,7 @@ export const cursorSteering = (
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new AbortController();
   const runs = new Map<string, Run>();
-  const cancelled = new Set<string>();
+  const cancelled = new Map<string, Promise<unknown>>();
   const completed = new Set<string>();
   const unreported = new Set<object>();
   let pending: Promise<{ text: string; outcome: SteerAckOutcome | null }>[] =
@@ -31,8 +31,7 @@ export const cursorSteering = (
   const cancel = (run: Run) => {
     const key = runKey(run);
     if (cancelled.has(key) || completed.has(key)) return;
-    cancelled.add(key);
-    void cancelCursor(run);
+    cancelled.set(key, cancelCursor(run));
   };
 
   const stop = () => {
@@ -167,6 +166,10 @@ export const cursorSteering = (
     accept,
     afterRun,
     stop,
+    // Resolves once a cancel this steering sent for the run has settled, at once when it sent none.
+    cancellation: async (run: Run) => {
+      await cancelled.get(runKey(run));
+    },
     hasUnconfirmed: () => unconfirmed || unsettled > 0,
   };
 };
