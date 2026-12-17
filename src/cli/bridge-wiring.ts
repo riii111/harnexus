@@ -42,6 +42,7 @@ import { fencedTransport } from "../features/link/autonomous-calls.ts";
 import { createCallGateway } from "../features/link/call-gateway.ts";
 import { createCodexLink } from "../features/link/codex-link.ts";
 import { createDelegationWatch } from "../features/link/delegations.ts";
+import { createObserverProgress } from "../features/link/observer-progress.ts";
 import { createProjectedReadState } from "../features/link/projected-read-state.ts";
 import type { CloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { startCloudSession } from "../infra/claude/cloud-new.boundary.ts";
@@ -159,6 +160,10 @@ export const connectClaudeThreads = ({
       cronRecord,
     });
   const threads = createThreadValues(store, log, effortRule);
+  const observerProgress = createObserverProgress(
+    request,
+    threads.isBridgeThread,
+  );
   const projectedReadState =
     autonomyStatePath === undefined
       ? undefined
@@ -516,6 +521,7 @@ export const connectClaudeThreads = ({
     }),
     effortRule,
     subagents: subagentRequests,
+    observeProgress: observerProgress.observe,
     ...(projectedReadState !== undefined && {
       projectedReadState,
       turnChanged: callGateway.turnChanged,
@@ -536,6 +542,7 @@ export const connectClaudeThreads = ({
     router,
     closeAll: turns.closeAll,
     callGateway,
+    observerProgress,
   } as const;
 };
 

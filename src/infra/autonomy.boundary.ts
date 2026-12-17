@@ -374,6 +374,41 @@ export const parentsOf = (statePath: string, source: string) =>
       .map(describe),
   }));
 
+export const observerMayReadChild = (
+  path: string,
+  source: string,
+  parent: string,
+  generation: string,
+  child: string,
+): Answer<boolean> =>
+  withStore(path, (db) => {
+    if (!isActiveGrant(db, [parent, generation, ""]))
+      return rejected("inactive or stale generation");
+    const bound = db
+      .query<{ child: number }, [string, string, string]>(
+        "SELECT child FROM sources WHERE parent=? AND generation=? AND source=?",
+      )
+      .get(parent, generation, source);
+    if (!bound || bound.child !== 0)
+      return rejected("observer is not bound to this parent");
+    const handoff = db
+      .query<{ caller: string }, [string, string, string]>(
+        `SELECT d.caller FROM delegate_handoffs h
+       JOIN deliveries d USING (parent,generation,eventId)
+       JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
+       WHERE h.parent=? AND h.generation=? AND h.child=? AND s.child=1
+       AND d.kind='delegate' AND d.outcome IN ('done','recovered')`,
+      )
+      .get(parent, generation, child);
+    if (
+      !handoff ||
+      (handoff.caller !== parent &&
+        !delegatedBy(db, parent, generation, handoff.caller, parent))
+    )
+      return rejected("child is not delegated by this parent");
+    return { value: true };
+  });
+
 type DeliveryKey = [parent: string, generation: string, eventId: string];
 type Receipt = {
   caller: string;

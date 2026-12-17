@@ -115,6 +115,7 @@ type RouterThreads = Pick<
 
 type RouterDeps = {
   projectedReadState?: ProjectedReadState;
+  observeProgress?: (method: string, params: unknown) => void;
   turnChanged?: (method: string, params: unknown) => unknown;
   turns: Turns;
   threads: RouterThreads;
@@ -166,6 +167,7 @@ export const createRouter = ({
   sideChats,
   projectedReadState,
   turnChanged,
+  observeProgress,
 }: RouterDeps) => {
   const pending = new Map<AppRequest["id"], Pending>();
   const cursorCollisions = new Set<string>();
@@ -1062,6 +1064,10 @@ export const createRouter = ({
   const fromServer = (line: Buffer): Buffer | Promise<Buffer> => {
     // The substring check only skips parsing; the method decides, since a response can carry the same text in its thread history.
     if (
+      (observeProgress === undefined ||
+        (!line.includes('"item/') &&
+          !line.includes('"turn/started"') &&
+          !line.includes('"turn/completed"'))) &&
       pending.size === 0 &&
       !line.includes(SETTINGS_UPDATED) &&
       (projectedReadState === undefined ||
@@ -1073,6 +1079,8 @@ export const createRouter = ({
       return line;
     const message = parseMessage(line);
     if (message === null) return line;
+    if (typeof message.method === "string")
+      observeProgress?.(message.method, message.params);
     if (message.method === "thread/readState/changed")
       projectedReadState?.seeNativeReadState(message.params);
     if (typeof message.method === "string")

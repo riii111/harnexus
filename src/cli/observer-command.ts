@@ -39,10 +39,65 @@ const done = (value: object): CommandRun => ({
 });
 
 const BARE = new Set(["enable", "disable", "status", "probe"]);
-const NAMED = new Set(["register", "unregister", "parents", "event"]);
+const NAMED = new Set([
+  "register",
+  "unregister",
+  "parents",
+  "event",
+  "progress",
+]);
 
 // Sets up the observer inbox for this state folder and asks a running bridge through it.
 export const runObserver = async (
+  argv: readonly string[],
+  deps: {
+    env: Record<string, string | undefined>;
+    readStdin?: () => Promise<string>;
+    timeoutMs?: number;
+  },
+): Promise<CommandRun> => {
+  const run = await runObserverCommand(argv, deps);
+  if (argv[0] !== "progress") return run;
+  const answer = parseJson(run.stdout).unwrapOr(null);
+  if (isObject(answer) && answer.outcome === "done") {
+    if (
+      typeof answer.childThreadId === "string" &&
+      typeof answer.turnId === "string" &&
+      typeof answer.observedAt === "number" &&
+      Number.isFinite(answer.observedAt) &&
+      ["inProgress", "completed", "failed", "interrupted"].includes(
+        String(answer.status),
+      ) &&
+      (answer.progressToken === null ||
+        typeof answer.progressToken === "string")
+    )
+      return done({
+        childThreadId: answer.childThreadId,
+        observedAt: answer.observedAt,
+        turnId: answer.turnId,
+        status: answer.status,
+        progressToken: answer.progressToken,
+      });
+    return progressFailure("tool_error");
+  }
+
+  return progressFailure(
+    isObject(answer) &&
+      (answer.outcome === "rejected" || answer.outcome === "invalid")
+      ? answer.outcome
+      : "tool_error",
+  );
+};
+
+const progressFailure = (
+  outcome: "rejected" | "invalid" | "tool_error",
+): CommandRun => ({
+  code: EXIT[outcome],
+  stdout: `${JSON.stringify({ outcome })}\n`,
+  stderr: `harnexus observer: ${outcome}\n`,
+});
+
+const runObserverCommand = async (
   argv: readonly string[],
   deps: {
     env: Record<string, string | undefined>;
@@ -99,6 +154,7 @@ export const runObserver = async (
   const { enabled, observers } = setting.value;
   const known = { enabled, inbox: beacon.value?.inbox ?? null };
   if (op === "status") return done({ ...known, observers });
+  if (!enabled && op === "progress") return progressFailure("rejected");
   if (!enabled)
     return failed(
       "not_sent",
@@ -142,18 +198,23 @@ export const runObserver = async (
   const event = parseJson((await deps.readStdin?.()) ?? "").unwrapOr(null);
   if (!isObject(event))
     return failed("invalid", "expected one JSON object on stdin");
-  return answered(
-    await ask(
-      stateDir,
-      {
-        observer: name,
-        operation: "event",
-        arguments: event,
-      },
-      deps.timeoutMs ?? EVENT_TIMEOUT_MS,
-      known,
-    ),
+  const asked = await ask(
+    stateDir,
+    {
+      observer: name,
+      operation: op,
+      arguments: event,
+    },
+    deps.timeoutMs ?? EVENT_TIMEOUT_MS,
+    known,
   );
+  if (
+    op === "progress" &&
+    "answer" in asked &&
+    asked.answer.outcome === "not_sent"
+  )
+    return progressFailure("rejected");
+  return answered(asked);
 };
 
 type Asked = { answer: Record<string, unknown> } | { run: CommandRun };
