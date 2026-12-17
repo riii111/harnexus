@@ -1293,6 +1293,7 @@ describe("Cursor bridge wiring", () => {
       ).toEqual([
         ["parent", "create_thread", undefined],
         ["child", "send_message_to_thread", "parent"],
+        ["parent", "list_threads", undefined],
         ["parent", "send_message_to_thread", "child"],
       ]);
     } finally {

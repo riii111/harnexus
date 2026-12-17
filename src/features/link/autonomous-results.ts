@@ -7,7 +7,9 @@ import {
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
+import { isObject } from "../../lib/object.ts";
 import { delegatedMessage, delegationFields } from "./delegations.ts";
+import { toolResultTexts } from "./results.ts";
 
 const turns = z.object({
   data: z.array(
@@ -105,6 +107,43 @@ export const readResultOrigin = (item: unknown): ResultOrigin | undefined => {
   return { kind, ...envelope.data };
 };
 
+export const sidebarUnread = async (
+  request: ServerRequest,
+  threadId: string,
+  caller = threadId,
+) => {
+  const result = await request(
+    "mcpServer/tool/call",
+    {
+      threadId: caller,
+      server: "codex_app",
+      tool: "list_threads",
+      arguments: { limit: 50 },
+    },
+    rpcTimeout,
+  );
+  if (result.isErr() || !isObject(result.value) || result.value.isError) return;
+  const body = parseJson(toolResultTexts(result.value)[0] ?? "").unwrapOr(null);
+  if (!isObject(body) || !Array.isArray(body.threads)) return;
+  const entry: unknown = body.threads.find(
+    (t) =>
+      isObject(t) &&
+      t.id === threadId &&
+      t.kind === "codex" &&
+      t.hostId === "local",
+  );
+  return isObject(entry) &&
+    entry.status === "idle" &&
+    typeof entry.isUnread === "boolean"
+    ? entry.isUnread
+    : undefined;
+};
+
+type SidebarTurn = {
+  current: () => boolean;
+  startedRead: ResultOrigin | undefined;
+};
+
 export const markDeliveredTurnRead = async (
   request: ServerRequest,
   path: string,
@@ -115,9 +154,20 @@ export const markDeliveredTurnRead = async (
     firstUnreadTurnId: string,
     turn: ResultTurn,
   ) => Promise<boolean | undefined>,
+  sidebar?: SidebarTurn,
 ) => {
   const source = event.sourceThreadId;
   const state = await request("thread/read", { threadId: source }, rpcTimeout);
+  // Agent-created Codex threads can have only a Desktop unread flag, without a server revision.
+  if (
+    sidebar &&
+    state.isOk() &&
+    isObject(state.value) &&
+    state.value.readState === null
+  ) {
+    return markSidebarRead(request, path, event, turnId, sidebar);
+  }
+
   const snapshot = readState.safeParse(state.isOk() ? state.value : null);
   if (!snapshot.success) return false;
 
@@ -163,4 +213,54 @@ export const markDeliveredTurnRead = async (
     },
   );
   return result.isOk();
+};
+
+const markSidebarRead = async (
+  request: ServerRequest,
+  path: string,
+  event: ResultOrigin,
+  turnId: string,
+  sidebar: SidebarTurn,
+) => {
+  const threadId = event.sourceThreadId;
+  const history = await listTurns(request, threadId, 2);
+  const latest = history[0];
+  if (!latest || latest.id !== turnId || latest.status !== "completed")
+    return false;
+  const origin = readResultOrigin(turnInput(latest));
+  if (!origin) return false;
+  const prior = sidebar.startedRead;
+  const clean =
+    origin.kind === "delegate"
+      ? history.length === 1
+      : prior?.generation === origin.generation &&
+        prior.eventId === origin.eventId;
+  if (!clean) return false;
+  if (!sidebar.current() || (await sidebarUnread(request, threadId)) !== true)
+    return false;
+
+  // Desktop cannot compare revisions, so fence the last possible write and never retry it.
+  const result = await request(
+    "mcpServer/tool/call",
+    {
+      threadId,
+      server: "codex_app",
+      tool: "set_thread_read_state",
+      arguments: { threadId, read: true },
+    },
+    {
+      ...rpcTimeout,
+      guardWrite: (send) =>
+        sidebar.current() &&
+        "value" in whileDelegated(path, event, send, [origin]),
+    },
+  );
+  if (result.isErr() || !isObject(result.value) || result.value.isError)
+    return false;
+  const answer = parseJson(toolResultTexts(result.value)[0] ?? "").unwrapOr(
+    null,
+  );
+  return (
+    isObject(answer) && answer.threadId === threadId && answer.read === true
+  );
 };

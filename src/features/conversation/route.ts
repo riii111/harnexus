@@ -451,6 +451,7 @@ export const createRouter = ({
       }
 
       if (!claude) {
+        void turnChanged?.("turn/start", params);
         if (threadId !== undefined) newThreads.delete(threadId);
         return line;
       }

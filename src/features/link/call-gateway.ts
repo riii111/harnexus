@@ -15,7 +15,7 @@ import {
   autonomousCreateCheck,
   ordinarySend,
 } from "./autonomous-calls.ts";
-import { markDeliveredTurnRead } from "./autonomous-results.ts";
+import { markDeliveredTurnRead, sidebarUnread } from "./autonomous-results.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -209,8 +209,22 @@ export const createCallGateway = ({
           kind,
           threadId,
           args,
-          async (action, input) =>
-            structured(await run(threadId, action, input)),
+          async (action, input, origin) => {
+            const target = input.threadId;
+            if (
+              action === "send_message_to_thread" &&
+              typeof target === "string" &&
+              target !== origin.threadId &&
+              !isClaudeThread(target) &&
+              !isCursorThread(target)
+            ) {
+              prior.delete(target);
+              if ((await sidebarUnread(request, target, threadId)) === false)
+                prior.set(target, origin);
+            }
+
+            return structured(await run(threadId, action, input));
+          },
           (event) => delivered.set(threadId, event),
         )),
       };
@@ -413,15 +427,18 @@ export const createCallGateway = ({
     },
   });
 
+  const checking = new Map<string, object>();
+  const prior = new Map<string, ResultOrigin>();
+
   // A new turn forgets the event, so only the delivering turn is cleared.
   const turnChanged = (method: string, params: unknown) => {
-    if (
-      (method !== "turn/started" && method !== "turn/completed") ||
-      !isObject(params) ||
-      typeof params.threadId !== "string"
-    )
-      return;
+    if (!isObject(params) || typeof params.threadId !== "string") return;
     const source = params.threadId;
+    if (method === "turn/start" || method === "turn/started")
+      checking.delete(source);
+    if (method !== "turn/started" && method !== "turn/completed") return;
+    const startedRead = prior.get(source);
+    if (method === "turn/completed") prior.delete(source);
     const event = delivered.get(source);
     if (event === undefined || autonomyStatePath === undefined) return;
     delivered.delete(source);
@@ -434,6 +451,9 @@ export const createCallGateway = ({
     )
       return;
 
+    const token = {};
+    const current = () => checking.get(source) === token;
+    checking.set(source, token);
     return markDeliveredTurnRead(
       resultRequest,
       autonomyStatePath,
@@ -462,7 +482,12 @@ export const createCallGateway = ({
           ) ?? false
         );
       },
-    );
+      isClaudeThread(source) || isCursorThread(source)
+        ? undefined
+        : { current, startedRead },
+    ).finally(() => {
+      if (current()) checking.delete(source);
+    });
   };
 
   // An observer is no delegated child, so its event is not remembered for clearing an unread mark.
