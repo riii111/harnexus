@@ -20,6 +20,8 @@ export const createObserverGateway = ({
   readSetting,
   parents,
   deliver,
+  authorizeProgress,
+  readProgress,
 }: {
   // Asked for every request, so switching the inbox off or removing an observer holds without reopening the app.
   readSetting: () => Promise<{
@@ -30,6 +32,11 @@ export const createObserverGateway = ({
     source: string,
   ) => { value: readonly object[] } | { outcome: string; message: string };
   deliver: (source: string, event: ObserverEvent) => Promise<Answer>;
+  authorizeProgress?: (
+    source: string,
+    args: Progress,
+  ) => { value: boolean } | { outcome: string; message: string };
+  readProgress?: (child: string) => Promise<Answer>;
 }) => {
   const handle = async (line: string): Promise<object> => {
     const setting = await readSetting();
@@ -68,6 +75,32 @@ export const createObserverGateway = ({
       };
     }
 
+    if (request.data.operation === "progress") {
+      const args = request.data.arguments;
+      const allowed = authorizeProgress?.(source, args);
+      if (!allowed || !("value" in allowed) || !allowed.value)
+        return {
+          version: OBSERVER_PROTOCOL_VERSION,
+          ...(allowed && !("value" in allowed)
+            ? allowed
+            : { outcome: "rejected" }),
+        };
+      const result = (await readProgress?.(args.childThreadId)) ?? {
+        outcome: "tool_error",
+      };
+      const again = await readSetting();
+      const checked = authorizeProgress?.(source, args);
+      if (
+        !again.enabled ||
+        !again.observers.includes(observer) ||
+        !checked ||
+        !("value" in checked) ||
+        !checked.value
+      )
+        return { version: OBSERVER_PROTOCOL_VERSION, outcome: "rejected" };
+      return { version: OBSERVER_PROTOCOL_VERSION, ...result };
+    }
+
     return {
       version: OBSERVER_PROTOCOL_VERSION,
       ...(await deliver(source, request.data.arguments)),
@@ -77,7 +110,13 @@ export const createObserverGateway = ({
   return { handle: async (line: string) => JSON.stringify(await handle(line)) };
 };
 
-const OPERATIONS = ["parents", "event"] as const;
+const OPERATIONS = ["parents", "event", "progress"] as const;
+const PROGRESS = z.strictObject({
+  threadId: z.string().trim().min(1).max(256),
+  generation: z.string().trim().min(1).max(256),
+  childThreadId: z.string().trim().min(1).max(256),
+});
+type Progress = z.infer<typeof PROGRESS>;
 
 const QUERY = z.strictObject({
   version: z.literal(OBSERVER_PROTOCOL_VERSION),
@@ -103,5 +142,11 @@ const REQUEST = z.discriminatedUnion("operation", [
     operation: z.literal("event"),
     observer: OBSERVER_NAME,
     arguments: EVENT,
+  }),
+  z.strictObject({
+    version: z.literal(OBSERVER_PROTOCOL_VERSION),
+    operation: z.literal("progress"),
+    observer: OBSERVER_NAME,
+    arguments: PROGRESS,
   }),
 ]);

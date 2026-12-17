@@ -39,7 +39,13 @@ const done = (value: object): CommandRun => ({
 });
 
 const BARE = new Set(["enable", "disable", "status", "probe"]);
-const NAMED = new Set(["register", "unregister", "parents", "event"]);
+const NAMED = new Set([
+  "register",
+  "unregister",
+  "parents",
+  "event",
+  "progress",
+]);
 
 // Sets up the observer inbox for this state folder and asks a running bridge through it.
 export const runObserver = async (
@@ -147,7 +153,7 @@ export const runObserver = async (
       stateDir,
       {
         observer: name,
-        operation: "event",
+        operation: op,
         arguments: event,
       },
       deps.timeoutMs ?? EVENT_TIMEOUT_MS,

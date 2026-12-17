@@ -28,13 +28,13 @@ const event = {
 };
 
 describe("observer gateway", () => {
-  test("answers the capabilities query with the parents and event operations", async () => {
+  test("answers the capabilities query with supported operations", async () => {
     const answer = await rig().ask('{"version":2,"query":"capabilities"}');
 
     expect(answer).toEqual({
       version: 2,
       outcome: "done",
-      operations: ["parents", "event"],
+      operations: ["parents", "event", "progress"],
     });
   });
 

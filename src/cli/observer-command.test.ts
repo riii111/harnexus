@@ -96,7 +96,7 @@ describe("harnexus observer", () => {
         outcome: "done",
         enabled: true,
         inbox,
-        operations: ["parents", "event"],
+        operations: ["parents", "event", "progress"],
       },
     });
   });

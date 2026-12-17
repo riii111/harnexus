@@ -7,7 +7,7 @@ import { guardUnavailableCursor } from "../features/conversation/unavailable-cur
 import { readBridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
 import { createObserverGateway } from "../features/link/observer-gateway.ts";
-import { parentsOf } from "../infra/autonomy.boundary.ts";
+import { observerMayReadChild, parentsOf } from "../infra/autonomy.boundary.ts";
 import { createCloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { cloudCli, sweepCloudLogs } from "../infra/claude/cloud.ts";
 import {
@@ -329,7 +329,7 @@ async function withClaude(relay: {
   // The bridge's own requests to the server are answered before the router reads the server output, so their responses never reach the app.
   const serverCalls = attachServerRequests(relay);
   let callSocketOpen = false;
-  const { router, closeAll, callGateway } = connectClaudeThreads({
+  const connected = connectClaudeThreads({
     autonomyStatePath: statePath.value,
     store: store.value,
     sideChatStore: sideChatStore.isOk()
@@ -412,11 +412,16 @@ async function withClaude(relay: {
       }
     },
   });
+  const { router, closeAll, callGateway, observerProgress } = connected;
   // Not awaited: while another bridge holds the socket this one keeps waiting to take it over, and threads started before then go without CODEX_THREAD_ID.
   void openCallSocket(callGateway.handle).then((open) => {
     callSocketOpen = open;
   });
-  void openObserverInbox(statePath.value, callGateway.deliverObserved);
+  void openObserverInbox(
+    statePath.value,
+    callGateway.deliverObserved,
+    observerProgress.read,
+  );
   const appRewriter = createLineRewriter(router.fromApp);
   const serverRewriter = createLineRewriter(router.fromServer);
   process.stdin.on("error", (error) => appRewriter.destroy(error));
@@ -462,6 +467,9 @@ async function openCallSocket(handle: (line: string) => Promise<string>) {
 async function openObserverInbox(
   statePath: string,
   deliver: Parameters<typeof createObserverGateway>[0]["deliver"],
+  readProgress: NonNullable<
+    Parameters<typeof createObserverGateway>[0]["readProgress"]
+  >,
 ) {
   const stateDir = dirname(statePath);
   const readSetting = async () =>
@@ -476,6 +484,15 @@ async function openObserverInbox(
       readSetting,
       parents: (source) => parentsOf(statePath, source),
       deliver,
+      authorizeProgress: (source, args) =>
+        observerMayReadChild(
+          statePath,
+          source,
+          args.threadId,
+          args.generation,
+          args.childThreadId,
+        ),
+      readProgress,
     }).handle,
   );
   // A failure only leaves the inbox closed; the app and its threads work as before.

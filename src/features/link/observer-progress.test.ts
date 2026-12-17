@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+
+import {
+  admit,
+  beginWrite,
+  lifecycle,
+  observerMayReadChild,
+  parentsOf,
+  settle,
+} from "../../infra/autonomy.boundary.ts";
+import { attachServerRequests } from "../../infra/codex/server-requests.ts";
+import {
+  readObserverSetting,
+  serveObserverInbox,
+} from "../../infra/observer-inbox.boundary.ts";
+import { createObserverGateway } from "./observer-gateway.ts";
+import { createObserverProgress } from "./observer-progress.ts";
+
+let dir: string;
+let statePath: string;
+let close: (() => void) | undefined;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "observer-progress-"));
+  statePath = join(dir, "threads.json");
+});
+afterEach(() => {
+  close?.();
+  close = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("observer progress through the CLI and inbox", () => {
+  test("returns only authorized progress, keeps tokens stable, and advances on activity", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+
+    const first = await rig.query(input);
+    const same = await rig.query(input);
+    rig.progress.observe("item/agentMessage/delta", {
+      threadId: "child",
+      turnId: "turn",
+    });
+    const advanced = await rig.query(input);
+    const firstToken = first.progressToken;
+
+    expect(first).toMatchObject({
+      outcome: "done",
+      childThreadId: "child",
+      turnId: "turn",
+      status: "inProgress",
+      progressToken: expect.any(String),
+    });
+    expect(same.progressToken).toBe(firstToken);
+    expect(advanced.progressToken).not.toBe(firstToken);
+    expect(await rig.query({ ...input, childThreadId: "stranger" })).toEqual({
+      outcome: "rejected",
+      message: "child is not delegated by this parent",
+    });
+    expect(await rig.query({ ...input, generation: "stale" })).toEqual({
+      outcome: "rejected",
+      message: "inactive or stale generation",
+    });
+    expect(rig.requests()).toBe(3);
+  });
+
+  test("rechecks authority after an asynchronous read and hides its result after stop", async () => {
+    const rig = await openRig(false);
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    const pending = rig.query(input);
+    await until(() => rig.requests() === 1);
+    expect(
+      "value" in
+        lifecycle(statePath, "stop", "parent", { generation: rig.generation }),
+    ).toBe(true);
+    rig.reply();
+    expect(await pending).toEqual({ outcome: "rejected" });
+  });
+
+  test("reports unavailable state without returning the server error", async () => {
+    const rig = await openRig(true, true);
+    const answer = await rig.query({
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    });
+    expect(answer).toEqual({ outcome: "tool_error" });
+  });
+
+  test("returns no token when the bridge did not observe the turn start", async () => {
+    const rig = await openRig();
+    const answer = await rig.query({
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    });
+
+    expect(answer).toMatchObject({ outcome: "done", progressToken: null });
+  });
+
+  test("withholds a result when the observer is disabled during the read", async () => {
+    const rig = await openRig(false);
+    const pending = rig.query({
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    });
+    await until(() => rig.requests() === 1);
+    expect((await cli(["observer", "disable"])).outcome).toBe("done");
+    rig.reply();
+
+    expect(await pending).toEqual({ outcome: "rejected" });
+  });
+});
+
+const until = async (check: () => boolean) => {
+  for (let n = 0; n < 400 && !check(); n++) await Bun.sleep(5);
+  expect(check()).toBe(true);
+};
+
+const cli = async (args: string[], body: object = {}) => {
+  const proc = Bun.spawn(["bun", "src/cli/harnexus.ts", ...args], {
+    env: {
+      ...process.env,
+      HARNEXUS_STATE_PATH: statePath,
+      CODEX_THREAD_ID: "parent",
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  await proc.stdin.write(JSON.stringify(body));
+  await proc.stdin.end();
+  const [output] = await Promise.all([
+    new Response(proc.stdout).text(),
+    proc.exited,
+  ]);
+  return JSON.parse(output) as Record<string, unknown>;
+};
+
+const openRig = async (autoReply = true, fail = false) => {
+  expect((await cli(["observer", "enable"])).outcome).toBe("done");
+  expect((await cli(["observer", "register", "dot"])).outcome).toBe("done");
+  const start = lifecycle(statePath, "start", "parent", {
+    purpose: "test",
+    scope: "test",
+    repositories: [],
+  });
+  if (!("value" in start)) expect.unreachable("start failed");
+  const generation = (start.value as { generation: string }).generation;
+  expect(
+    "value" in
+      lifecycle(statePath, "bind", "parent", {
+        generation,
+        sourceThreadId: "observer:dot",
+      }),
+  ).toBe(true);
+  const admission = admit(statePath, "delegate", "parent", {
+    generation,
+    eventId: "delegate",
+    arguments: {},
+  });
+  if (!("value" in admission)) expect.unreachable("admission failed");
+  expect("value" in beginWrite(statePath, admission.value, () => true)).toBe(
+    true,
+  );
+  expect("value" in settle(statePath, admission.value, "done", "child")).toBe(
+    true,
+  );
+  const wire = new PassThrough();
+  const replies = new PassThrough();
+  const host = attachServerRequests({
+    serverInput: wire,
+    serverOutput: replies,
+  });
+  const frames: { id: string }[] = [];
+  const reply = () => {
+    const id = frames.at(-1)?.id;
+    replies.write(
+      JSON.stringify(
+        fail
+          ? { id, error: { code: -1, message: "secret" } }
+          : {
+              id,
+              result: { data: [{ id: "turn", status: "inProgress" }] },
+            },
+      ) + "\n",
+    );
+  };
+
+  wire.on("data", (chunk: Buffer) => {
+    frames.push(JSON.parse(chunk.toString()));
+    if (autoReply) reply();
+  });
+  const progress = createObserverProgress(host.request, () => false);
+  const inbox = await serveObserverInbox(
+    dir,
+    createObserverGateway({
+      readSetting: async () => (await readObserverSetting(dir)).unwrap(),
+      parents: (source) => parentsOf(statePath, source),
+      deliver: async () => ({ outcome: "rejected" }),
+      authorizeProgress: (source, args) =>
+        observerMayReadChild(
+          statePath,
+          source,
+          args.threadId,
+          args.generation,
+          args.childThreadId,
+        ),
+      readProgress: progress.read,
+    }).handle,
+    { root: dir, pollMs: 5 },
+  );
+  close = () => {
+    inbox.unwrap().close();
+    replies.end();
+    host.serverInput.end();
+  };
+
+  return {
+    generation,
+    progress,
+    reply,
+    requests: () => frames.length,
+    query: (body: object) => cli(["observer", "progress", "dot"], body),
+  };
+};
