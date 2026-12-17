@@ -489,7 +489,20 @@ const delegation = (generation: string, eventId = "delegate") => ({
   eventId,
   arguments: { model: "gpt-x", thinking: "high", prompt: "Test workload" },
 });
-const wireFixture = () => {
+const sidebar = (id: string, isUnread: boolean) => ({
+  content: [
+    {
+      type: "text",
+      text: JSON.stringify({
+        threads: [
+          { id, isUnread, hostId: "local", kind: "codex", status: "idle" },
+        ],
+      }),
+    },
+  ],
+});
+
+const wireFixture = (initialUnread = false) => {
   const wire = new PassThrough();
   const replies = new PassThrough();
   const host = attachServerRequests({
@@ -522,8 +535,23 @@ const wireFixture = () => {
     request: fencedTransport(host.request),
     firstTurnWaitMs: 40,
   });
+  let readingResult = false;
   wire.on("data", (chunk: Buffer) => {
-    sent.push(JSON.parse(chunk.toString()));
+    const frame = JSON.parse(chunk.toString());
+    if (frame.method === "thread/read") readingResult = true;
+    if (frame.params.tool === "list_threads" && !readingResult) {
+      queueMicrotask(() =>
+        replies.write(
+          JSON.stringify({
+            id: frame.id,
+            result: sidebar("delegated-worker", initialUnread),
+          }) + "\n",
+        ),
+      );
+      return;
+    }
+
+    sent.push(frame);
   });
   const call = async (caller: string, tool: string, args: object) =>
     JSON.parse(
@@ -650,6 +678,7 @@ describe("autonomy recovery", () => {
       "rejected",
     );
     const reporting = rig.call(reviewer, "autonomy_event", report);
+    await settled();
     expect(rig.sent[2]?.params.arguments.threadId).toBe(worker);
     rig.ack(2);
     await outcome(reporting, "done");
@@ -667,6 +696,7 @@ describe("autonomy recovery", () => {
     await outcome(rig.call(source, "autonomy_continue", follow), "rejected");
     await outcome(rig.call(parent, "autonomy_continue", follow), "rejected");
     const continuation = rig.call(worker, "autonomy_continue", follow);
+    await settled();
     rig.ack(3);
     await outcome(continuation, "done");
     await outcome(rig.call(worker, "autonomy_continue", follow), "rejected");
@@ -739,6 +769,7 @@ describe("autonomy recovery", () => {
       prompt: "review result",
     };
     const reporting = rig.call("reviewer", "autonomy_event", report);
+    await settled();
     rig.ack(2);
     await outcome(reporting, "done");
     await cli(parent, "stop", { generation });
@@ -867,6 +898,7 @@ describe("autonomy recovery", () => {
       thinking: "high",
     };
     const turn = rig.revise(follow);
+    await settled();
     expect(rig.sent[2]?.params.arguments).toMatchObject({
       threadId: child,
       model: "gpt-x",
@@ -964,6 +996,7 @@ describe("autonomy recovery", () => {
       "rejected",
     );
     const continued = rig.revise(followup);
+    await settled();
     expect(rig.sent[2]?.params.arguments.threadId).toBe("actual-child");
     rig.ack(2);
     expect(await continued).toMatchObject({
@@ -1046,9 +1079,11 @@ const setupCompletion = async ({
   reviewer = false,
   manualOrigin = false,
   continued = false,
+  initialUnread = false,
+  interveningTurn = false,
 } = {}) => {
   const generation = await activate();
-  const rig = wireFixture();
+  const rig = wireFixture(initialUnread);
   const worker = "delegated-worker";
   const review = "delegated-reviewer";
 
@@ -1091,6 +1126,11 @@ const setupCompletion = async ({
       prompt: "Continue after review",
       ...(reviewer && { parentThreadId: parent }),
     });
+    if (interveningTurn) {
+      void rig.turn(sourceThreadId, "turn/started", "manual", "inProgress");
+      void rig.turn(sourceThreadId, "turn/completed", "manual");
+    }
+
     await settled();
     rig.ack(next);
     expect(await continueWork).toMatchObject({ outcome: "done" });
@@ -1148,6 +1188,61 @@ const setupCompletion = async ({
       rig.turn(sourceThreadId, "turn/completed", "result-turn", status),
   };
 };
+
+describe("Desktop-only unread flags", () => {
+  test.each([
+    { scenario: "fresh", clears: true },
+    { scenario: "reviewer", clears: true },
+    { scenario: "continued", clears: true },
+    { scenario: "already unread", clears: false },
+    { scenario: "stale snapshot", clears: false },
+    { scenario: "new turn", clears: false },
+  ])("delivered child with $scenario", async ({ scenario, clears }) => {
+    const { rig, before, complete, sourceThreadId, assignment } =
+      await setupCompletion({
+        reviewer: scenario === "reviewer",
+        continued: scenario !== "fresh" && scenario !== "reviewer",
+        initialUnread: scenario === "already unread",
+        interveningTurn: scenario === "stale snapshot",
+      });
+    const marking = complete();
+    rig.respond(before, { readState: null });
+    await settled();
+    rig.respond(
+      before + 1,
+      completedTurn("completed", "result-turn", [], assignment),
+    );
+    await settled();
+    if (scenario !== "already unread" && scenario !== "stale snapshot") {
+      expect(rig.sent[before + 2]?.params.tool).toBe("list_threads");
+      if (scenario === "new turn")
+        void rig.turn(sourceThreadId, "turn/started", "later", "inProgress");
+      rig.respond(before + 2, sidebar(sourceThreadId, true));
+      await settled();
+    }
+
+    if (clears) {
+      expect(rig.sent[before + 3]?.params).toMatchObject({
+        tool: "set_thread_read_state",
+        arguments: { threadId: sourceThreadId, read: true },
+      });
+      rig.respond(before + 3, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ threadId: sourceThreadId, read: true }),
+          },
+        ],
+      });
+    }
+
+    expect(await marking).toBe(clears);
+    expect(
+      rig.sent.filter((f) => f.params.tool === "set_thread_read_state"),
+    ).toHaveLength(clears ? 1 : 0);
+    rig.finish();
+  });
+});
 
 describe("reading delivered autonomous child turns", () => {
   test.each([
