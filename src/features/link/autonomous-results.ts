@@ -39,6 +39,8 @@ const readState = z.object({
   }),
 });
 const rpcTimeout = { timeoutMs: 1_000 };
+// Desktop may take several seconds to enumerate recent chats across projects.
+const desktopTimeout = { timeoutMs: 5_000 };
 
 export const unreadTurnLimit = 16;
 
@@ -120,7 +122,7 @@ export const sidebarUnread = async (
       tool: "list_threads",
       arguments: { limit: 50 },
     },
-    rpcTimeout,
+    desktopTimeout,
   );
   if (result.isErr() || !isObject(result.value) || result.value.isError) return;
   const body = parseJson(toolResultTexts(result.value)[0] ?? "").unwrapOr(null);
@@ -249,7 +251,7 @@ const markSidebarRead = async (
       arguments: { threadId, read: true },
     },
     {
-      ...rpcTimeout,
+      ...desktopTimeout,
       guardWrite: (send) =>
         sidebar.current() &&
         "value" in whileDelegated(path, event, send, [origin]),

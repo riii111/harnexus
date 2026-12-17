@@ -219,8 +219,12 @@ export const createCallGateway = ({
               !isCursorThread(target)
             ) {
               prior.delete(target);
-              if ((await sidebarUnread(request, target, threadId)) === false)
-                prior.set(target, origin);
+              checking.set(target, origin);
+              const unread = await sidebarUnread(request, target, threadId);
+              if (checking.get(target) === origin) {
+                checking.delete(target);
+                if (unread === false) prior.set(target, origin);
+              }
             }
 
             return structured(await run(threadId, action, input));
@@ -434,7 +438,11 @@ export const createCallGateway = ({
   const turnChanged = (method: string, params: unknown) => {
     if (!isObject(params) || typeof params.threadId !== "string") return;
     const source = params.threadId;
-    if (method === "turn/start" || method === "turn/started")
+    if (
+      method === "turn/start" ||
+      method === "turn/started" ||
+      method === "turn/completed"
+    )
       checking.delete(source);
     if (method !== "turn/started" && method !== "turn/completed") return;
     const startedRead = prior.get(source);

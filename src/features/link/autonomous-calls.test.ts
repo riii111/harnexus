@@ -1080,6 +1080,7 @@ const setupCompletion = async ({
   manualOrigin = false,
   continued = false,
   initialUnread = false,
+  interveningTurn = false,
 } = {}) => {
   const generation = await activate();
   const rig = wireFixture(initialUnread);
@@ -1125,6 +1126,11 @@ const setupCompletion = async ({
       prompt: "Continue after review",
       ...(reviewer && { parentThreadId: parent }),
     });
+    if (interveningTurn) {
+      void rig.turn(sourceThreadId, "turn/started", "manual", "inProgress");
+      void rig.turn(sourceThreadId, "turn/completed", "manual");
+    }
+
     await settled();
     rig.ack(next);
     expect(await continueWork).toMatchObject({ outcome: "done" });
@@ -1189,6 +1195,7 @@ describe("Desktop-only unread flags", () => {
     { scenario: "reviewer", clears: true },
     { scenario: "continued", clears: true },
     { scenario: "already unread", clears: false },
+    { scenario: "stale snapshot", clears: false },
     { scenario: "new turn", clears: false },
   ])("delivered child with $scenario", async ({ scenario, clears }) => {
     const { rig, before, complete, sourceThreadId, assignment } =
@@ -1196,6 +1203,7 @@ describe("Desktop-only unread flags", () => {
         reviewer: scenario === "reviewer",
         continued: scenario !== "fresh" && scenario !== "reviewer",
         initialUnread: scenario === "already unread",
+        interveningTurn: scenario === "stale snapshot",
       });
     const marking = complete();
     rig.respond(before, { readState: null });
@@ -1205,7 +1213,7 @@ describe("Desktop-only unread flags", () => {
       completedTurn("completed", "result-turn", [], assignment),
     );
     await settled();
-    if (scenario !== "already unread") {
+    if (scenario !== "already unread" && scenario !== "stale snapshot") {
       expect(rig.sent[before + 2]?.params.tool).toBe("list_threads");
       if (scenario === "new turn")
         void rig.turn(sourceThreadId, "turn/started", "later", "inProgress");
