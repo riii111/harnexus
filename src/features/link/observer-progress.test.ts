@@ -54,6 +54,7 @@ describe("observer progress through the CLI and inbox", () => {
     });
     const advanced = await rig.query(input);
     const firstToken = first.progressToken;
+    const advancedToken = advanced.progressToken;
 
     expect(first).toMatchObject({
       outcome: "done",
@@ -63,14 +64,16 @@ describe("observer progress through the CLI and inbox", () => {
       progressToken: expect.any(String),
     });
     expect(same.progressToken).toBe(firstToken);
-    expect(advanced.progressToken).not.toBe(firstToken);
+    expect(advanced).toMatchObject({
+      outcome: "done",
+      progressToken: expect.any(String),
+    });
+    expect(advancedToken).not.toBe(firstToken);
     expect(await rig.query({ ...input, childThreadId: "stranger" })).toEqual({
       outcome: "rejected",
-      message: "child is not delegated by this parent",
     });
     expect(await rig.query({ ...input, generation: "stale" })).toEqual({
       outcome: "rejected",
-      message: "inactive or stale generation",
     });
     expect(rig.requests()).toBe(3);
   });
@@ -126,6 +129,68 @@ describe("observer progress through the CLI and inbox", () => {
 
     expect(await pending).toEqual({ outcome: "rejected" });
   });
+
+  test("hides inbox paths in both outputs when disabled or the inbox disappears", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    expect((await cli(["observer", "disable"])).outcome).toBe("done");
+    const disabled = await cliRun(["observer", "progress", "dot"], input);
+    expect(disabled).toEqual({
+      stdout: '{"outcome":"rejected"}\n',
+      stderr: "harnexus observer: rejected\n",
+      code: 4,
+    });
+    expect((await cli(["observer", "enable"])).outcome).toBe("done");
+    rig.removeRequests();
+    const missing = await cliRun(["observer", "progress", "dot"], input);
+    expect(missing).toEqual({
+      stdout: '{"outcome":"tool_error"}\n',
+      stderr: "harnexus observer: tool_error\n",
+      code: 1,
+    });
+  });
+
+  test("accepts an explicitly recovered child only while its generation is active", async () => {
+    const rig = await openRig();
+    const admission = admit(statePath, "delegate", "parent", {
+      generation: rig.generation,
+      eventId: "recovery",
+      arguments: {},
+    });
+    if (!("value" in admission)) expect.unreachable("admission failed");
+    expect("value" in beginWrite(statePath, admission.value, () => true)).toBe(
+      true,
+    );
+    expect("value" in settle(statePath, admission.value, "unknown")).toBe(true);
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "recovered-child",
+    };
+    expect(await rig.query(input)).toEqual({ outcome: "rejected" });
+    expect(
+      "value" in
+        lifecycle(statePath, "recover", "parent", {
+          generation: rig.generation,
+          eventId: "recovery",
+          threadId: "recovered-child",
+          verified: true,
+        }),
+    ).toBe(true);
+    expect(await rig.query(input)).toMatchObject({
+      outcome: "done",
+      childThreadId: "recovered-child",
+    });
+    expect(
+      "value" in
+        lifecycle(statePath, "stop", "parent", { generation: rig.generation }),
+    ).toBe(true);
+    expect(await rig.query(input)).toEqual({ outcome: "rejected" });
+  });
 });
 
 const until = async (check: () => boolean) => {
@@ -134,6 +199,11 @@ const until = async (check: () => boolean) => {
 };
 
 const cli = async (args: string[], body: object = {}) => {
+  const run = await cliRun(args, body);
+  return JSON.parse(run.stdout) as Record<string, unknown>;
+};
+
+const cliRun = async (args: string[], body: object = {}) => {
   const proc = Bun.spawn(["bun", "src/cli/harnexus.ts", ...args], {
     env: {
       ...process.env,
@@ -146,11 +216,12 @@ const cli = async (args: string[], body: object = {}) => {
   });
   await proc.stdin.write(JSON.stringify(body));
   await proc.stdin.end();
-  const [output] = await Promise.all([
+  const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  return JSON.parse(output) as Record<string, unknown>;
+  return { stdout, stderr, code };
 };
 
 const openRig = async (autoReply = true, fail = false) => {
@@ -236,6 +307,8 @@ const openRig = async (autoReply = true, fail = false) => {
     generation,
     progress,
     reply,
+    removeRequests: () =>
+      rmSync(join(inbox.unwrap().inbox, "requests"), { recursive: true }),
     requests: () => frames.length,
     query: (body: object) => cli(["observer", "progress", "dot"], body),
   };

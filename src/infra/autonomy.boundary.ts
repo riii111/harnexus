@@ -397,7 +397,7 @@ export const observerMayReadChild = (
        JOIN deliveries d USING (parent,generation,eventId)
        JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
        WHERE h.parent=? AND h.generation=? AND h.child=? AND s.child=1
-       AND d.kind='delegate' AND d.outcome='done'`,
+       AND d.kind='delegate' AND d.outcome IN ('done','recovered')`,
       )
       .get(parent, generation, child);
     if (
