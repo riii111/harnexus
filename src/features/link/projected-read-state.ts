@@ -1,12 +1,9 @@
 import { z } from "zod";
 
 import {
-  type ResultOrigin,
-  type ResultTurn,
   enrollProjectedReadState,
   finishProjectedTurn,
   listProjectedStates,
-  markProjectedResultRead,
   markProjectedState,
   readProjectedState,
   suspendProjectedReadState,
@@ -253,36 +250,21 @@ export const createProjectedReadState = ({
         };
   };
 
-  const markDeliveredRead = (
-    event: ResultOrigin,
-    expected: ResultTurn,
-    revision: string,
-    firstUnreadTurnId: string,
-  ) => {
-    const source = event.sourceThreadId;
-    if (!state(source)) return unavailable.has(source) ? false : undefined;
-    const current = latest(source);
-    const unread = live.get(source) ?? [];
-    const first = unread.findIndex((turn) => turn.id === firstUnreadTurnId);
+  const markTurnRead = (threadId: string, turnId: string, revision: string) => {
+    if (!state(threadId)) return false;
+    const current = latest(threadId);
+    if (current?.id !== turnId || current.status === "inProgress") return false;
+    if (requireHistory(threadId) && !current.historyId) return false;
+    const saved = state(threadId);
     if (
-      current?.id !== expected.id ||
-      current.status !== "completed" ||
-      current.items.length !== 1 ||
-      current.items[0]?.id !== expected.inputId ||
-      (requireHistory(source) &&
-        (first < 0 ||
-          unread.slice(0, first + 1).some((turn) => !turn.historyId)))
+      saved?.revision !== revision ||
+      saved.firstUnread?.type !== "turn" ||
+      saved.firstUnread.turnId !== turnId
     )
       return false;
-
-    const result = markProjectedResultRead(
-      path,
-      event,
-      revision,
-      firstUnreadTurnId,
-    );
-    if (!("value" in result) || !result.value) return false;
-    publish(source, result.value);
+    const result = markProjectedState(path, threadId, revision, false);
+    if (!("value" in result) || !result.value.updated) return false;
+    publish(threadId, result.value.updated);
     return true;
   };
 
@@ -345,7 +327,7 @@ export const createProjectedReadState = ({
     prepare,
     observeTurn,
     query,
-    markDeliveredRead,
+    markTurnRead,
     update,
     seeNativeReadState,
     owns: (id: string) => state(id) !== null,

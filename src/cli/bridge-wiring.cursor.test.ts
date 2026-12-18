@@ -1008,7 +1008,11 @@ describe("Cursor bridge wiring", () => {
             : { type: "turn", turnId: "harnexus-history-run-1" };
         expect(snapshots()[0]?.params.readState.firstUnread).toEqual(unread);
         expect(snapshots().at(-1)?.params.readState.firstUnread).toEqual(
-          steer || missing ? unread : null,
+          earlier && missing
+            ? { type: "threadStart" }
+            : steer || missing
+              ? unread
+              : null,
         );
         expect(
           rig.sdk.calls.filter((entry) => entry.operation === "send"),
@@ -1293,7 +1297,6 @@ describe("Cursor bridge wiring", () => {
       ).toEqual([
         ["parent", "create_thread", undefined],
         ["child", "send_message_to_thread", "parent"],
-        ["parent", "list_threads", undefined],
         ["parent", "send_message_to_thread", "child"],
       ]);
     } finally {

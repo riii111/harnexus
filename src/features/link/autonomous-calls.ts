@@ -96,7 +96,6 @@ export const autonomousCall = async (
     args: Record<string, unknown>,
     origin: ResultOrigin,
   ) => Promise<CallResult>,
-  delivered?: (event: ResultOrigin) => void,
 ): Promise<CallResult> => {
   const admitted = admit(path, op, callerThreadId, data);
   if (!("value" in admitted)) return admitted;
@@ -149,8 +148,6 @@ export const autonomousCall = async (
       : answer;
 
   const written = settle(path, work, result.outcome, childThreadId);
-  if ("value" in written && op === "event" && result.outcome === "done")
-    delivered?.(origin);
   return "value" in written
     ? { ...result, ...written.value }
     : {
