@@ -4,8 +4,6 @@ import type { ResultOrigin } from "../../infra/autonomy.boundary.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
 import { delegatedMessage, delegationFields } from "./delegations.ts";
 
-export const unreadTurnLimit = 16;
-
 const originContext = z.object({
   threadId: z.string().min(1),
   generation: z.string().min(1),

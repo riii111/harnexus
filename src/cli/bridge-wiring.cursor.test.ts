@@ -997,7 +997,7 @@ describe("Cursor bridge wiring", () => {
               "method" in entry && entry.method === "thread/readState/changed",
           ) as { params: { readState: { firstUnread: unknown } } }[];
         await until(() =>
-          steer || missing
+          missing
             ? snapshots().length >= (earlier ? 2 : 1)
             : snapshots().length >= 2,
         );
@@ -1010,7 +1010,7 @@ describe("Cursor bridge wiring", () => {
         expect(snapshots().at(-1)?.params.readState.firstUnread).toEqual(
           earlier && missing
             ? { type: "threadStart" }
-            : steer || missing
+            : missing
               ? unread
               : null,
         );
@@ -1288,7 +1288,10 @@ describe("Cursor bridge wiring", () => {
       ).toBe("rejected");
       expect(
         forwarded
-          .filter((entry) => entry.tool !== "read_thread")
+          .filter(
+            (entry) =>
+              entry.tool !== "read_thread" && entry.tool !== "list_threads",
+          )
           .map((entry) => [
             entry.threadId,
             entry.tool,

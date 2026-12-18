@@ -452,7 +452,11 @@ export const createRouter = ({
         return null;
       }
 
-      const startingRead = turnChanged?.("turn/start", params);
+      const startingRead = turnChanged?.("turn/start", {
+        ...params,
+        requestId: request.id,
+        bridge: claude,
+      });
       if (startingRead instanceof Promise)
         return startingRead.then(() => beginTurn());
       return beginTurn();
@@ -468,6 +472,11 @@ export const createRouter = ({
         if (refused === null && threadId !== undefined)
           newThreads.delete(threadId);
         noteStarted(params, refused);
+        if (refused !== null)
+          void turnChanged?.("turn/rejected", {
+            threadId,
+            requestId: request.id,
+          });
         prepared?.(refused === null);
         return null;
       }

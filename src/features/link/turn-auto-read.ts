@@ -8,7 +8,14 @@ import { toolResultTexts } from "./results.ts";
 const rpcTimeout = { timeoutMs: 1_000 };
 const desktopTimeout = { timeoutMs: 5_000 };
 
-type Candidate = { turnId?: string; clean: boolean; finishing?: boolean };
+type Candidate = {
+  turnId?: string;
+  baseline: "clean" | "unread" | "unknown";
+  fresh: boolean;
+  finishing?: boolean;
+  completed?: boolean;
+  generation?: number;
+};
 
 export const createTurnAutoRead = ({
   request,
@@ -18,6 +25,49 @@ export const createTurnAutoRead = ({
   projectedReadState?: ProjectedReadState | undefined;
 }) => {
   const candidates = new Map<string, Candidate>();
+  const pending = new Map<string, Map<string | number, Candidate>>();
+
+  const complete = (
+    threadId: string,
+    candidate: Candidate,
+  ): Promise<boolean | undefined> | undefined => {
+    if (
+      !candidate.completed ||
+      candidate.finishing ||
+      (pending.get(threadId)?.size ?? 0) > 0
+    )
+      return;
+    if (
+      (candidate.baseline !== "clean" &&
+        !(candidate.baseline === "unknown" && candidate.fresh)) ||
+      candidate.turnId === undefined
+    ) {
+      candidates.delete(threadId);
+      return;
+    }
+
+    candidate.finishing = true;
+    const generation = candidate.generation ?? 0;
+    const current = () =>
+      candidates.get(threadId) === candidate &&
+      (candidate.generation ?? 0) === generation &&
+      (pending.get(threadId)?.size ?? 0) === 0;
+    return finish(
+      threadId,
+      candidate.turnId,
+      current,
+      candidate.baseline === "unknown",
+    ).then((marked) => {
+      if (candidates.get(threadId) !== candidate) return marked;
+      if (!marked && (candidate.generation ?? 0) !== generation) {
+        candidate.finishing = false;
+        return complete(threadId, candidate);
+      }
+
+      candidates.delete(threadId);
+      return marked;
+    });
+  };
 
   const observe = (
     method: string,
@@ -25,17 +75,62 @@ export const createTurnAutoRead = ({
   ): Promise<unknown> | undefined => {
     if (!isObject(params) || typeof params.threadId !== "string") return;
     const threadId = params.threadId;
+    const requestId = params.requestId;
     if (method === "turn/start") {
-      candidates.delete(threadId);
       const message = delegatedMessage(params);
+      const candidate: Candidate = {
+        baseline: "unread",
+        fresh:
+          message?.tool === "create_thread" && message.sourceThreadId !== null,
+      };
+      if (
+        params.bridge === true &&
+        (typeof requestId === "string" || typeof requestId === "number")
+      ) {
+        const active = candidates.get(threadId);
+        if (active) active.generation = (active.generation ?? 0) + 1;
+        const requests =
+          pending.get(threadId) ?? new Map<string | number, Candidate>();
+        requests.set(requestId, candidate);
+        pending.set(threadId, requests);
+      } else {
+        candidates.delete(threadId);
+        if (message) candidates.set(threadId, candidate);
+      }
+
       if (!message) return;
-      const candidate: Candidate = { clean: false };
-      candidates.set(threadId, candidate);
-      return startedRead(threadId, message.sourceThreadId ?? threadId)
-        .catch(() => false)
-        .then((clean) => {
-          if (candidates.get(threadId) === candidate) candidate.clean = clean;
-        });
+      return startedRead(threadId, message.sourceThreadId ?? threadId).then(
+        (baseline) => {
+          candidate.baseline = baseline;
+        },
+      );
+    }
+
+    if (
+      method === "turn/accepted" ||
+      method === "turn/steered" ||
+      method === "turn/rejected"
+    ) {
+      const requests = pending.get(threadId);
+      const candidate =
+        typeof requestId === "string" || typeof requestId === "number"
+          ? requests?.get(requestId)
+          : undefined;
+      if (typeof requestId === "string" || typeof requestId === "number")
+        requests?.delete(requestId);
+      if (requests?.size === 0) pending.delete(threadId);
+      if (method === "turn/accepted") {
+        candidates.delete(threadId);
+        if (candidate && typeof params.turnId === "string") {
+          candidate.turnId = params.turnId;
+          candidates.set(threadId, candidate);
+        }
+
+        return;
+      }
+
+      const active = candidates.get(threadId);
+      return active && complete(threadId, active);
     }
 
     const turn = params.turn;
@@ -44,29 +139,18 @@ export const createTurnAutoRead = ({
     if (method === "turn/started") {
       if (candidate && candidate.turnId === undefined)
         candidate.turnId = turn.id;
-      else candidates.delete(threadId);
+      else if (candidate?.turnId !== turn.id) candidates.delete(threadId);
       return;
     }
 
     if (
       method !== "turn/completed" ||
       !candidate ||
-      candidate.turnId !== turn.id ||
-      candidate.finishing
+      candidate.turnId !== turn.id
     )
       return;
-    if (!candidate.clean) {
-      candidates.delete(threadId);
-      return;
-    }
-
-    candidate.finishing = true;
-    const current = () => candidates.get(threadId) === candidate;
-    return finish(threadId, turn.id, current)
-      .catch(() => false)
-      .finally(() => {
-        if (current()) candidates.delete(threadId);
-      });
+    candidate.completed = true;
+    return complete(threadId, candidate);
   };
 
   const read = async (threadId: string) => {
@@ -76,12 +160,19 @@ export const createTurnAutoRead = ({
     return result.isOk() ? result.value : undefined;
   };
 
-  const startedRead = async (threadId: string, caller: string) => {
+  const startedRead = async (
+    threadId: string,
+    caller: string,
+  ): Promise<Candidate["baseline"]> => {
     const result = await read(threadId);
-    if (!isObject(result)) return false;
-    if (result.readState === null)
-      return (await sidebarUnread(threadId, caller)) === false;
-    return isObject(result.readState) && result.readState.firstUnread === null;
+    if (isObject(result) && isObject(result.readState))
+      return result.readState.firstUnread === null ? "clean" : "unread";
+    const sidebar = await sidebarUnread(threadId, caller);
+    return sidebar === true
+      ? "unread"
+      : sidebar === false
+        ? "clean"
+        : "unknown";
   };
 
   const sidebarUnread = async (threadId: string, caller: string) => {
@@ -108,9 +199,9 @@ export const createTurnAutoRead = ({
         item.kind === "codex" &&
         item.hostId === "local",
     );
-    return isObject(entry) &&
-      entry.status === "idle" &&
-      typeof entry.isUnread === "boolean"
+    if (!isObject(entry) || typeof entry.isUnread !== "boolean")
+      return undefined;
+    return entry.isUnread || entry.status === "idle"
       ? entry.isUnread
       : undefined;
   };
@@ -119,13 +210,19 @@ export const createTurnAutoRead = ({
     threadId: string,
     turnId: string,
     current: () => boolean,
+    fresh: boolean,
   ) => {
     const result = await read(threadId);
     if (!current() || !isObject(result)) return false;
     if (result.readState === null) {
       const history = await request(
         "thread/turns/list",
-        { threadId, limit: 1, sortDirection: "desc", itemsView: "full" },
+        {
+          threadId,
+          limit: fresh ? 2 : 1,
+          sortDirection: "desc",
+          itemsView: "full",
+        },
         rpcTimeout,
       );
       if (
@@ -135,7 +232,8 @@ export const createTurnAutoRead = ({
         !Array.isArray(history.value.data) ||
         !isObject(history.value.data[0]) ||
         history.value.data[0].id !== turnId ||
-        history.value.data[0].status === "inProgress"
+        history.value.data[0].status === "inProgress" ||
+        (fresh && !freshHistory(history.value.data))
       )
         return false;
       if ((await sidebarUnread(threadId, threadId)) !== true || !current())
@@ -182,7 +280,12 @@ export const createTurnAutoRead = ({
 
     const history = await request(
       "thread/turns/list",
-      { threadId, limit: 1, sortDirection: "desc", itemsView: "full" },
+      {
+        threadId,
+        limit: fresh ? 2 : 1,
+        sortDirection: "desc",
+        itemsView: "full",
+      },
       rpcTimeout,
     );
     if (
@@ -192,7 +295,8 @@ export const createTurnAutoRead = ({
       !Array.isArray(history.value.data) ||
       !isObject(history.value.data[0]) ||
       history.value.data[0].id !== turnId ||
-      history.value.data[0].status === "inProgress"
+      history.value.data[0].status === "inProgress" ||
+      (fresh && !freshHistory(history.value.data))
     )
       return false;
     const updated = await request(
@@ -215,4 +319,23 @@ export const createTurnAutoRead = ({
   };
 
   return { observe };
+};
+
+const freshHistory = (history: unknown[]) => {
+  if (
+    history.length !== 1 ||
+    !isObject(history[0]) ||
+    !Array.isArray(history[0].items)
+  )
+    return false;
+  const input: unknown = history[0].items.find(
+    (item: unknown) =>
+      isObject(item) &&
+      (item.type === "userMessage" || item.type === "functionCallOutput"),
+  );
+  return (
+    isObject(input) &&
+    input.type === "functionCallOutput" &&
+    input.name === "create_thread"
+  );
 };
