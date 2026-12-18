@@ -1,19 +1,16 @@
 import { z } from "zod";
 
 import {
-  type ResultOrigin,
-  type ResultTurn,
   enrollProjectedReadState,
   finishProjectedTurn,
   listProjectedStates,
-  markProjectedResultRead,
   markProjectedState,
   readProjectedState,
   suspendProjectedReadState,
 } from "../../infra/autonomy.boundary.ts";
 import { codexVersion } from "../../infra/codex/protocol/versions.ts";
 import { isObject } from "../../lib/object.ts";
-import { readResultOrigin, unreadTurnLimit } from "./autonomous-results.ts";
+import { readResultOrigin } from "./autonomous-results.ts";
 
 const mark = z.object({
   threadId: z.string(),
@@ -24,7 +21,6 @@ const mark = z.object({
 type Turn = {
   id: string;
   status: string;
-  items: Record<string, unknown>[];
   historyId?: string;
 };
 
@@ -45,8 +41,8 @@ export const createProjectedReadState = ({
 }) => {
   let requested = false;
   let enabled = false;
-  const live = new Map<string, Turn[]>();
-  const latest = (threadId: string) => live.get(threadId)?.[0];
+  const live = new Map<string, Turn>();
+  const latest = (threadId: string) => live.get(threadId);
   const starting = new Set<string>();
   const unavailable = new Set<string>();
 
@@ -180,7 +176,7 @@ export const createProjectedReadState = ({
 
   const observeTurn = (message: object, historyId?: string) => {
     if (!enabled || !isObject(message) || !isObject(message.params)) return;
-    const { threadId, turn, item, turnId } = message.params;
+    const { threadId, turn } = message.params;
     if (typeof threadId !== "string") return;
     if (message.method === "turn/started") {
       const current = state(threadId);
@@ -190,27 +186,12 @@ export const createProjectedReadState = ({
         !(starting.has(threadId) || current)
       )
         return;
-      const history =
-        current?.firstUnread?.type === "turn" ? live.get(threadId) : undefined;
-      live.set(threadId, [
-        { id: turn.id, status: "inProgress", items: [] },
-        ...(history ?? []).slice(0, unreadTurnLimit - 1),
-      ]);
+      live.set(threadId, { id: turn.id, status: "inProgress" });
       return;
     }
 
     const current = latest(threadId);
     if (!current || current.status !== "inProgress") return;
-    if (
-      message.method === "item/completed" &&
-      turnId === current.id &&
-      isObject(item) &&
-      (item.type === "userMessage" || item.type === "functionCallOutput")
-    ) {
-      current.items.push(item);
-      return;
-    }
-
     if (
       message.method !== "turn/completed" ||
       !isObject(turn) ||
@@ -236,53 +217,30 @@ export const createProjectedReadState = ({
 
   const query = (method: string, params: unknown) => {
     if (
-      (method !== "thread/read" && method !== "thread/turns/list") ||
+      method !== "thread/read" ||
       !isObject(params) ||
       typeof params.threadId !== "string"
     )
       return undefined;
     const saved = state(params.threadId);
-    if (!saved) return undefined;
-    return method === "thread/read"
-      ? { readState: saved }
-      : {
-          data: (live.get(params.threadId) ?? []).slice(
-            0,
-            Number(params.limit),
-          ),
-        };
+    return saved ? { readState: saved } : undefined;
   };
 
-  const markDeliveredRead = (
-    event: ResultOrigin,
-    expected: ResultTurn,
-    revision: string,
-    firstUnreadTurnId: string,
-  ) => {
-    const source = event.sourceThreadId;
-    if (!state(source)) return unavailable.has(source) ? false : undefined;
-    const current = latest(source);
-    const unread = live.get(source) ?? [];
-    const first = unread.findIndex((turn) => turn.id === firstUnreadTurnId);
+  const markTurnRead = (threadId: string, turnId: string, revision: string) => {
+    if (!state(threadId)) return false;
+    const current = latest(threadId);
+    if (current?.id !== turnId || current.status === "inProgress") return false;
+    if (requireHistory(threadId) && !current.historyId) return false;
+    const saved = state(threadId);
     if (
-      current?.id !== expected.id ||
-      current.status !== "completed" ||
-      current.items.length !== 1 ||
-      current.items[0]?.id !== expected.inputId ||
-      (requireHistory(source) &&
-        (first < 0 ||
-          unread.slice(0, first + 1).some((turn) => !turn.historyId)))
+      saved?.revision !== revision ||
+      saved.firstUnread?.type !== "turn" ||
+      saved.firstUnread.turnId !== turnId
     )
       return false;
-
-    const result = markProjectedResultRead(
-      path,
-      event,
-      revision,
-      firstUnreadTurnId,
-    );
-    if (!("value" in result) || !result.value) return false;
-    publish(source, result.value);
+    const result = markProjectedState(path, threadId, revision, false);
+    if (!("value" in result) || !result.value.updated) return false;
+    publish(threadId, result.value.updated);
     return true;
   };
 
@@ -345,7 +303,7 @@ export const createProjectedReadState = ({
     prepare,
     observeTurn,
     query,
-    markDeliveredRead,
+    markTurnRead,
     update,
     seeNativeReadState,
     owns: (id: string) => state(id) !== null,

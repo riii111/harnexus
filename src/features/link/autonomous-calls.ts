@@ -6,7 +6,6 @@ import {
   beginWrite,
   type Dispatch,
   recordFirstTurn,
-  type ResultOrigin,
   settle,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
@@ -94,27 +93,17 @@ export const autonomousCall = async (
   run: (
     tool: "create_thread" | "send_message_to_thread",
     args: Record<string, unknown>,
-    origin: ResultOrigin,
   ) => Promise<CallResult>,
-  delivered?: (event: ResultOrigin) => void,
 ): Promise<CallResult> => {
   const admitted = admit(path, op, callerThreadId, data);
   if (!("value" in admitted)) return admitted;
 
   const work = admitted.value;
-  const origin = {
-    kind: op,
-    threadId: work.parentThreadId,
-    generation: work.generation,
-    sourceThreadId: callerThreadId,
-    eventId: work.eventId,
-  };
   const answer: CallResult = await pending
     .run({ path, admitted: work }, () =>
       run(
         op === "delegate" ? "create_thread" : "send_message_to_thread",
         work.args,
-        origin,
       ),
     )
     .catch(() => ({
@@ -149,8 +138,6 @@ export const autonomousCall = async (
       : answer;
 
   const written = settle(path, work, result.outcome, childThreadId);
-  if ("value" in written && op === "event" && result.outcome === "done")
-    delivered?.(origin);
   return "value" in written
     ? { ...result, ...written.value }
     : {

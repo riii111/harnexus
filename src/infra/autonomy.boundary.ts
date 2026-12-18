@@ -59,7 +59,6 @@ type Signature = {
   eventId: string;
   kind: Dispatch;
 };
-export type ResultTurn = { id: string; inputId: string };
 export type ResultOrigin = {
   kind: Dispatch;
   threadId: string;
@@ -501,31 +500,6 @@ const delegatedBy = (
   `)
     .get(parent, generation, child, caller) !== null;
 
-const isManagedResultInput = (
-  db: Database,
-  origin: ResultOrigin,
-  parent: string,
-  generation: string,
-  child: string,
-) => {
-  if (origin.threadId !== parent || origin.generation !== generation)
-    return false;
-  const receipt = readReceipt(db, [parent, generation, origin.eventId]);
-  if (
-    receipt?.outcome !== "done" ||
-    receipt.caller !== origin.sourceThreadId ||
-    receipt.kind !== origin.kind
-  )
-    return false;
-
-  if (receipt.kind === "delegate") return receipt.child === child;
-  // Continuation goes from the direct supervisor to their child; a review
-  // result can go in the opposite direction and resume the receiving worker.
-  return receipt.kind === "continue"
-    ? delegatedBy(db, parent, generation, child, receipt.caller)
-    : delegatedBy(db, parent, generation, receipt.caller, child);
-};
-
 const recoverChild = (
   db: Database,
   caller: string,
@@ -849,25 +823,6 @@ export const beginOrdinaryWrite = <T>(
     return child ? rejected("autonomous destination") : { value: send() };
   });
 
-// Re-check the grant at every read-state write; a stop must keep the child's unread mark.
-export const whileDelegated = <T>(
-  statePath: string,
-  { threadId, generation, sourceThreadId }: ResultOrigin,
-  handle: (db: Database) => T,
-  earlier: readonly ResultOrigin[] = [],
-): Answer<T> =>
-  withStore(statePath, (db) => {
-    if (!isActiveGrant(db, [threadId, generation, ""]))
-      return rejected("inactive or stale generation");
-    if (
-      !earlier.every((origin) =>
-        isManagedResultInput(db, origin, threadId, generation, sourceThreadId),
-      )
-    )
-      return rejected("unread history includes other work");
-    return { value: handle(db) };
-  });
-
 type FirstUnread =
   | { type: "turn"; turnId: string; historyId?: string }
   | { type: "threadStart" }
@@ -1010,20 +965,3 @@ export const markProjectedState = (
       unread ? { type: "threadStart" } : null,
     ),
   }));
-
-export const markProjectedResultRead = (
-  path: string,
-  event: ResultOrigin,
-  revision: string,
-  firstUnreadTurnId: string,
-) =>
-  whileDelegated(path, event, (db) => {
-    const state = projectedReceipt(db, event.sourceThreadId);
-    if (
-      state?.firstUnread?.type !== "turn" ||
-      state.firstUnread.turnId !== firstUnreadTurnId
-    )
-      return null;
-    return updateProjectedState(db, event.sourceThreadId, revision, null)
-      .updated;
-  });

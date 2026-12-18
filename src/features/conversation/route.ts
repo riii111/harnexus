@@ -452,19 +452,34 @@ export const createRouter = ({
         return null;
       }
 
-      if (!claude) {
-        void turnChanged?.("turn/start", params);
-        if (threadId !== undefined) newThreads.delete(threadId);
-        return line;
-      }
+      const startingRead = turnChanged?.("turn/start", {
+        ...params,
+        requestId: request.id,
+        bridge: claude,
+      });
+      if (startingRead instanceof Promise)
+        return startingRead.then(() => beginTurn());
+      return beginTurn();
 
-      const prepared = projectedReadState?.prepare(params);
-      const refused = turns.startTurn(request, cwdOf(params));
-      if (refused === null && threadId !== undefined)
-        newThreads.delete(threadId);
-      noteStarted(params, refused);
-      prepared?.(refused === null);
-      return null;
+      function beginTurn() {
+        if (!claude) {
+          if (threadId !== undefined) newThreads.delete(threadId);
+          return line;
+        }
+
+        const prepared = projectedReadState?.prepare(params);
+        const refused = turns.startTurn(request, cwdOf(params));
+        if (refused === null && threadId !== undefined)
+          newThreads.delete(threadId);
+        noteStarted(params, refused);
+        if (refused !== null)
+          void turnChanged?.("turn/rejected", {
+            threadId,
+            requestId: request.id,
+          });
+        prepared?.(refused === null);
+        return null;
+      }
     }
   };
 

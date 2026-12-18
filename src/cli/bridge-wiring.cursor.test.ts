@@ -997,7 +997,7 @@ describe("Cursor bridge wiring", () => {
               "method" in entry && entry.method === "thread/readState/changed",
           ) as { params: { readState: { firstUnread: unknown } } }[];
         await until(() =>
-          steer || missing
+          missing
             ? snapshots().length >= (earlier ? 2 : 1)
             : snapshots().length >= 2,
         );
@@ -1008,7 +1008,11 @@ describe("Cursor bridge wiring", () => {
             : { type: "turn", turnId: "harnexus-history-run-1" };
         expect(snapshots()[0]?.params.readState.firstUnread).toEqual(unread);
         expect(snapshots().at(-1)?.params.readState.firstUnread).toEqual(
-          steer || missing ? unread : null,
+          earlier && missing
+            ? { type: "threadStart" }
+            : missing
+              ? unread
+              : null,
         );
         expect(
           rig.sdk.calls.filter((entry) => entry.operation === "send"),
@@ -1284,7 +1288,10 @@ describe("Cursor bridge wiring", () => {
       ).toBe("rejected");
       expect(
         forwarded
-          .filter((entry) => entry.tool !== "read_thread")
+          .filter(
+            (entry) =>
+              entry.tool !== "read_thread" && entry.tool !== "list_threads",
+          )
           .map((entry) => [
             entry.threadId,
             entry.tool,
@@ -1293,7 +1300,6 @@ describe("Cursor bridge wiring", () => {
       ).toEqual([
         ["parent", "create_thread", undefined],
         ["child", "send_message_to_thread", "parent"],
-        ["parent", "list_threads", undefined],
         ["parent", "send_message_to_thread", "child"],
       ]);
     } finally {

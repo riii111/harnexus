@@ -1,0 +1,376 @@
+import { describe, expect, test } from "bun:test";
+
+import { Result, TaggedError } from "better-result";
+
+import type { ServerRequest } from "../../infra/codex/server-requests.ts";
+import { isObject } from "../../lib/object.ts";
+import { createTurnAutoRead } from "./turn-auto-read.ts";
+
+describe("AI-started turn automatic read", () => {
+  test.each([
+    { name: "a new worker", tool: "create_thread" },
+    {
+      name: "a normal request or consultation",
+      tool: "send_message_to_thread",
+    },
+  ])(
+    "reads $name after completion without a delivery acknowledgement",
+    async ({ tool }) => {
+      const rig = fixture();
+      await rig.start(tool);
+      void rig.started();
+      rig.completedState();
+      expect(await rig.complete()).toBe(true);
+      expect(rig.writes).toEqual([
+        {
+          expectedRevision: "done",
+          operation: { type: "read" },
+          threadId: "target",
+        },
+      ]);
+    },
+  );
+
+  test("keeps the AI initiator when another AI message is steered into the active bridge turn", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1, "create_thread");
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    await rig.bridgeStart(2, "send_message_to_thread");
+    void rig.disposition("turn/steered", 2);
+    rig.completedState();
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("keeps a user-started bridge turn unread when an AI message is steered into it", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1);
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    await rig.bridgeStart(2, "send_message_to_thread");
+    void rig.disposition("turn/steered", 2);
+    rig.completedState();
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("keeps the earlier turn unread when a new bridge turn is queued", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1, "create_thread");
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    await rig.bridgeStart(2, "send_message_to_thread");
+    void rig.disposition("turn/accepted", 2, "next");
+    rig.completedState();
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("resumes the completed turn's read after a pending steer is rejected", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1, "create_thread");
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    await rig.bridgeStart(2, "send_message_to_thread");
+    rig.completedState();
+    expect(rig.complete()).toBeUndefined();
+    expect(await rig.disposition("turn/rejected", 2)).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("keeps a user-started turn unread", async () => {
+    const rig = fixture();
+    expect(
+      rig.auto.observe("turn/start", {
+        threadId: "target",
+        input: [{ type: "text", text: "hello" }],
+      }),
+    ).toBeUndefined();
+    void rig.started();
+    rig.completedState();
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("keeps an unread mark that predates the AI turn", async () => {
+    const rig = fixture();
+    rig.state.firstUnread = { type: "threadStart" };
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.completedState();
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("keeps a manual unread mark made during the turn", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.state.firstUnread = { type: "threadStart" };
+    expect(await rig.complete()).toBe(false);
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("keeps the original initiator when the user steers the turn", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    void rig.auto.observe("turn/steer", {
+      threadId: "target",
+      input: [{ type: "text", text: "more" }],
+    });
+    rig.completedState();
+    expect(await rig.complete()).toBe(true);
+  });
+
+  test("does not clear a newer turn or repeat a completed read", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.completedState();
+    rig.latest = "newer";
+    expect(await rig.complete()).toBe(false);
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("a newer start cancels a pending read before its write", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.completedState();
+    const pending = rig.complete();
+    void rig.auto.observe("turn/start", { threadId: "target", input: [] });
+    expect(await pending).toBe(false);
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("a manually restored unread mark is not cleared by a repeated completion", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.completedState();
+    expect(await rig.complete()).toBe(true);
+    rig.state.firstUnread = { type: "threadStart" };
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test.each([
+    {
+      name: "one fresh create",
+      tool: "create_thread",
+      history: 1,
+      first: "create_thread",
+      expected: true,
+    },
+    {
+      name: "an existing history",
+      tool: "create_thread",
+      history: 2,
+      first: "create_thread",
+      expected: false,
+    },
+    {
+      name: "an existing thread message",
+      tool: "send_message_to_thread",
+      history: 1,
+      first: "send_message_to_thread",
+      expected: false,
+    },
+    {
+      name: "a user-started history",
+      tool: "create_thread",
+      history: 1,
+      first: "user",
+      expected: false,
+    },
+  ])(
+    "handles an unavailable initial snapshot with $name",
+    async ({ tool, history, first, expected }) => {
+      const rig = fixture(true);
+      rig.listed = false;
+      rig.historyCount = history;
+      rig.firstInput = first;
+      await rig.start(tool);
+      void rig.started();
+      rig.listed = true;
+      rig.unread = true;
+      expect((await rig.complete()) === true).toBe(expected);
+      expect(rig.writes).toHaveLength(expected ? 1 : 0);
+    },
+  );
+
+  test("reads a new thread when the initial thread read fails", async () => {
+    const rig = fixture(true);
+    rig.missingRead = true;
+    rig.listed = false;
+    await rig.start("create_thread");
+    void rig.started();
+    rig.missingRead = false;
+    rig.listed = true;
+    rig.unread = true;
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("preserves an explicitly unread fresh thread before its first turn", async () => {
+    const rig = fixture(true);
+    rig.unread = true;
+    await rig.start("create_thread");
+    void rig.started();
+    expect(rig.complete()).toBeUndefined();
+    expect(rig.writes).toEqual([]);
+  });
+
+  test.each([
+    { name: "already unread", unread: true, expected: false },
+    { name: "read", unread: false, expected: true },
+  ])(
+    "Desktop-only state that was $name before start",
+    async ({ unread, expected }) => {
+      const rig = fixture(true);
+      rig.unread = unread;
+      await rig.start("send_message_to_thread");
+      void rig.started();
+      rig.unread = true;
+      expect((await rig.complete()) === true).toBe(expected);
+      expect(rig.writes).toHaveLength(expected ? 1 : 0);
+    },
+  );
+});
+
+const fixture = (desktop = false) => {
+  const state: {
+    revision: string;
+    firstUnread: null | { type: string; turnId?: string };
+  } = { revision: "before", firstUnread: null };
+  const writes: unknown[] = [];
+  const rig = {
+    missingRead: false,
+    state,
+    writes,
+    latest: "turn",
+    unread: false,
+    listed: true,
+    historyCount: 1,
+    firstInput: "create_thread",
+  };
+  const request: ServerRequest = async (method, params, options) => {
+    if (method === "thread/read") {
+      if (rig.missingRead)
+        return Result.err(
+          new MissingThread({ method, code: -1, message: "not found" }),
+        );
+      return Result.ok({ readState: desktop ? null : state });
+    }
+
+    if (method === "thread/turns/list")
+      return Result.ok({
+        data: [
+          {
+            id: rig.latest,
+            status: "completed",
+            items: [
+              rig.firstInput === "user"
+                ? { type: "userMessage" }
+                : { type: "functionCallOutput", name: rig.firstInput },
+            ],
+          },
+          ...(rig.historyCount > 1
+            ? [{ id: "older", status: "completed" }]
+            : []),
+        ],
+      });
+    if (
+      method === "mcpServer/tool/call" &&
+      isObject(params) &&
+      params.tool === "list_threads"
+    )
+      return Result.ok({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              threads: rig.listed
+                ? [
+                    {
+                      id: "target",
+                      isUnread: rig.unread,
+                      status: "idle",
+                      kind: "codex",
+                      hostId: "local",
+                    },
+                  ]
+                : [],
+            }),
+          },
+        ],
+      });
+    if (
+      method === "thread/readState/update" ||
+      (method === "mcpServer/tool/call" &&
+        isObject(params) &&
+        params.tool === "set_thread_read_state")
+    ) {
+      const write = () => writes.push(params);
+      if (options?.guardWrite) options.guardWrite(write);
+      else write();
+      return Result.ok({});
+    }
+
+    return expect.unreachable(`unexpected request: ${method}`);
+  };
+
+  const auto = createTurnAutoRead({ request });
+  return Object.assign(rig, {
+    auto,
+    start: (name: string) =>
+      auto.observe("turn/start", {
+        threadId: "target",
+        toolOutput: {
+          name,
+          output:
+            "<codex_delegation><source_thread_id>parent</source_thread_id><input>hello</input></codex_delegation>",
+        },
+      }),
+    bridgeStart: (requestId: number, name?: string) =>
+      auto.observe("turn/start", {
+        threadId: "target",
+        requestId,
+        bridge: true,
+        ...(name
+          ? {
+              toolOutput: {
+                name,
+                output:
+                  "<codex_delegation><source_thread_id>parent</source_thread_id><input>hello</input></codex_delegation>",
+              },
+            }
+          : {}),
+      }),
+    disposition: (method: string, requestId: number, turnId?: string) =>
+      auto.observe(method, { threadId: "target", requestId, turnId }),
+    started: () =>
+      auto.observe("turn/started", {
+        threadId: "target",
+        turn: { id: "turn" },
+      }),
+    completedState: () => {
+      state.revision = "done";
+      state.firstUnread = { type: "turn", turnId: "turn" };
+    },
+    complete: () =>
+      auto.observe("turn/completed", {
+        threadId: "target",
+        turn: { id: "turn", status: "completed" },
+      }),
+  });
+};
+
+class MissingThread extends TaggedError("ServerRequestRejected")<{
+  method: string;
+  code: number | null;
+  message: string;
+}> {}

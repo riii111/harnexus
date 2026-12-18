@@ -132,6 +132,7 @@ export const createTurnController = <Tag extends string>({
   threads,
   runtime,
   materializeThread,
+  turnChanged,
   send,
   log,
   now = Date.now,
@@ -141,6 +142,7 @@ export const createTurnController = <Tag extends string>({
   threads: ThreadValues;
   runtime: TurnRuntime<Tag>;
   materializeThread: MaterializeThread;
+  turnChanged?: (method: string, params: unknown) => unknown;
   send: (message: object) => void;
   log: (event: TurnEvent<Tag>) => void;
   now?: () => number;
@@ -350,6 +352,11 @@ export const createTurnController = <Tag extends string>({
       compaction,
       allowRecovery,
     };
+    void turnChanged?.("turn/accepted", {
+      threadId,
+      requestId: id,
+      turnId: request.turnId,
+    });
     inFlight.set(request.turnId, {
       request,
       acceptedAtMs: now(),
@@ -408,6 +415,7 @@ export const createTurnController = <Tag extends string>({
       }
 
       if (closed) {
+        void turnChanged?.("turn/rejected", { threadId, requestId: id });
         refuse(id, "bridge_closing");
         return;
       }
@@ -418,6 +426,7 @@ export const createTurnController = <Tag extends string>({
         return;
       }
 
+      void turnChanged?.("turn/steered", { threadId, requestId: id });
       send({ id, result: { turn: steeredTurn(active.state) } });
       log({ event: "claude_turn", step: "steered" });
       apply(active, renderInput(active.state, input, null));

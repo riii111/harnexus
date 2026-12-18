@@ -377,6 +377,7 @@ export const connectClaudeThreads = ({
           },
         });
   const turns = createTurnController({
+    turnChanged: callGateway.turnChanged,
     store,
     threads,
     runtime: turnRuntime,

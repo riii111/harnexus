@@ -1,7 +1,5 @@
-import { Result } from "better-result";
 import { z } from "zod";
 
-import type { ResultOrigin } from "../../infra/autonomy.boundary.ts";
 import type { CloudLinkReservations } from "../../infra/cloud-links.ts";
 import type {
   ServerRequest,
@@ -15,7 +13,6 @@ import {
   autonomousCreateCheck,
   ordinarySend,
 } from "./autonomous-calls.ts";
-import { markDeliveredTurnRead, sidebarUnread } from "./autonomous-results.ts";
 import { createCloudOpen, type StartCloud } from "./cloud-open.ts";
 import {
   type CreateOutcome,
@@ -27,6 +24,7 @@ import {
 } from "./delegations.ts";
 import type { ProjectedReadState } from "./projected-read-state.ts";
 import { failureKindOf, toolResultTexts } from "./results.ts";
+import { createTurnAutoRead } from "./turn-auto-read.ts";
 
 // The answer names what is known about the call, so the caller can tell a call that never left from one whose effect is unknown and must not be repeated.
 type GatewayAnswer =
@@ -101,15 +99,7 @@ export const createCallGateway = ({
   const creates = createSerialQueue();
   // Kept per thread, so an unknown write stops later writes from the same thread.
   const links = new Map<string, Link>();
-  // The event a thread delivered in its running turn; a bridge restart drops it and keeps the unread mark.
-  const delivered = new Map<string, ResultOrigin>();
-
-  const resultRequest: ServerRequest = (method, params, options) => {
-    const projected = projectedReadState?.query(method, params);
-    return projected === undefined
-      ? request(method, params, options)
-      : Promise.resolve(Result.ok(projected));
-  };
+  const autoRead = createTurnAutoRead({ request, projectedReadState });
 
   const linkOf = (threadId: string) => {
     const running = sessionLink(threadId);
@@ -209,27 +199,8 @@ export const createCallGateway = ({
           kind,
           threadId,
           args,
-          async (action, input, origin) => {
-            const target = input.threadId;
-            if (
-              action === "send_message_to_thread" &&
-              typeof target === "string" &&
-              target !== origin.threadId &&
-              !isClaudeThread(target) &&
-              !isCursorThread(target)
-            ) {
-              prior.delete(target);
-              checking.set(target, origin);
-              const unread = await sidebarUnread(request, target, threadId);
-              if (checking.get(target) === origin) {
-                checking.delete(target);
-                if (unread === false) prior.set(target, origin);
-              }
-            }
-
-            return structured(await run(threadId, action, input));
-          },
-          (event) => delivered.set(threadId, event),
+          async (action, input) =>
+            structured(await run(threadId, action, input)),
         )),
       };
     }
@@ -431,73 +402,6 @@ export const createCallGateway = ({
     },
   });
 
-  const checking = new Map<string, object>();
-  const prior = new Map<string, ResultOrigin>();
-
-  // A new turn forgets the event, so only the delivering turn is cleared.
-  const turnChanged = (method: string, params: unknown) => {
-    if (!isObject(params) || typeof params.threadId !== "string") return;
-    const source = params.threadId;
-    if (
-      method === "turn/start" ||
-      method === "turn/started" ||
-      method === "turn/completed"
-    )
-      checking.delete(source);
-    if (method !== "turn/started" && method !== "turn/completed") return;
-    const startedRead = prior.get(source);
-    if (method === "turn/completed") prior.delete(source);
-    const event = delivered.get(source);
-    if (event === undefined || autonomyStatePath === undefined) return;
-    delivered.delete(source);
-    const turn = params.turn;
-    if (
-      method !== "turn/completed" ||
-      !isObject(turn) ||
-      turn.status !== "completed" ||
-      typeof turn.id !== "string"
-    )
-      return;
-
-    const token = {};
-    const current = () => checking.get(source) === token;
-    checking.set(source, token);
-    return markDeliveredTurnRead(
-      resultRequest,
-      autonomyStatePath,
-      event,
-      turn.id,
-      async (revision, firstUnreadTurnId, expected) => {
-        if (!projectedReadState?.owns(source)) return undefined;
-        // A native unread may have been recorded while Harnexus was closed, so the projected receipt never overwrites it.
-        const backing = await request(
-          "thread/read",
-          { threadId: source },
-          { timeoutMs: 1_000 },
-        );
-        if (
-          backing.isErr() ||
-          !projectedReadState.isBackingRead(source, backing.value)
-        )
-          return false;
-
-        return (
-          projectedReadState.markDeliveredRead(
-            event,
-            expected,
-            revision,
-            firstUnreadTurnId,
-          ) ?? false
-        );
-      },
-      isClaudeThread(source) || isCursorThread(source)
-        ? undefined
-        : { current, startedRead },
-    ).finally(() => {
-      if (current()) checking.delete(source);
-    });
-  };
-
   // An observer is no delegated child, so its event is not remembered for clearing an unread mark.
   // A scheduled run's thread lives on a host this bridge does not serve, so the app is asked from the parent itself.
   // A Claude parent's link refuses a message to its own thread, so the call goes to the app without that link.
@@ -521,7 +425,7 @@ export const createCallGateway = ({
 
   return {
     handle: async (line: string) => JSON.stringify(await handle(line)),
-    turnChanged,
+    turnChanged: autoRead.observe,
     deliverObserved,
   };
 };
