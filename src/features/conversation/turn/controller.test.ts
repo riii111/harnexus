@@ -776,6 +776,39 @@ describe("releaseThread and restoreThread of a Cloud thread", () => {
 });
 
 describe("turn/interrupt", () => {
+  test("resumes the interrupted Claude session when the app sends no new input", async () => {
+    const claude = fakeClaude(SUBSCRIPTION, { stillQueued: [] });
+    const { turns, sent } = await harness([claude]);
+
+    turns.startTurn(turnStart(10, "hello"), undefined);
+    await until(() => claude.prompted());
+    expect(await firstPrompt(claude.prompt())).toBe("hello");
+    turns.interruptTurn(interrupt(20, "turn-1"));
+    await until(() => claude.interrupts() === 1);
+    claude.emit(
+      sdk(result({ subtype: "error_during_execution", is_error: true })),
+    );
+    await until(() => turnCompleted(sent) !== undefined);
+    expect(turnCompleted(sent)?.status).toBe("interrupted");
+
+    const params = {
+      threadId: THREAD,
+      turnTrigger: "resume_interrupted_task",
+      input: [],
+    };
+    expect(turns.startTurn({ id: 11, params }, undefined)).toBeNull();
+    await until(() => responseTo(sent, 11) !== undefined);
+    expect(await firstPrompt(claude.prompt())).toBe(
+      "Continue from where you left off.",
+    );
+    claude.emit(sdk(success()));
+    await until(() => completedTurnStatuses(sent).length === 2);
+    expect(completedTurnStatuses(sent)).toEqual(["interrupted", "completed"]);
+    expect(
+      completedItems(sent).filter((item) => item.type === "userMessage"),
+    ).toHaveLength(1);
+  });
+
   test("replies before the turn completes as interrupted", async () => {
     const claude = fakeClaude(SUBSCRIPTION, { stillQueued: [] });
     const { turns, sent } = await harness([claude]);
@@ -1126,6 +1159,11 @@ describe("model changes", () => {
 
 describe("refused requests", () => {
   test.each([
+    { name: "an empty composer message", override: { input: [] } },
+    {
+      name: "an automatic reconnect",
+      override: { turnTrigger: "reconnect", input: [] },
+    },
     {
       name: "audio input",
       override: { input: [{ type: "localAudio", path: "/tmp/note.wav" }] },
