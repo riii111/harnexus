@@ -397,9 +397,7 @@ export const createRouter = ({
       codexSelections.has(startingThread)
     ) {
       const { params } = call.request;
-      if (isBridgeModel(params.model)) {
-        codexSelections.delete(startingThread);
-      } else {
+      if (!isBridgeModel(params.model)) {
         const staleMode = isBridgeModel(
           requestedModel({ collaborationMode: params.collaborationMode }),
         );
@@ -533,6 +531,7 @@ export const createRouter = ({
         if (refused === null && threadId !== undefined) {
           provisionalSelections.delete(threadId);
           committedSelections.add(threadId);
+          if (isBridgeModel(params.model)) codexSelections.delete(threadId);
         }
 
         if (refused === null && threadId !== undefined)

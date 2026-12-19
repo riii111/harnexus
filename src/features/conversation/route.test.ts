@@ -1862,6 +1862,50 @@ describe("thread/settings/update", () => {
     expect(calls.map(([name]) => name)).toContain("startTurn");
   });
 
+  test("keeps the Codex choice after a rejected Cursor turn", async () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/resume",
+        params: { threadId: "th-claude" },
+      }),
+    );
+    await router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    void router.fromApp(settingsUpdate({ model: "gpt-fixture" }));
+    const cursor = encode({
+      id: 9,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        model: "cursor-model",
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+    const stale = encode({
+      id: 10,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        collaborationMode: {
+          mode: "default",
+          settings: { model: CLAUDE, reasoning_effort: "max" },
+        },
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+
+    expect(router.fromApp(cursor)).toBeNull();
+    const forwarded = router.fromApp(stale);
+
+    expect(parse(forwarded).params).toEqual({
+      threadId: "th-claude",
+      input: [{ type: "text", text: "hello" }],
+    });
+    expect(calls.map(([name]) => name)).not.toContain("startTurn");
+  });
+
   test("refuses Codex settings while a direct Claude turn starts before the selection", async () => {
     let release = () => {};
     const waiting = new Promise<void>((resolve) => {
