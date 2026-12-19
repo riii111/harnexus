@@ -1758,6 +1758,347 @@ describe("thread/settings/update", () => {
     ]);
   });
 
+  test("returns a provisional Claude selection to Codex and forwards its next turn", () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE, effort: "max" }));
+
+    const update = settingsUpdate({
+      model: "gpt-fixture",
+      collaborationMode: { mode: "plan", settings: { model: CLAUDE } },
+    });
+    const forwarded = router.fromApp(update);
+    const turn = encode({
+      id: 9,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        model: "gpt-fixture",
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+
+    expect(parse(forwarded).params).toEqual({
+      threadId: "th-claude",
+      model: "gpt-fixture",
+    });
+    expect(router.fromApp(turn)).toBe(turn);
+    expect(calls).toContainEqual(["forgetSelection", "th-claude"]);
+  });
+
+  test.each([
+    { name: "omitted", model: {} },
+    { name: "explicit", model: { model: "gpt-fixture" } },
+  ])(
+    "forwards a $name Codex turn without stale Claude settings after undoing the selection",
+    ({ model }) => {
+      const { router, calls } = setup();
+      void router.fromApp(
+        encode({
+          id: 3,
+          method: "thread/start",
+          params: { cwd: "/fixture/work" },
+        }),
+      );
+      void router.fromServer(threadResponse(3, "th-claude"));
+      void router.fromApp(settingsUpdate({ model: CLAUDE }));
+      void router.fromApp(settingsUpdate({ model: "gpt-fixture" }));
+      const turn = encode({
+        id: 9,
+        method: "turn/start",
+        params: {
+          threadId: "th-claude",
+          ...model,
+          effort: "max",
+          collaborationMode: {
+            mode: "plan",
+            settings: { model: CLAUDE, reasoning_effort: "max" },
+          },
+          input: [{ type: "text", text: "hello" }],
+        },
+      });
+
+      const forwarded = router.fromApp(turn);
+
+      expect(parse(forwarded).params).toEqual({
+        threadId: "th-claude",
+        ...model,
+        input: [{ type: "text", text: "hello" }],
+      });
+      expect(calls.map(([name]) => name)).not.toContain("startTurn");
+    },
+  );
+
+  test("allows an explicit Claude selection again after undoing it", () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    void router.fromApp(settingsUpdate({ model: "gpt-fixture" }));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    const turn = encode({
+      id: 9,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+
+    expect(router.fromApp(turn)).toBeNull();
+    expect(calls.map(([name]) => name)).toContain("startTurn");
+  });
+
+  test("keeps the Codex choice after a rejected Cursor turn", async () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/resume",
+        params: { threadId: "th-claude" },
+      }),
+    );
+    await router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    void router.fromApp(settingsUpdate({ model: "gpt-fixture" }));
+    const cursor = encode({
+      id: 9,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        model: "cursor-model",
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+    const stale = encode({
+      id: 10,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        collaborationMode: {
+          mode: "default",
+          settings: { model: CLAUDE, reasoning_effort: "max" },
+        },
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+
+    expect(router.fromApp(cursor)).toBeNull();
+    const forwarded = router.fromApp(stale);
+
+    expect(parse(forwarded).params).toEqual({
+      threadId: "th-claude",
+      input: [{ type: "text", text: "hello" }],
+    });
+    expect(calls.map(([name]) => name)).not.toContain("startTurn");
+  });
+
+  test("refuses Codex settings while a direct Claude turn starts before the selection", async () => {
+    let release = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { router, calls } = setup([], {
+      turnChanged: (method) => (method === "turn/start" ? waiting : undefined),
+    });
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    const turn = router.fromApp(
+      encode({
+        id: 9,
+        method: "turn/start",
+        params: {
+          threadId: "th-claude",
+          model: CLAUDE,
+          input: [{ type: "text", text: "hello" }],
+        },
+      }),
+    );
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+
+    expect(router.fromApp(settingsUpdate({ model: "gpt-fixture" }))).toBeNull();
+    release();
+    expect(await turn).toBeNull();
+    expect(router.fromApp(settingsUpdate({ model: "gpt-fixture" }))).toBeNull();
+    expect(calls.map(([name]) => name)).not.toContain("forgetSelection");
+  });
+
+  test("allows undoing a selection after a direct Claude turn is rejected", async () => {
+    let release = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { router } = setup([], {
+      startRefusal: "unsupported_input",
+      turnChanged: (method) => (method === "turn/start" ? waiting : undefined),
+    });
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    const turn = router.fromApp(
+      encode({
+        id: 9,
+        method: "turn/start",
+        params: {
+          threadId: "th-claude",
+          model: CLAUDE,
+          input: [{ type: "text", text: "hello" }],
+        },
+      }),
+    );
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    release();
+    await turn;
+
+    expect(
+      router.fromApp(settingsUpdate({ model: "gpt-fixture" })),
+    ).not.toBeNull();
+  });
+
+  test("keeps a provisional Claude selection when a model is omitted from the first turn", () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+
+    const turn = encode({
+      id: 9,
+      method: "turn/start",
+      params: {
+        threadId: "th-claude",
+        input: [{ type: "text", text: "hello" }],
+      },
+    });
+    expect(router.fromApp(turn)).toBeNull();
+    expect(calls.map(([name]) => name)).toContain("startTurn");
+    expect(router.fromApp(settingsUpdate({ model: "gpt-fixture" }))).toBeNull();
+    expect(calls.map(([name]) => name)).toContain("reject");
+  });
+
+  test("reopens a provisional selection without replacing the Codex history or accepting stale settings", async () => {
+    const { router, calls } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    const resume = encode({
+      id: 4,
+      method: "thread/resume",
+      params: { threadId: "th-claude", model: "gpt-fixture" },
+    });
+    const forwarded = await router.fromApp(resume);
+    const response = parse(threadResponse(4, "th-claude"));
+    response.result.thread.turns = [{ id: "codex-turn", items: [] }];
+
+    const reopened = parse(await router.fromServer(encode(response)));
+
+    expect(parse(forwarded).params).toEqual({ threadId: "th-claude" });
+    expect(reopened.result.model).toBe(CLAUDE);
+    expect(reopened.result.thread.turns).toEqual([
+      { id: "codex-turn", items: [] },
+    ]);
+    expect(calls.map(([name]) => name)).not.toContain("reject");
+    expect(
+      router.fromApp(settingsUpdate({ model: "gpt-fixture" })),
+    ).not.toBeNull();
+  });
+
+  test("leaves reads and ordinary forks of a provisionally selected thread to Codex", () => {
+    const { router } = setup();
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    const read = encode({
+      id: 4,
+      method: "thread/read",
+      params: { threadId: "th-claude", includeTurns: true },
+    });
+    const fork = encode({
+      id: 5,
+      method: "thread/fork",
+      params: { threadId: "th-claude" },
+    });
+
+    expect(router.fromApp(read)).toBe(read);
+    expect(router.fromApp(fork)).toBe(fork);
+  });
+
+  test("refuses a Codex selection while a Claude turn is starting", async () => {
+    let release = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { router, calls } = setup([], {
+      turnChanged: (method) => (method === "turn/start" ? waiting : undefined),
+    });
+    void router.fromApp(
+      encode({
+        id: 3,
+        method: "thread/start",
+        params: { cwd: "/fixture/work" },
+      }),
+    );
+    void router.fromServer(threadResponse(3, "th-claude"));
+    void router.fromApp(settingsUpdate({ model: CLAUDE }));
+    const turn = router.fromApp(
+      encode({
+        id: 9,
+        method: "turn/start",
+        params: {
+          threadId: "th-claude",
+          input: [{ type: "text", text: "hello" }],
+        },
+      }),
+    );
+
+    expect(router.fromApp(settingsUpdate({ model: "gpt-fixture" }))).toBeNull();
+    release();
+    expect(await turn).toBeNull();
+    expect(calls.map(([name]) => name)).toContain("startTurn");
+    expect(calls.map(([name]) => name)).not.toContain("forgetSelection");
+  });
+
   test.each([
     { name: "a model", change: { model: "gpt-fixture" } },
     { name: "an effort", change: { effort: "high" } },
@@ -3329,6 +3670,12 @@ const setup = (
       adopt: (threadId, thread) => {
         calls.push(["adopt", threadId, thread]);
         threads.set(threadId, thread);
+      },
+      forgetSelection: (threadId) => {
+        calls.push(["forgetSelection", threadId]);
+        threads.delete(threadId);
+        modes.delete(threadId);
+        efforts.delete(threadId);
       },
       changeModel: (threadId, model) => {
         calls.push(["changeModel", threadId, model]);
