@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { matchError, Result, TaggedError } from "better-result";
 
 import type { ImageSource } from "../../../infra/claude/images.ts";
+import { isClaudeModel } from "../../../infra/claude/models.ts";
 import { createAppRequests } from "../../../infra/codex/app-requests.ts";
 import type { UserInput } from "../../../infra/codex/protocol/messages.ts";
 import {
@@ -194,7 +195,9 @@ export const createTurnController = <Tag extends string>({
     const delegated = delegatedMessage(params);
     const input = messageInput(
       params.input,
-      delegated ?? automationPrompt(params),
+      delegated ??
+        automationPrompt(params) ??
+        resumePrompt(params, checked.value.model),
       true,
     );
     if (typeof input === "string") {
@@ -1117,14 +1120,28 @@ const clientMessageId = (params: Record<string, unknown>) =>
     ? params.clientUserMessageId
     : null;
 
+const resumePrompt = (params: AppRequest["params"], model: string) => {
+  if (
+    params.turnTrigger !== "resume_interrupted_task" ||
+    !isClaudeModel(model) ||
+    !Array.isArray(params.input) ||
+    params.input.length !== 0 ||
+    params.toolOutput != null
+  )
+    return null;
+
+  // Resume supplies no user message, so only Claude gets the continuation prompt.
+  return { text: "Continue from where you left off.", toolOutput: null };
+};
+
 const messageInput = (
   value: unknown,
-  delegated: { text: string; toolOutput: ToolOutput } | null,
+  prompt: { text: string; toolOutput: ToolOutput | null } | null,
   takesTabLinks: boolean,
 ): MessageInput | Refusal => {
   const items = Array.isArray(value) ? value : [];
-  if (items.length === 0 && delegated === null) return "unsupported_input";
-  const texts = delegated === null ? [] : [delegated.text];
+  if (items.length === 0 && prompt === null) return "unsupported_input";
+  const texts = prompt === null ? [] : [prompt.text];
   const images: ImageSource[] = [];
   const tabCandidates: TabMention[] = [];
   for (const item of items) {
@@ -1148,7 +1165,7 @@ const messageInput = (
 
   return {
     items: items as UserInput[],
-    toolOutput: delegated?.toolOutput ?? null,
+    toolOutput: prompt?.toolOutput ?? null,
     text: texts.join("\n"),
     images,
     tabCandidates,
