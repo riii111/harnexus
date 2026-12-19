@@ -20,6 +20,22 @@ describe("ThreadValues thread recognition", () => {
   });
 });
 
+describe("ThreadValues.forgetSelection", () => {
+  test("clears a provisional model, effort and mode before another selection", () => {
+    const { values } = fixture();
+    values.adopt("th-new", { model: "claude-fixture", cwd: "/work/tree" });
+    values.selectEffort("th-new", "max");
+    values.selectMode("th-new", "plan");
+
+    values.forgetSelection("th-new");
+    values.adopt("th-new", { model: "claude-other", cwd: "/work/tree" });
+
+    expect(values.threadOf("th-new")?.model).toBe("claude-other");
+    expect(values.pickedEffortOf("th-new")).toBeNull();
+    expect(values.modeOf("th-new")).toBeUndefined();
+  });
+});
+
 describe("ThreadValues.forgetThread", () => {
   test("drops the model and session id the store already holds, so the store's later values show", async () => {
     const { values, record } = fixture();

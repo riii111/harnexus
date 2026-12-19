@@ -136,6 +136,10 @@ export const createThreadValues = (
     if (store.get(threadId) === undefined) valuesOf(threadId).adopted = thread;
   };
 
+  const forgetSelection = (threadId: string) => {
+    if (store.get(threadId) === undefined) overrides.delete(threadId);
+  };
+
   const adoptFork = (threadId: string, thread: Thread, sourceId: string) => {
     if (store.get(threadId) !== undefined) return;
     valuesOf(threadId).adopted = thread;
@@ -417,6 +421,7 @@ export const createThreadValues = (
     consumePick,
     rewindOf: (threadId: string) => store.get(threadId)?.rewind,
     adopt,
+    forgetSelection,
     adoptFork,
     restoreFork,
     forgetFork,

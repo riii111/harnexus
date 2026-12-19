@@ -105,6 +105,7 @@ type RouterThreads = Pick<
   | "threadOf"
   | "cloudOf"
   | "adopt"
+  | "forgetSelection"
   | "changeModel"
   | "selectMode"
   | "modeOf"
@@ -177,6 +178,8 @@ export const createRouter = ({
   // A Codex thread switched to Claude by turn/start needs a working directory that the request itself may not carry.
   const cwds = new Map<string, string>();
   const newThreads = new Set<string>();
+  const provisionalSelections = new Set<string>();
+  const startingSelections = new Map<string, number>();
   const responses = createServerResponses({
     turns,
     threads,
@@ -352,7 +355,8 @@ export const createRouter = ({
   const forClaudeThread =
     (handle: AppHandler): AppHandler =>
     (call) =>
-      threads.isBridgeThread(call.request.params.threadId)
+      threads.isBridgeThread(call.request.params.threadId) &&
+      !provisionalSelections.has(String(call.request.params.threadId))
         ? handle(call)
         : call.line;
 
@@ -385,6 +389,35 @@ export const createRouter = ({
   };
 
   const routeTurnStart = (call: AppCall) => {
+    const startingThread = call.request.params.threadId;
+    const provisional =
+      typeof startingThread === "string" &&
+      provisionalSelections.has(startingThread);
+    if (provisional && typeof startingThread === "string")
+      startingSelections.set(
+        startingThread,
+        (startingSelections.get(startingThread) ?? 0) + 1,
+      );
+    const routed = startRoutedTurn(call);
+    if (!provisional || typeof startingThread !== "string") return routed;
+    const release = () => {
+      const remaining = (startingSelections.get(startingThread) ?? 1) - 1;
+      if (remaining === 0) startingSelections.delete(startingThread);
+      else startingSelections.set(startingThread, remaining);
+    };
+
+    if (routed instanceof Promise)
+      return routed.then((line) => {
+        release();
+        return line;
+      });
+    release();
+    return routed;
+  };
+
+  const startRoutedTurn = (
+    call: AppCall,
+  ): Buffer | null | Promise<Buffer | null> => {
     const chosen =
       typeof call.request.params.threadId === "string"
         ? sideChats.bridgeChoiceOf(call.request.params.threadId)
@@ -470,6 +503,8 @@ export const createRouter = ({
         const prepared = projectedReadState?.prepare(params);
         const refused = turns.startTurn(request, cwdOf(params));
         if (refused === null && threadId !== undefined)
+          provisionalSelections.delete(threadId);
+        if (refused === null && threadId !== undefined)
           newThreads.delete(threadId);
         noteStarted(params, refused);
         if (refused !== null)
@@ -513,6 +548,7 @@ export const createRouter = ({
 
   const routeThreadRead = ({ line, request }: AppCall) => {
     const { id, params } = request;
+    if (provisionalSelections.has(String(params.threadId))) return line;
     if (!threads.isBridgeThread(params.threadId)) return line;
     pending.set(id, {
       kind: "threadRead",
@@ -557,6 +593,8 @@ export const createRouter = ({
         threadId === undefined ? undefined : sideChats.cursorChoiceOf(threadId);
       const bridgeChoice =
         threadId === undefined ? undefined : sideChats.bridgeChoiceOf(threadId);
+      const provisional =
+        threadId !== undefined && provisionalSelections.has(threadId);
       if (
         method === "thread/resume" &&
         known === undefined &&
@@ -568,10 +606,14 @@ export const createRouter = ({
       }
 
       // A resumed Claude thread stays where it started, and the server is told that directory.
-      const params =
+      const pinned =
         known === undefined
           ? request.params
           : pinDirectory(request.params, known);
+      const params =
+        provisional && known !== undefined
+          ? { ...pinned, model: known.model }
+          : pinned;
       // A side chat switched to Codex before its first message is reopened on that model, which a Claude thread would refuse.
       const chosen =
         threadId === undefined ? undefined : sideChats.codexChoiceOf(threadId);
@@ -604,7 +646,9 @@ export const createRouter = ({
               ? bridgeChoice
               : null,
           history:
-            reopened && chosen === undefined ? history.load(threadId) : null,
+            reopened && chosen === undefined && !provisional
+              ? history.load(threadId)
+              : null,
           shownModel: chosen ?? null,
         }),
       );
@@ -618,7 +662,7 @@ export const createRouter = ({
       return encodeWithoutParams(
         message,
         params,
-        isCursorModel(model)
+        provisional || isCursorModel(model)
           ? ["model", "collaborationMode", "effort"]
           : ["model"],
       );
@@ -639,6 +683,9 @@ export const createRouter = ({
         : null;
     const requested = requestedModel(params);
     const fromTurn = params.lastTurnId != null || params.beforeTurnId != null;
+    const claudeThread =
+      threads.isClaudeThread(params.threadId) &&
+      !provisionalSelections.has(String(params.threadId));
     if (threads.isCursorThread(params.threadId)) {
       if (
         !sideChat ||
@@ -706,15 +753,12 @@ export const createRouter = ({
       });
     }
 
-    if (
-      isCursorModel(requested) &&
-      (threads.isClaudeThread(params.threadId) || !sideChat || fromTurn)
-    ) {
+    if (isCursorModel(requested) && (claudeThread || !sideChat || fromTurn)) {
       refuse("thread/fork", request, "unsupported_request");
       return null;
     }
 
-    if (!threads.isClaudeThread(params.threadId)) {
+    if (!claudeThread) {
       if (!sideChat || fromTurn || typeof params.threadId !== "string") {
         return line;
       }
@@ -918,6 +962,28 @@ export const createRouter = ({
           ? { ...params, model: chosen }
           : params;
       const known = threads.threadOf(threadId);
+      const model = requestedModel(params);
+      if (
+        provisionalSelections.has(threadId) &&
+        !startingSelections.has(threadId) &&
+        model !== undefined &&
+        !isBridgeModel(model)
+      ) {
+        provisionalSelections.delete(threadId);
+        threads.forgetSelection(threadId);
+        const remove = [
+          ...(isBridgeModel(
+            requestedModel({ collaborationMode: params.collaborationMode }),
+          )
+            ? ["collaborationMode"]
+            : []),
+          ...(params.effort === "max" ? ["effort"] : []),
+        ];
+        return remove.length > 0
+          ? encodeWithoutParams(message, params, remove)
+          : line;
+      }
+
       if (
         known === undefined &&
         isCursorModel(requestedModel(effectiveParams)) &&
@@ -942,8 +1008,11 @@ export const createRouter = ({
         return null;
       }
 
-      if (known === undefined) threads.adopt(threadId, checked.value);
-      else if (checked.value.model !== known.model) {
+      if (known === undefined) {
+        threads.adopt(threadId, checked.value);
+        if (isClaudeModel(checked.value.model) && !sideChats.has(threadId))
+          provisionalSelections.add(threadId);
+      } else if (checked.value.model !== known.model) {
         threads.changeModel(threadId, checked.value.model);
       }
 
