@@ -180,6 +180,8 @@ export const createRouter = ({
   const newThreads = new Set<string>();
   const provisionalSelections = new Set<string>();
   const startingSelections = new Map<string, number>();
+  const committedSelections = new Set<string>();
+  const codexSelections = new Set<string>();
   const responses = createServerResponses({
     turns,
     threads,
@@ -390,16 +392,42 @@ export const createRouter = ({
 
   const routeTurnStart = (call: AppCall) => {
     const startingThread = call.request.params.threadId;
-    const provisional =
+    if (
       typeof startingThread === "string" &&
-      provisionalSelections.has(startingThread);
-    if (provisional && typeof startingThread === "string")
+      codexSelections.has(startingThread)
+    ) {
+      const { params } = call.request;
+      if (isBridgeModel(params.model)) {
+        codexSelections.delete(startingThread);
+      } else {
+        const staleMode = isBridgeModel(
+          requestedModel({ collaborationMode: params.collaborationMode }),
+        );
+        if (staleMode || params.effort === "max") {
+          const cleaned = { ...params };
+          if (staleMode) delete cleaned.collaborationMode;
+          if (cleaned.effort === "max") delete cleaned.effort;
+          call = {
+            ...call,
+            request: { ...call.request, params: cleaned },
+            message: { ...call.message, params: cleaned },
+            line: encode({ ...call.message, params: cleaned }),
+          };
+        }
+      }
+    }
+
+    const starting =
+      typeof startingThread === "string" &&
+      (provisionalSelections.has(startingThread) ||
+        isBridgeModel(requestedModel(call.request.params)));
+    if (starting && typeof startingThread === "string")
       startingSelections.set(
         startingThread,
         (startingSelections.get(startingThread) ?? 0) + 1,
       );
     const routed = startRoutedTurn(call);
-    if (!provisional || typeof startingThread !== "string") return routed;
+    if (!starting || typeof startingThread !== "string") return routed;
     const release = () => {
       const remaining = (startingSelections.get(startingThread) ?? 1) - 1;
       if (remaining === 0) startingSelections.delete(startingThread);
@@ -502,8 +530,11 @@ export const createRouter = ({
 
         const prepared = projectedReadState?.prepare(params);
         const refused = turns.startTurn(request, cwdOf(params));
-        if (refused === null && threadId !== undefined)
+        if (refused === null && threadId !== undefined) {
           provisionalSelections.delete(threadId);
+          committedSelections.add(threadId);
+        }
+
         if (refused === null && threadId !== undefined)
           newThreads.delete(threadId);
         noteStarted(params, refused);
@@ -964,12 +995,34 @@ export const createRouter = ({
       const known = threads.threadOf(threadId);
       const model = requestedModel(params);
       if (
+        codexSelections.has(threadId) &&
+        typeof params.model !== "string" &&
+        isBridgeModel(model)
+      ) {
+        return encodeWithoutParams(message, params, [
+          "collaborationMode",
+          ...(params.effort === "max" ? ["effort"] : []),
+        ]);
+      }
+
+      if (
+        known === undefined &&
+        model !== undefined &&
+        !isBridgeModel(model) &&
+        (startingSelections.has(threadId) || committedSelections.has(threadId))
+      ) {
+        refuse("thread/settings/update", request, "codex_model");
+        return null;
+      }
+
+      if (
         provisionalSelections.has(threadId) &&
         !startingSelections.has(threadId) &&
         model !== undefined &&
         !isBridgeModel(model)
       ) {
         provisionalSelections.delete(threadId);
+        codexSelections.add(threadId);
         threads.forgetSelection(threadId);
         const remove = [
           ...(isBridgeModel(
@@ -1010,11 +1063,17 @@ export const createRouter = ({
 
       if (known === undefined) {
         threads.adopt(threadId, checked.value);
-        if (isClaudeModel(checked.value.model) && !sideChats.has(threadId))
+        if (
+          isClaudeModel(checked.value.model) &&
+          !sideChats.has(threadId) &&
+          !committedSelections.has(threadId)
+        )
           provisionalSelections.add(threadId);
       } else if (checked.value.model !== known.model) {
         threads.changeModel(threadId, checked.value.model);
       }
+
+      if (isBridgeModel(params.model)) codexSelections.delete(threadId);
 
       const mode = requestedMode(params);
       if (mode !== undefined) threads.selectMode(threadId, mode);
