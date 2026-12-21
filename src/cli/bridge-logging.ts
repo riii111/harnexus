@@ -21,6 +21,7 @@ import {
 } from "../features/conversation/route.ts";
 import { serializeTurnEvent } from "../features/conversation/turn/controller.ts";
 import type { BridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
+import type { AutoReadEvent } from "../features/link/turn-auto-read.ts";
 import type {
   loadClaudeModels,
   loadEffortSettings,
@@ -71,6 +72,7 @@ type LogEvent =
   | ClaudeLogEvent
   | CloudLogEvent
   | ExternalLogEvent
+  | AutoReadEvent
   | CursorLogEvent
   | { event: "external_state_unavailable" }
   | { event: "side_chat_state_unavailable" }
@@ -198,6 +200,14 @@ const serializeLogEvent = (entry: LogEvent) => {
       return serializeCloudEvent(entry);
     case "external_adapter":
       return serializeExternalEvent(entry);
+    case "turn_auto_read":
+      return {
+        event: entry.event,
+        stage: entry.stage,
+        reason: entry.reason,
+        attempt: entry.attempt,
+        outcome: entry.outcome,
+      };
     case "cursor_diagnostic":
       return { event: entry.event, kind: entry.kind };
     case "cursor_turn":

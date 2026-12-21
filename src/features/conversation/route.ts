@@ -1121,8 +1121,12 @@ export const createRouter = ({
     ],
     [
       "thread/readState/update",
-      ({ line, request }) =>
-        projectedReadState?.update(request.id, request.params) ? null : line,
+      ({ line, request }) => {
+        void turnChanged?.("thread/readState/update", request.params);
+        return projectedReadState?.update(request.id, request.params)
+          ? null
+          : line;
+      },
     ],
     [
       "model/list",

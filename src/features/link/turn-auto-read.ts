@@ -1,4 +1,9 @@
-import type { ServerRequest } from "../../infra/codex/server-requests.ts";
+import { Result } from "better-result";
+
+import type {
+  ServerRequest,
+  ServerRequestError,
+} from "../../infra/codex/server-requests.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { delegatedMessage } from "./delegations.ts";
@@ -8,10 +13,35 @@ import { toolResultTexts } from "./results.ts";
 const rpcTimeout = { timeoutMs: 1_000 };
 const desktopTimeout = { timeoutMs: 5_000 };
 
+export type AutoReadEvent = {
+  event: "turn_auto_read";
+  stage: "baseline" | "state" | "history" | "backing" | "sidebar" | "update";
+  reason:
+    | ServerRequestError["_tag"]
+    | "timeout"
+    | "unavailable"
+    | "invalid_state"
+    | "not_published"
+    | "revision_changed"
+    | "different_unread"
+    | "empty_history"
+    | "different_turn"
+    | "in_progress"
+    | "unverified_origin"
+    | "backing_unread"
+    | "not_unread"
+    | "tool_error"
+    | "projection_refused"
+    | "superseded";
+  attempt: number;
+  outcome: "retry" | "stopped" | "recovered";
+};
+
 type Candidate = {
   turnId?: string;
   baseline: "clean" | "unread" | "unknown";
   fresh: boolean;
+  initialRevision?: string;
   finishing?: boolean;
   completed?: boolean;
   generation?: number;
@@ -20,8 +50,10 @@ type Candidate = {
 export const createTurnAutoRead = ({
   request,
   projectedReadState,
+  log,
 }: {
   request: ServerRequest;
+  log?: ((event: AutoReadEvent) => void) | undefined;
   projectedReadState?: ProjectedReadState | undefined;
 }) => {
   const candidates = new Map<string, Candidate>();
@@ -57,6 +89,7 @@ export const createTurnAutoRead = ({
       candidate.turnId,
       current,
       candidate.baseline === "unknown",
+      candidate.initialRevision,
     ).then((marked) => {
       if (candidates.get(threadId) !== candidate) return marked;
       if (!marked && (candidate.generation ?? 0) !== generation) {
@@ -75,6 +108,16 @@ export const createTurnAutoRead = ({
   ): Promise<unknown> | undefined => {
     if (!isObject(params) || typeof params.threadId !== "string") return;
     const threadId = params.threadId;
+    if (
+      method === "thread/readState/update" &&
+      isObject(params.operation) &&
+      params.operation.type === "unread"
+    ) {
+      candidates.delete(threadId);
+      pending.delete(threadId);
+      return;
+    }
+
     const requestId = params.requestId;
     if (method === "turn/start") {
       const message = delegatedMessage(params);
@@ -99,11 +142,13 @@ export const createTurnAutoRead = ({
       }
 
       if (!message) return;
-      return startedRead(threadId, message.sourceThreadId ?? threadId).then(
-        (baseline) => {
-          candidate.baseline = baseline;
-        },
-      );
+      return startedRead(
+        threadId,
+        message.sourceThreadId ?? threadId,
+        candidate,
+      ).then((baseline) => {
+        candidate.baseline = baseline;
+      });
     }
 
     if (
@@ -155,19 +200,34 @@ export const createTurnAutoRead = ({
 
   const read = async (threadId: string) => {
     const projected = projectedReadState?.query("thread/read", { threadId });
-    if (projected !== undefined) return projected;
-    const result = await request("thread/read", { threadId }, rpcTimeout);
-    return result.isOk() ? result.value : undefined;
+    if (projected !== undefined) return Result.ok(projected);
+    return request("thread/read", { threadId }, rpcTimeout);
   };
 
   const startedRead = async (
     threadId: string,
     caller: string,
+    candidate: Candidate,
   ): Promise<Candidate["baseline"]> => {
-    const result = await read(threadId);
-    if (isObject(result) && isObject(result.readState))
+    const snapshot = await read(threadId);
+    const result = snapshot.isOk() ? snapshot.value : undefined;
+    if (isObject(result) && isObject(result.readState)) {
+      if (typeof result.readState.revision === "string")
+        candidate.initialRevision = result.readState.revision;
       return result.readState.firstUnread === null ? "clean" : "unread";
+    }
+
     const sidebar = await sidebarUnread(threadId, caller);
+    if (sidebar === undefined && !candidate.fresh)
+      log?.({
+        event: "turn_auto_read",
+        stage: "baseline",
+        reason: snapshot.isErr()
+          ? failureReason(snapshot.error)
+          : "unavailable",
+        outcome: "stopped",
+        attempt: 1,
+      });
     return sidebar === true
       ? "unread"
       : sidebar === false
@@ -211,10 +271,118 @@ export const createTurnAutoRead = ({
     turnId: string,
     current: () => boolean,
     fresh: boolean,
+    initialRevision: string | undefined,
   ) => {
-    const result = await read(threadId);
-    if (!current() || !isObject(result)) return false;
-    if (result.readState === null) {
+    let attempt = 1;
+    let lastRetry: Pick<AutoReadEvent, "stage" | "reason"> | undefined;
+    const stop = (
+      stage: AutoReadEvent["stage"],
+      reason: AutoReadEvent["reason"],
+    ) => {
+      log?.({
+        event: "turn_auto_read",
+        stage,
+        reason,
+        outcome: "stopped",
+        attempt,
+      });
+      return false;
+    };
+
+    const retry = async (
+      stage: AutoReadEvent["stage"],
+      reason: AutoReadEvent["reason"],
+    ) => {
+      if (attempt >= 3) return stop(stage, reason);
+      lastRetry = { stage, reason };
+      log?.({
+        event: "turn_auto_read",
+        stage,
+        reason,
+        outcome: "retry",
+        attempt,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, attempt * 250));
+      attempt++;
+      return current() || stop(stage, "superseded");
+    };
+
+    const success = () => {
+      if (lastRetry)
+        log?.({
+          event: "turn_auto_read",
+          ...lastRetry,
+          outcome: "recovered",
+          attempt,
+        });
+      return true;
+    };
+
+    // Pin the first matching unread revision across history retries so a later manual mark cannot replace it.
+    let revision: string | undefined;
+    for (;;) {
+      const snapshot = await read(threadId);
+      const result = snapshot.isOk() ? snapshot.value : undefined;
+      if (!current()) return stop("state", "superseded");
+      if (!isObject(result)) {
+        if (
+          await retry(
+            "state",
+            snapshot.isErr() ? failureReason(snapshot.error) : "unavailable",
+          )
+        )
+          continue;
+        return false;
+      }
+
+      const state = result.readState;
+      if (state === null) {
+        if (
+          revision !== undefined ||
+          initialRevision !== undefined ||
+          attempt > 1
+        )
+          return stop("state", "unavailable");
+      } else {
+        if (!isObject(state) || typeof state.revision !== "string")
+          return stop("state", "invalid_state");
+        if (revision !== undefined && state.revision !== revision)
+          return stop("state", "revision_changed");
+        if (state.firstUnread === null && state.revision === initialRevision) {
+          if (await retry("state", "not_published")) continue;
+          return false;
+        }
+
+        if (
+          !isObject(state.firstUnread) ||
+          state.firstUnread.type !== "turn" ||
+          state.firstUnread.turnId !== turnId
+        )
+          return stop(
+            "state",
+            state.firstUnread === null ? "not_unread" : "different_unread",
+          );
+        revision = state.revision;
+        if (projectedReadState?.owns(threadId)) {
+          const backing = await request(
+            "thread/read",
+            { threadId },
+            rpcTimeout,
+          );
+          if (!current()) return stop("backing", "superseded");
+          if (backing.isErr()) {
+            if (await retry("backing", failureReason(backing.error))) continue;
+            return false;
+          }
+
+          if (!projectedReadState.isBackingRead(threadId, backing.value))
+            return stop("backing", "backing_unread");
+          return projectedReadState.markTurnRead(threadId, turnId, revision)
+            ? success()
+            : stop("update", "projection_refused");
+        }
+      }
+
       const history = await request(
         "thread/turns/list",
         {
@@ -225,19 +393,42 @@ export const createTurnAutoRead = ({
         },
         rpcTimeout,
       );
-      if (
-        !current() ||
-        history.isErr() ||
-        !isObject(history.value) ||
-        !Array.isArray(history.value.data) ||
-        !isObject(history.value.data[0]) ||
-        history.value.data[0].id !== turnId ||
-        history.value.data[0].status === "inProgress" ||
-        (fresh && !freshHistory(history.value.data))
-      )
+      if (!current()) return stop("history", "superseded");
+      const data: unknown =
+        history.isOk() && isObject(history.value)
+          ? history.value.data
+          : undefined;
+      const latest: unknown = Array.isArray(data) ? data[0] : undefined;
+      if (isObject(latest) && latest.id !== turnId)
+        return stop("history", "different_turn");
+      if (!isObject(latest) || latest.status === "inProgress") {
+        const reason = history.isErr()
+          ? failureReason(history.error)
+          : isObject(latest)
+            ? "in_progress"
+            : "empty_history";
+        // Desktop has no conditional write, so never extend its manual-mark race with a retry.
+        if (revision === undefined) return stop("history", reason);
+        if (await retry("history", reason)) continue;
         return false;
-      if ((await sidebarUnread(threadId, threadId)) !== true || !current())
-        return false;
+      }
+
+      if (fresh && (!Array.isArray(data) || !freshHistory(data)))
+        return stop("history", "unverified_origin");
+      break;
+    }
+
+    const guardWrite = (send: () => void) => {
+      if (!current()) return false;
+      send();
+      return true;
+    };
+
+    if (revision === undefined) {
+      const unread = await sidebarUnread(threadId, threadId);
+      if (!current()) return stop("sidebar", "superseded");
+      if (unread !== true)
+        return stop("sidebar", unread === false ? "not_unread" : "unavailable");
       const marked = await request(
         "mcpServer/tool/call",
         {
@@ -246,80 +437,35 @@ export const createTurnAutoRead = ({
           tool: "set_thread_read_state",
           arguments: { threadId, read: true },
         },
-        {
-          ...desktopTimeout,
-          guardWrite: (send) => {
-            if (!current()) return false;
-            send();
-            return true;
-          },
-        },
+        { ...desktopTimeout, guardWrite },
       );
-      return marked.isOk() && isObject(marked.value) && !marked.value.isError;
+      if (marked.isErr()) return stop("update", failureReason(marked.error));
+      return isObject(marked.value) && !marked.value.isError
+        ? success()
+        : stop("update", "tool_error");
     }
 
-    const state = result.readState;
-    if (
-      !isObject(state) ||
-      typeof state.revision !== "string" ||
-      !isObject(state.firstUnread) ||
-      state.firstUnread.type !== "turn" ||
-      state.firstUnread.turnId !== turnId
-    )
-      return false;
-    if (projectedReadState?.owns(threadId)) {
-      const backing = await request("thread/read", { threadId }, rpcTimeout);
-      if (
-        !current() ||
-        backing.isErr() ||
-        !projectedReadState.isBackingRead(threadId, backing.value)
-      )
-        return false;
-      return projectedReadState.markTurnRead(threadId, turnId, state.revision);
-    }
-
-    const history = await request(
-      "thread/turns/list",
-      {
-        threadId,
-        limit: fresh ? 2 : 1,
-        sortDirection: "desc",
-        itemsView: "full",
-      },
-      rpcTimeout,
-    );
-    if (
-      !current() ||
-      history.isErr() ||
-      !isObject(history.value) ||
-      !Array.isArray(history.value.data) ||
-      !isObject(history.value.data[0]) ||
-      history.value.data[0].id !== turnId ||
-      history.value.data[0].status === "inProgress" ||
-      (fresh && !freshHistory(history.value.data))
-    )
-      return false;
     const updated = await request(
       "thread/readState/update",
       {
         threadId,
-        expectedRevision: state.revision,
+        expectedRevision: revision,
         operation: { type: "read" },
       },
-      {
-        ...rpcTimeout,
-        guardWrite: (send) => {
-          if (!current()) return false;
-          send();
-          return true;
-        },
-      },
+      { ...rpcTimeout, guardWrite },
     );
-    return updated.isOk();
+    return updated.isOk()
+      ? success()
+      : stop("update", failureReason(updated.error));
   };
 
   return { observe };
 };
+
+const failureReason = (error: ServerRequestError) =>
+  error._tag === "ServerRequestUnanswered" && error.timedOut
+    ? "timeout"
+    : error._tag;
 
 const freshHistory = (history: unknown[]) => {
   if (

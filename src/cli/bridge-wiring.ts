@@ -44,6 +44,7 @@ import { createCodexLink } from "../features/link/codex-link.ts";
 import { createDelegationWatch } from "../features/link/delegations.ts";
 import { createObserverProgress } from "../features/link/observer-progress.ts";
 import { createProjectedReadState } from "../features/link/projected-read-state.ts";
+import type { AutoReadEvent } from "../features/link/turn-auto-read.ts";
 import type { CloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { startCloudSession } from "../infra/claude/cloud-new.boundary.ts";
 import {
@@ -142,6 +143,7 @@ export const connectClaudeThreads = ({
       | RouteEvent
       | CloudLogEvent
       | ExternalLogEvent
+      | AutoReadEvent
       | CursorLogEvent,
   ) => void;
 }) => {
@@ -226,6 +228,7 @@ export const connectClaudeThreads = ({
     resizeImage,
   });
   const callGateway = createCallGateway({
+    log,
     ...(autonomyStatePath !== undefined && { autonomyStatePath }),
     ...(projectedReadState !== undefined && { projectedReadState }),
     isClaudeThread: threads.isSavedClaudeThread,

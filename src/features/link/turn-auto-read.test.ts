@@ -4,7 +4,7 @@ import { Result, TaggedError } from "better-result";
 
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
 import { isObject } from "../../lib/object.ts";
-import { createTurnAutoRead } from "./turn-auto-read.ts";
+import { type AutoReadEvent, createTurnAutoRead } from "./turn-auto-read.ts";
 
 describe("AI-started turn automatic read", () => {
   test.each([
@@ -30,6 +30,93 @@ describe("AI-started turn automatic read", () => {
       ]);
     },
   );
+
+  test("waits for the unread receipt and completed history before writing once", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.inProgress = true;
+    rig.onRetry = () => {
+      if (!rig.state.firstUnread) rig.completedState();
+      else rig.inProgress = false;
+    };
+
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+    expect(rig.events.map(({ outcome, reason }) => [outcome, reason])).toEqual([
+      ["retry", "not_published"],
+      ["retry", "in_progress"],
+      ["recovered", "in_progress"],
+    ]);
+  });
+
+  test("stops after three failed reads and logs only the failure tag", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.missingRead = true;
+    expect(await rig.complete()).toBe(false);
+    expect(rig.events.at(-1)).toEqual({
+      event: "turn_auto_read",
+      stage: "state",
+      attempt: 3,
+      reason: "ServerRequestRejected",
+      outcome: "stopped",
+    });
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("preserves a manual mark on the same turn while history catches up", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.completedState();
+    rig.inProgress = true;
+    rig.onRetry = () => {
+      rig.inProgress = false;
+      rig.state.revision = "manual";
+    };
+
+    expect(await rig.complete()).toBe(false);
+    expect(rig.events.at(-1)?.reason).toBe("revision_changed");
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("honors a manual unread request even before the first receipt appears", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.onRetry = () => {
+      void rig.auto.observe("thread/readState/update", {
+        threadId: "target",
+        operation: { type: "unread" },
+      });
+      rig.completedState();
+    };
+
+    expect(await rig.complete()).toBe(false);
+    expect(rig.events.at(-1)?.reason).toBe("superseded");
+    expect(rig.writes).toEqual([]);
+  });
+
+  test("never retries a failed write", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.completedState();
+    rig.rejectWrite = true;
+    expect(await rig.complete()).toBe(false);
+    expect(rig.events).toEqual([
+      {
+        event: "turn_auto_read",
+        stage: "update",
+        reason: "ServerRequestRejected",
+        attempt: 1,
+        outcome: "stopped",
+      },
+    ]);
+    expect(rig.writes).toHaveLength(1);
+  });
 
   test("keeps the AI initiator when another AI message is steered into the active bridge turn", async () => {
     const rig = fixture();
@@ -249,6 +336,10 @@ const fixture = (desktop = false) => {
   const writes: unknown[] = [];
   const rig = {
     missingRead: false,
+    rejectWrite: false,
+    inProgress: false,
+    events: new Array<AutoReadEvent>(),
+    onRetry: (): void => {},
     state,
     writes,
     latest: "turn",
@@ -271,7 +362,7 @@ const fixture = (desktop = false) => {
         data: [
           {
             id: rig.latest,
-            status: "completed",
+            status: rig.inProgress ? "inProgress" : "completed",
             items: [
               rig.firstInput === "user"
                 ? { type: "userMessage" }
@@ -317,13 +408,23 @@ const fixture = (desktop = false) => {
       const write = () => writes.push(params);
       if (options?.guardWrite) options.guardWrite(write);
       else write();
+      if (rig.rejectWrite)
+        return Result.err(
+          new MissingThread({ method, code: -1, message: "private" }),
+        );
       return Result.ok({});
     }
 
     return expect.unreachable(`unexpected request: ${method}`);
   };
 
-  const auto = createTurnAutoRead({ request });
+  const auto = createTurnAutoRead({
+    request,
+    log: (event) => {
+      rig.events.push(event);
+      if (event.outcome === "retry") rig.onRetry();
+    },
+  });
   return Object.assign(rig, {
     auto,
     start: (name: string) =>
