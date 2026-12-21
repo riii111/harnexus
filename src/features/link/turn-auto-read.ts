@@ -218,13 +218,11 @@ export const createTurnAutoRead = ({
     }
 
     const sidebar = await sidebarUnread(threadId, caller);
-    if (sidebar === undefined && !candidate.fresh)
+    if (typeof sidebar !== "boolean" && !candidate.fresh)
       log?.({
         event: "turn_auto_read",
         stage: "baseline",
-        reason: snapshot.isErr()
-          ? failureReason(snapshot.error)
-          : "unavailable",
+        reason: sidebar,
         outcome: "stopped",
         attempt: 1,
       });
@@ -235,7 +233,10 @@ export const createTurnAutoRead = ({
         : "unknown";
   };
 
-  const sidebarUnread = async (threadId: string, caller: string) => {
+  const sidebarUnread = async (
+    threadId: string,
+    caller: string,
+  ): Promise<boolean | AutoReadEvent["reason"]> => {
     const result = await request(
       "mcpServer/tool/call",
       {
@@ -246,12 +247,13 @@ export const createTurnAutoRead = ({
       },
       desktopTimeout,
     );
-    if (result.isErr() || !isObject(result.value) || result.value.isError)
-      return;
+    if (result.isErr()) return failureReason(result.error);
+    if (!isObject(result.value)) return "invalid_state";
+    if (result.value.isError) return "tool_error";
     const body = parseJson(toolResultTexts(result.value)[0] ?? "").unwrapOr(
       null,
     );
-    if (!isObject(body) || !Array.isArray(body.threads)) return;
+    if (!isObject(body) || !Array.isArray(body.threads)) return "invalid_state";
     const entry: unknown = body.threads.find(
       (item) =>
         isObject(item) &&
@@ -260,10 +262,10 @@ export const createTurnAutoRead = ({
         item.hostId === "local",
     );
     if (!isObject(entry) || typeof entry.isUnread !== "boolean")
-      return undefined;
+      return "unavailable";
     return entry.isUnread || entry.status === "idle"
       ? entry.isUnread
-      : undefined;
+      : "unavailable";
   };
 
   const finish = async (
@@ -420,6 +422,8 @@ export const createTurnAutoRead = ({
 
     const guardWrite = (send: () => void) => {
       if (!current()) return false;
+      // A rejected start can resume a suspended check, so retire the candidate before the write can go unanswered.
+      candidates.delete(threadId);
       send();
       return true;
     };
@@ -428,7 +432,7 @@ export const createTurnAutoRead = ({
       const unread = await sidebarUnread(threadId, threadId);
       if (!current()) return stop("sidebar", "superseded");
       if (unread !== true)
-        return stop("sidebar", unread === false ? "not_unread" : "unavailable");
+        return stop("sidebar", unread === false ? "not_unread" : unread);
       const marked = await request(
         "mcpServer/tool/call",
         {

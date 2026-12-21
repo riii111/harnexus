@@ -99,6 +99,37 @@ describe("AI-started turn automatic read", () => {
     expect(rig.writes).toEqual([]);
   });
 
+  test("does not resend a timed-out update after a rejected start during the write", async () => {
+    const rig = fixture();
+    await rig.start("create_thread");
+    void rig.started();
+    rig.completedState();
+    rig.onWrite = () => {
+      if (rig.writes.length !== 1) return;
+      void rig.bridgeStart(2);
+      void rig.disposition("turn/rejected", 2);
+    };
+
+    expect(await rig.complete()).toBe(false);
+    expect(rig.writes).toHaveLength(1);
+    expect(rig.events.at(-1)?.reason).toBe("timeout");
+  });
+
+  test("logs a sidebar tool failure when the initial receipt is unavailable", async () => {
+    const rig = fixture(true);
+    rig.sidebarError = true;
+    await rig.start("send_message_to_thread");
+    expect(rig.events).toEqual([
+      {
+        event: "turn_auto_read",
+        stage: "baseline",
+        reason: "tool_error",
+        attempt: 1,
+        outcome: "stopped",
+      },
+    ]);
+  });
+
   test("never retries a failed write", async () => {
     const rig = fixture();
     await rig.start("create_thread");
@@ -337,6 +368,8 @@ const fixture = (desktop = false) => {
   const rig = {
     missingRead: false,
     rejectWrite: false,
+    sidebarError: false,
+    onWrite: undefined as (() => void) | undefined,
     inProgress: false,
     events: new Array<AutoReadEvent>(),
     onRetry: (): void => {},
@@ -380,6 +413,7 @@ const fixture = (desktop = false) => {
       params.tool === "list_threads"
     )
       return Result.ok({
+        isError: rig.sidebarError,
         content: [
           {
             type: "text",
@@ -408,6 +442,13 @@ const fixture = (desktop = false) => {
       const write = () => writes.push(params);
       if (options?.guardWrite) options.guardWrite(write);
       else write();
+      if (rig.onWrite) {
+        rig.onWrite();
+        return Result.err(
+          new Timeout({ method, timedOut: true, message: "private" }),
+        );
+      }
+
       if (rig.rejectWrite)
         return Result.err(
           new MissingThread({ method, code: -1, message: "private" }),
@@ -473,5 +514,11 @@ const fixture = (desktop = false) => {
 class MissingThread extends TaggedError("ServerRequestRejected")<{
   method: string;
   code: number | null;
+  message: string;
+}> {}
+
+class Timeout extends TaggedError("ServerRequestUnanswered")<{
+  method: string;
+  timedOut: boolean;
   message: string;
 }> {}
