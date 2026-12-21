@@ -24,7 +24,7 @@ import {
 } from "./delegations.ts";
 import type { ProjectedReadState } from "./projected-read-state.ts";
 import { failureKindOf, toolResultTexts } from "./results.ts";
-import { createTurnAutoRead } from "./turn-auto-read.ts";
+import { type AutoReadEvent, createTurnAutoRead } from "./turn-auto-read.ts";
 
 // The answer names what is known about the call, so the caller can tell a call that never left from one whose effect is unknown and must not be repeated.
 type GatewayAnswer =
@@ -76,6 +76,7 @@ export const createCallGateway = ({
   cloudOwner = () => undefined,
   cloudLinks,
   startCloud,
+  log,
   firstTurnWaitMs = FIRST_TURN_WAIT_MS,
 }: {
   autonomyStatePath?: string;
@@ -93,13 +94,14 @@ export const createCallGateway = ({
   delegations: Pick<DelegationWatch, "expect">;
   // Starts a Cloud session for cloud_open; without it cloud_open only opens chats for sessions already started.
   startCloud?: StartCloud;
+  log?: (event: AutoReadEvent) => void;
   firstTurnWaitMs?: number;
 }) => {
   // Queued rather than refused, so a script's creates in a row each go out once the previous one is confirmed.
   const creates = createSerialQueue();
   // Kept per thread, so an unknown write stops later writes from the same thread.
   const links = new Map<string, Link>();
-  const autoRead = createTurnAutoRead({ request, projectedReadState });
+  const autoRead = createTurnAutoRead({ request, projectedReadState, log });
 
   const linkOf = (threadId: string) => {
     const running = sessionLink(threadId);

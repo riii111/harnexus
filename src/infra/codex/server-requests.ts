@@ -14,6 +14,7 @@ class ServerRequestNotSent extends TaggedError("ServerRequestNotSent")<{
 
 // The request reached the server, so whatever it asked for may or may not have happened.
 class ServerRequestUnanswered extends TaggedError("ServerRequestUnanswered")<{
+  timedOut?: boolean;
   method: string;
   message: string;
 }> {}
@@ -209,6 +210,7 @@ const toResult = (
     case "timeout":
       return Result.err(
         new ServerRequestUnanswered({
+          timedOut: true,
           method,
           message: `the server did not answer ${method} within ${timeoutMs}ms`,
         }),
