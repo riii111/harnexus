@@ -101,7 +101,12 @@ export const createCallGateway = ({
   const creates = createSerialQueue();
   // Kept per thread, so an unknown write stops later writes from the same thread.
   const links = new Map<string, Link>();
-  const autoRead = createTurnAutoRead({ request, projectedReadState, log });
+  const autoRead = createTurnAutoRead({
+    request,
+    projectedReadState,
+    log,
+    statePath: autonomyStatePath,
+  });
 
   const linkOf = (threadId: string) => {
     const running = sessionLink(threadId);

@@ -226,7 +226,12 @@ export const createProjectedReadState = ({
     return saved ? { readState: saved } : undefined;
   };
 
-  const markTurnRead = (threadId: string, turnId: string, revision: string) => {
+  const markTurnRead = (
+    threadId: string,
+    turnId: string,
+    revision: string,
+    firstId = turnId,
+  ) => {
     if (!state(threadId)) return false;
     const current = latest(threadId);
     if (current?.id !== turnId || current.status === "inProgress") return false;
@@ -235,7 +240,7 @@ export const createProjectedReadState = ({
     if (
       saved?.revision !== revision ||
       saved.firstUnread?.type !== "turn" ||
-      saved.firstUnread.turnId !== turnId
+      saved.firstUnread.turnId !== firstId
     )
       return false;
     const result = markProjectedState(path, threadId, revision, false);
