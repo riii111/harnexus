@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS delegate_handoffs (
  PRIMARY KEY(parent, generation, eventId),
  UNIQUE(parent, generation, child)
 );
+CREATE TABLE IF NOT EXISTS pending_auto_reads (
+ threadId TEXT PRIMARY KEY, latest TEXT NOT NULL, turns TEXT NOT NULL,
+ initialRevision TEXT
+);
 CREATE TABLE IF NOT EXISTS projected_read_state (
  threadId TEXT PRIMARY KEY, revision TEXT NOT NULL, firstUnread TEXT,
  suspended INTEGER NOT NULL DEFAULT 0
@@ -965,3 +969,50 @@ export const markProjectedState = (
       unread ? { type: "threadStart" } : null,
     ),
   }));
+
+export type PendingAutoRead = {
+  threadId: string;
+  latest: string;
+  turns: string[];
+  initialRevision: string | null;
+};
+
+export const pendingAutoReads = (path: string) =>
+  withStore(path, (db) => ({
+    value: db
+      .query<Omit<PendingAutoRead, "turns"> & { turns: string }, []>(
+        "SELECT threadId,latest,turns,initialRevision FROM pending_auto_reads",
+      )
+      .all()
+      .map((row) => ({
+        ...row,
+        turns: z.array(id).parse(JSON.parse(row.turns)),
+      })),
+  }));
+
+export const saveAutoRead = (path: string, row: PendingAutoRead) =>
+  withStore(path, (db) => {
+    db.run(
+      "INSERT OR REPLACE INTO pending_auto_reads(threadId,latest,turns,initialRevision) VALUES (?,?,?,?)",
+      [
+        row.threadId,
+        row.latest,
+        JSON.stringify(row.turns),
+        row.initialRevision,
+      ],
+    );
+    return { value: true };
+  });
+
+export const forgetAutoRead = (
+  path: string,
+  threadId: string,
+  latest: string | null,
+) =>
+  withStore(path, (db) => {
+    db.run(
+      "DELETE FROM pending_auto_reads WHERE threadId=? AND (? IS NULL OR latest=?)",
+      [threadId, latest, latest],
+    );
+    return { value: true };
+  });

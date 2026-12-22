@@ -2708,6 +2708,39 @@ describe("a Claude thread with a running turn", () => {
 });
 
 describe("turn changes from the server", () => {
+  test("correlates native turn responses and forwards late receipts without changing wire messages", async () => {
+    const seen: [string, unknown][] = [];
+    const { router } = setup([], {
+      turnChanged: (method, params) => seen.push([method, params]),
+    });
+    const threadId = "th-codex";
+    for (const id of [1, 2]) {
+      const start = encode({
+        id,
+        method: "turn/start",
+        params: { threadId, turnTrigger: "app_tool_send_message", input: [] },
+      });
+      expect(await router.fromApp(start)).toEqual(start);
+      const answer = encode(
+        id === 1
+          ? { id, result: { turn: { id: "turn" } } }
+          : { id, error: { code: -1, message: "failed" } },
+      );
+      expect(await router.fromServer(answer)).toEqual(answer);
+    }
+
+    const receipt = encode({
+      method: "thread/readState/changed",
+      params: { threadId },
+    });
+    expect(await router.fromServer(receipt)).toEqual(receipt);
+    expect(seen.filter(([method]) => method !== "turn/start")).toEqual([
+      ["turn/accepted", { threadId, requestId: 1, turnId: "turn" }],
+      ["turn/rejected", { threadId, requestId: 2 }],
+      ["thread/readState/changed", { threadId }],
+    ]);
+  });
+
   test("hands a Codex thread's turn start and completion to the autonomy gateway unchanged", async () => {
     const seen: [string, unknown][] = [];
     const { router } = setup([], {

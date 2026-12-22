@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { Result, TaggedError } from "better-result";
 
@@ -7,6 +10,179 @@ import { isObject } from "../../lib/object.ts";
 import { type AutoReadEvent, createTurnAutoRead } from "./turn-auto-read.ts";
 
 describe("AI-started turn automatic read", () => {
+  test.each([
+    { name: "app_tool_create_thread", turnTrigger: "app_tool_create_thread" },
+    { name: "app_tool_send_message", turnTrigger: "app_tool_send_message" },
+    { name: "scheduled_task", turnTrigger: "scheduled_task" },
+    { name: "parent", parentTurnId: "parent" },
+    {
+      name: "automation_update",
+      toolOutput: { name: "automation_update", output: "prompt" },
+    },
+    { name: "new_tool", toolOutput: { name: "new_tool", output: [] } },
+  ])(
+    "reads automatic input $name without parsing the message text",
+    async (input) => {
+      const rig = fixture();
+      await rig.auto.observe("turn/start", { threadId: "target", ...input });
+      void rig.started();
+      rig.completedState();
+      expect(await rig.complete()).toBe(true);
+      expect(rig.events.at(-1)?.outcome).toBe("marked");
+    },
+  );
+
+  test.each([
+    { turnTrigger: "composer" },
+    { turnTrigger: "composer_queue" },
+    { turnTrigger: "composer_queue_run_now" },
+    { turnTrigger: "remote_ios" },
+    { turnTrigger: "remote_android" },
+  ])(
+    "preserves $turnTrigger even when AI input is steered into the same native turn",
+    async ({ turnTrigger }) => {
+      const rig = fixture();
+      await rig.auto.observe("turn/start", {
+        threadId: "target",
+        requestId: 1,
+        bridge: false,
+        turnTrigger,
+      });
+      void rig.disposition("turn/accepted", 1, "turn");
+      void rig.started();
+      await rig.auto.observe("turn/start", {
+        threadId: "target",
+        requestId: 2,
+        bridge: false,
+        turnTrigger: "app_tool_send_message",
+      });
+      void rig.disposition("turn/accepted", 2, "turn");
+      rig.completedState();
+      await rig.complete();
+      expect(rig.writes).toEqual([]);
+    },
+  );
+
+  test.each([{ continuous: true }, { continuous: false }])(
+    "reads consecutive AI turns together only when the entire unread range is accounted for (continuous=$continuous)",
+    async ({ continuous }) => {
+      const rig = fixture();
+      await rig.start("create_thread");
+      void rig.auto.observe("turn/started", {
+        threadId: "target",
+        turn: { id: "older" },
+      });
+      rig.state.firstUnread = { type: "turn", turnId: "older" };
+      rig.state.revision = "older";
+      await rig.start("send_message_to_thread");
+      void rig.started();
+      rig.historyCount = 2;
+      rig.older = continuous ? "older" : "untracked";
+      rig.state.revision = "done";
+      expect(await rig.complete()).toBe(continuous);
+      expect(rig.writes).toHaveLength(continuous ? 1 : 0);
+    },
+  );
+
+  test("resumes pending automatic reads on startup without replaying a completed write", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "auto-read-"));
+    try {
+      const path = join(dir, "state");
+      const first = fixture(false, path);
+      await first.start("send_message_to_thread");
+      void first.started();
+      const second = fixture(false, path);
+      second.completedState();
+      await second.auto.observe("initialized", {});
+      expect(second.writes).toHaveLength(1);
+      const third = fixture(false, path);
+      third.completedState();
+      await third.auto.observe("initialized", {});
+      expect(third.writes).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rechecks a late receipt after the initial read attempts have failed", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.missingRead = true;
+    await rig.complete();
+    rig.missingRead = false;
+    rig.completedState();
+    await rig.auto.observe("thread/readState/changed", {
+      threadId: "target",
+      readState: rig.state,
+    });
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("retries a write refused by transport before its send guard ran", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.completedState();
+    rig.notSent = true;
+    rig.onRetry = () => {
+      rig.notSent = false;
+    };
+
+    expect(await rig.complete()).toBe(true);
+    expect(rig.events.at(-1)?.reason).toBe("ServerRequestNotSent");
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("uses the backing revision for an unprojected local turn", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1, "send_message_to_thread");
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toEqual([
+      {
+        threadId: "target",
+        expectedRevision: "before",
+        operation: { type: "read" },
+      },
+    ]);
+  });
+
+  test("recovers a missing initial read when the first unread is the accepted native turn", async () => {
+    const rig = fixture();
+    rig.missingRead = true;
+    rig.listed = false;
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.missingRead = false;
+    rig.completedState();
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("reconciles after publication happens beyond the polling window", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    expect(await rig.complete()).toBe(false);
+    rig.completedState();
+    await rig.auto.observe("thread/readState/changed", {
+      threadId: "target",
+      readState: rig.state,
+    });
+    expect(rig.writes).toHaveLength(1);
+  }, 10000);
+
+  test("finds Desktop state beyond the first page", async () => {
+    const rig = fixture(true);
+    rig.secondPage = true;
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.unread = true;
+    expect(await rig.complete()).toBe(true);
+  });
+
   test.each([
     { name: "a new worker", tool: "create_thread" },
     {
@@ -125,7 +301,7 @@ describe("AI-started turn automatic read", () => {
         stage: "baseline",
         reason: "tool_error",
         attempt: 1,
-        outcome: "stopped",
+        outcome: "deferred",
       },
     ]);
   });
@@ -359,7 +535,7 @@ describe("AI-started turn automatic read", () => {
   );
 });
 
-const fixture = (desktop = false) => {
+const fixture = (desktop = false, statePath?: string) => {
   const state: {
     revision: string;
     firstUnread: null | { type: string; turnId?: string };
@@ -368,6 +544,7 @@ const fixture = (desktop = false) => {
   const rig = {
     missingRead: false,
     rejectWrite: false,
+    notSent: false,
     sidebarError: false,
     onWrite: undefined as (() => void) | undefined,
     inProgress: false,
@@ -378,6 +555,8 @@ const fixture = (desktop = false) => {
     latest: "turn",
     unread: false,
     listed: true,
+    secondPage: false,
+    older: "older",
     historyCount: 1,
     firstInput: "create_thread",
   };
@@ -403,7 +582,7 @@ const fixture = (desktop = false) => {
             ],
           },
           ...(rig.historyCount > 1
-            ? [{ id: "older", status: "completed" }]
+            ? [{ id: rig.older, status: "completed" }]
             : []),
         ],
       });
@@ -411,7 +590,20 @@ const fixture = (desktop = false) => {
       method === "mcpServer/tool/call" &&
       isObject(params) &&
       params.tool === "list_threads"
-    )
+    ) {
+      if (
+        rig.secondPage &&
+        isObject(params.arguments) &&
+        !params.arguments.cursor
+      )
+        return Result.ok({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ threads: [], nextCursor: "more" }),
+            },
+          ],
+        });
       return Result.ok({
         isError: rig.sidebarError,
         content: [
@@ -433,12 +625,16 @@ const fixture = (desktop = false) => {
           },
         ],
       });
+    }
+
     if (
       method === "thread/readState/update" ||
       (method === "mcpServer/tool/call" &&
         isObject(params) &&
         params.tool === "set_thread_read_state")
     ) {
+      if (rig.notSent)
+        return Result.err(new NotSent({ method, message: "closed" }));
       const write = () => writes.push(params);
       if (options?.guardWrite) options.guardWrite(write);
       else write();
@@ -461,6 +657,7 @@ const fixture = (desktop = false) => {
 
   const auto = createTurnAutoRead({
     request,
+    statePath,
     log: (event) => {
       rig.events.push(event);
       if (event.outcome === "retry") rig.onRetry();
@@ -520,5 +717,10 @@ class MissingThread extends TaggedError("ServerRequestRejected")<{
 class Timeout extends TaggedError("ServerRequestUnanswered")<{
   method: string;
   timedOut: boolean;
+  message: string;
+}> {}
+
+class NotSent extends TaggedError("ServerRequestNotSent")<{
+  method: string;
   message: string;
 }> {}

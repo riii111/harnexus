@@ -171,6 +171,7 @@ export const createRouter = ({
   observeProgress,
 }: RouterDeps) => {
   const pending = new Map<AppRequest["id"], Pending>();
+  const nativeStarts = new Map<AppRequest["id"], string>();
   const cursorCollisions = new Set<string>();
   let serverModelsComplete = false;
   let nextModelCursor: string | null = null;
@@ -229,6 +230,7 @@ export const createRouter = ({
     }
 
     const { method } = message;
+    if (method === "initialized") void turnChanged?.("initialized", {});
     const id = message.id;
     if (typeof id !== "string" && typeof id !== "number") return line;
     const params = isObject(message.params) ? message.params : {};
@@ -522,7 +524,11 @@ export const createRouter = ({
 
       function beginTurn() {
         if (!claude) {
-          if (threadId !== undefined) newThreads.delete(threadId);
+          if (threadId !== undefined) {
+            newThreads.delete(threadId);
+            if (turnChanged) nativeStarts.set(request.id, threadId);
+          }
+
           return line;
         }
 
@@ -1215,8 +1221,9 @@ export const createRouter = ({
           !line.includes('"turn/started"') &&
           !line.includes('"turn/completed"'))) &&
       pending.size === 0 &&
+      nativeStarts.size === 0 &&
       !line.includes(SETTINGS_UPDATED) &&
-      (projectedReadState === undefined ||
+      ((projectedReadState === undefined && turnChanged === undefined) ||
         !line.includes("thread/readState/changed")) &&
       (turnChanged === undefined ||
         (!line.includes('"turn/started"') &&
@@ -1239,6 +1246,20 @@ export const createRouter = ({
     if (message.method !== undefined) return line;
     const id = message.id;
     if (typeof id !== "string" && typeof id !== "number") return line;
+    const threadId = nativeStarts.get(id);
+    if (threadId !== undefined) {
+      nativeStarts.delete(id);
+      const turn = isObject(message.result) ? message.result.turn : null;
+      if (isObject(turn) && typeof turn.id === "string")
+        void turnChanged?.("turn/accepted", {
+          threadId,
+          requestId: id,
+          turnId: turn.id,
+        });
+      else void turnChanged?.("turn/rejected", { threadId, requestId: id });
+      return line;
+    }
+
     const request = pending.get(id);
     if (request === undefined) return line;
     pending.delete(id);
