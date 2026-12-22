@@ -42,7 +42,7 @@ export type AutoReadEvent = {
     | "projection_refused"
     | "superseded";
   attempt: number;
-  outcome: "retry" | "stopped" | "recovered" | "marked";
+  outcome: "retry" | "stopped" | "recovered" | "marked" | "deferred";
 };
 
 type Candidate = {
@@ -100,7 +100,7 @@ export const createTurnAutoRead = ({
     if (
       !candidate.automatic ||
       candidate.baseline === "unread" ||
-      (candidate.baseline === "unknown" && !candidate.fresh)
+      (candidate.bridge && candidate.baseline === "unknown" && !candidate.fresh)
     ) {
       forget(threadId);
       return;
@@ -133,11 +133,7 @@ export const createTurnAutoRead = ({
       (pending.get(threadId)?.size ?? 0) > 0
     )
       return;
-    if (
-      (candidate.baseline !== "clean" &&
-        !(candidate.baseline === "unknown" && candidate.fresh)) ||
-      candidate.turnId === undefined
-    ) {
+    if (candidate.turns.length === 0 || candidate.turnId === undefined) {
       candidates.delete(threadId);
       return;
     }
@@ -152,7 +148,7 @@ export const createTurnAutoRead = ({
       threadId,
       candidate.turnId,
       current,
-      candidate.baseline === "unknown",
+      candidate.baseline === "unknown" && candidate.fresh,
       candidate,
     ).then((marked) => {
       if (candidates.get(threadId) !== candidate) return marked;
@@ -171,7 +167,6 @@ export const createTurnAutoRead = ({
     const candidate: Candidate = {
       automatic: true,
       bridge: false,
-
       baseline: "clean",
       fresh: false,
       turns: row.turns,
@@ -357,7 +352,7 @@ export const createTurnAutoRead = ({
         event: "turn_auto_read",
         stage: "baseline",
         reason: sidebar,
-        outcome: "stopped",
+        outcome: candidate.bridge ? "stopped" : "deferred",
         attempt: 1,
       });
     return sidebar === true
@@ -521,6 +516,8 @@ export const createTurnAutoRead = ({
 
       const state = result.readState;
       if (state === null) {
+        if (candidate.baseline === "unknown" && !fresh)
+          return stop("state", "unverified_origin");
         if (
           revision !== undefined ||
           initialRevision !== undefined ||
@@ -537,10 +534,12 @@ export const createTurnAutoRead = ({
           if (
             candidate.bridge &&
             !projectedReadState?.owns(threadId) &&
-            initialRevision === "initial:" + threadId &&
-            attempt >= 3
-          )
+            initialRevision !== undefined
+          ) {
+            revision = state.revision;
             break;
+          }
+
           if (await retry("state", "not_published")) continue;
           return false;
         }
@@ -682,12 +681,11 @@ export const createTurnAutoRead = ({
         { ...rpcTimeout, guardWrite },
       );
       if (updated.isOk()) return success();
-      if (
-        updated.error._tag === "ServerRequestNotSent" &&
-        current() &&
-        (await retry("update", "ServerRequestNotSent"))
-      )
-        continue;
+      if (updated.error._tag === "ServerRequestNotSent" && current()) {
+        if (await retry("update", "ServerRequestNotSent")) continue;
+        return false;
+      }
+
       return stop("update", failureReason(updated.error));
     }
   };

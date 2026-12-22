@@ -119,6 +119,61 @@ describe("AI-started turn automatic read", () => {
     expect(rig.writes).toHaveLength(1);
   });
 
+  test("retries a write refused by transport before its send guard ran", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.completedState();
+    rig.notSent = true;
+    rig.onRetry = () => {
+      rig.notSent = false;
+    };
+
+    expect(await rig.complete()).toBe(true);
+    expect(rig.events.at(-1)?.reason).toBe("ServerRequestNotSent");
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("uses the backing revision for an unprojected local turn", async () => {
+    const rig = fixture();
+    await rig.bridgeStart(1, "send_message_to_thread");
+    void rig.disposition("turn/accepted", 1, "turn");
+    void rig.started();
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toEqual([
+      {
+        threadId: "target",
+        expectedRevision: "before",
+        operation: { type: "read" },
+      },
+    ]);
+  });
+
+  test("recovers a missing initial read when the first unread is the accepted native turn", async () => {
+    const rig = fixture();
+    rig.missingRead = true;
+    rig.listed = false;
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    rig.missingRead = false;
+    rig.completedState();
+    expect(await rig.complete()).toBe(true);
+    expect(rig.writes).toHaveLength(1);
+  });
+
+  test("reconciles after publication happens beyond the polling window", async () => {
+    const rig = fixture();
+    await rig.start("send_message_to_thread");
+    void rig.started();
+    expect(await rig.complete()).toBe(false);
+    rig.completedState();
+    await rig.auto.observe("thread/readState/changed", {
+      threadId: "target",
+      readState: rig.state,
+    });
+    expect(rig.writes).toHaveLength(1);
+  }, 10000);
+
   test("finds Desktop state beyond the first page", async () => {
     const rig = fixture(true);
     rig.secondPage = true;
@@ -246,7 +301,7 @@ describe("AI-started turn automatic read", () => {
         stage: "baseline",
         reason: "tool_error",
         attempt: 1,
-        outcome: "stopped",
+        outcome: "deferred",
       },
     ]);
   });
@@ -489,6 +544,7 @@ const fixture = (desktop = false, statePath?: string) => {
   const rig = {
     missingRead: false,
     rejectWrite: false,
+    notSent: false,
     sidebarError: false,
     onWrite: undefined as (() => void) | undefined,
     inProgress: false,
@@ -577,6 +633,8 @@ const fixture = (desktop = false, statePath?: string) => {
         isObject(params) &&
         params.tool === "set_thread_read_state")
     ) {
+      if (rig.notSent)
+        return Result.err(new NotSent({ method, message: "closed" }));
       const write = () => writes.push(params);
       if (options?.guardWrite) options.guardWrite(write);
       else write();
@@ -659,5 +717,10 @@ class MissingThread extends TaggedError("ServerRequestRejected")<{
 class Timeout extends TaggedError("ServerRequestUnanswered")<{
   method: string;
   timedOut: boolean;
+  message: string;
+}> {}
+
+class NotSent extends TaggedError("ServerRequestNotSent")<{
+  method: string;
   message: string;
 }> {}
