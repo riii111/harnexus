@@ -207,7 +207,7 @@ export const approveReservation = (
         return refuse("revision_changed");
       if (
         previous !== null &&
-        (previous.state.kind !== "approved" ||
+        (!["approved", "pending"].includes(previous.state.kind) ||
           previous.parent !== reservation.parent)
       )
         return refuse("already_registered");
@@ -334,6 +334,22 @@ export const cancelConsumedReservation = (
     .immediate();
 
 export const findReservation = read;
+
+export const suspendApprovedReservation = (
+  db: Database,
+  id: string,
+  revision: string,
+): Decision =>
+  db
+    .transaction(() => {
+      const reservation = read(db, id);
+      if (!reservation || reservation.revision !== revision)
+        return refuse("revision_changed");
+      if (reservation.state.kind !== "approved") return refuse("invalid_state");
+      save(db, { ...reservation, state: { kind: "pending" } });
+      return { ok: true } as const;
+    })
+    .immediate();
 
 export const manualConflictsWithReservation = (
   db: Database,

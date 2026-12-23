@@ -531,6 +531,9 @@ input returns `operation_conflict`, a stale revision returns
 error envelope. Cancellation of a consumed reservation stops only its recorded
 parent generation. If parent provisioning has an unknown result, cancellation
 blocks activation but its status remains `unknown` until the parent is resolved.
+Changing an unconsumed, confirmed reservation suspends the old version while the
+new conditions await confirmation. The existing parent is retained for the new
+version; the old notification and consumption cannot start it.
 
 Before any execution is connected, the host must independently validate the
 saved proposal against a trusted fixed candidate and operating limits, obtain

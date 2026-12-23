@@ -19,6 +19,7 @@ export type Reservation = {
   target: "research" | "implementation" | "draft_pr";
   state:
     | { kind: "approved" }
+    | { kind: "pending" }
     | { kind: "consumed"; generation: string }
     | { kind: "cancelled"; generation: string | null };
 };
@@ -42,6 +43,7 @@ export const checkConsumption = (
     return "identity_mismatch";
   if (reservation.state.kind === "consumed") return "already_consumed";
   if (reservation.state.kind === "cancelled") return "cancelled";
+  if (reservation.state.kind !== "approved") return "not_approved";
   const { startsAt, endsAt, expiresAt } = reservation;
   const { now, slot } = check;
   if (
@@ -74,7 +76,8 @@ export const cancelReservation = (reservation: Reservation): Reservation => ({
   state: {
     kind: "cancelled",
     generation:
-      reservation.state.kind === "approved"
+      reservation.state.kind === "approved" ||
+      reservation.state.kind === "pending"
         ? null
         : reservation.state.generation,
   },

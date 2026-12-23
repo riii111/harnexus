@@ -10,6 +10,7 @@ import {
   cancelApprovedReservation,
   cancelConsumedReservation,
   findReservation,
+  suspendApprovedReservation,
 } from "./reservation-store.ts";
 
 export const PROPOSAL_SCHEMA = `
@@ -268,8 +269,23 @@ export const proposalOperation = (
       if (op === "propose" && "proposal" in data) {
         if ((row?.revision ?? null) !== data.expectedRevision)
           return { error: "revision_changed" };
-        if (row && row.status !== "awaiting_confirmation")
+        if (
+          row &&
+          !["awaiting_confirmation", "parent_pending", "ready"].includes(
+            row.status,
+          )
+        )
           return { error: "invalid_state" };
+        if (
+          row?.status === "parent_pending" &&
+          tableExists(db, "reservation_provision_attempts") &&
+          db
+            .query(
+              "SELECT 1 FROM reservation_provision_attempts WHERE id=? AND revision=? AND outcome IN ('sending','unknown')",
+            )
+            .get(row.id, row.revision)
+        )
+          return { error: "unknown" };
         const p = data.proposal;
         if (
           row &&
@@ -289,6 +305,17 @@ export const proposalOperation = (
           Date.parse(p.startsAt) >= Date.parse(p.expiresAt)
         )
           return { error: "invalid" };
+        if (row?.status === "ready") {
+          if (!tableExists(db, "reservation_records"))
+            return { error: "unknown" };
+          const suspended = suspendApprovedReservation(
+            db,
+            row.id,
+            row.revision,
+          );
+          if (!suspended.ok) return { error: suspended.reason };
+        }
+
         const revision = randomUUID();
         db.run("INSERT INTO reservation_proposals VALUES (?,?,?,?)", [
           data.reservationId,
@@ -319,6 +346,19 @@ export const proposalOperation = (
         if (row.revision !== data.revision)
           return { error: "revision_changed" };
         let nextStatus = "cancelled";
+        if (
+          (row.status === "awaiting_confirmation" ||
+            row.status === "parent_pending") &&
+          tableExists(db, "reservation_records")
+        ) {
+          const held = findReservation(db, row.id);
+          if (
+            held?.state.kind === "pending" &&
+            !cancelApprovedReservation(db, row.id, held.revision).ok
+          )
+            return { error: "unknown" };
+        }
+
         if (row.status === "ready") {
           if (!tableExists(db, "reservation_records"))
             return { error: "unknown" };
@@ -348,10 +388,10 @@ export const proposalOperation = (
           } else if (reservation.state.kind === "approved") {
             if (!cancelApprovedReservation(db, row.id, row.revision).ok)
               return { error: "unknown" };
-          } else {
+          } else if (reservation.state.kind === "cancelled") {
             nextStatus =
               reservation.state.generation === null ? "cancelled" : "stopped";
-          }
+          } else return { error: "unknown" };
         }
 
         if (

@@ -31,6 +31,19 @@ const draft = {
   },
 };
 
+const candidateFor = (p: typeof draft.proposal) => ({
+  taskId: p.taskId,
+  identities: p.identities,
+  repositories: p.grant.repositories,
+  issues: p.grant.issues,
+  operations: p.grant.operations,
+  slotId: p.slotId,
+  startsAt: p.startsAt,
+  endsAt: p.endsAt,
+  slotLimit: 2,
+  continuationLimit: 1,
+});
+
 test("proposal operations persist by version without approving or starting work", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reservation-proposal-"));
   const path = join(dir, "threads.json");
@@ -214,18 +227,7 @@ test("confirmation needs a trusted adapter and remains tied to the saved version
   const created = proposalOperation(db, "propose", draft) as {
     revision: string;
   };
-  const allowed = {
-    taskId: draft.proposal.taskId,
-    identities: draft.proposal.identities,
-    repositories: draft.proposal.grant.repositories,
-    issues: draft.proposal.grant.issues,
-    operations: draft.proposal.grant.operations,
-    slotId: draft.proposal.slotId,
-    startsAt: draft.proposal.startsAt,
-    endsAt: draft.proposal.endsAt,
-    slotLimit: 2,
-    continuationLimit: 1,
-  };
+  const allowed = candidateFor(draft.proposal);
   expect(
     await confirmReservationProposal(
       db,
@@ -296,18 +298,7 @@ test("confirmation with unknown delivery is never repeated, and a changed revisi
   const created = proposalOperation(db, "propose", draft) as {
     revision: string;
   };
-  const allowed = {
-    taskId: draft.proposal.taskId,
-    identities: draft.proposal.identities,
-    repositories: draft.proposal.grant.repositories,
-    issues: draft.proposal.grant.issues,
-    operations: draft.proposal.grant.operations,
-    slotId: draft.proposal.slotId,
-    startsAt: draft.proposal.startsAt,
-    endsAt: draft.proposal.endsAt,
-    slotLimit: 2,
-    continuationLimit: 1,
-  };
+  const allowed = candidateFor(draft.proposal);
   let calls = 0;
   expect(
     await confirmReservationProposal(
@@ -376,8 +367,11 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     await import("./reservation-provision.boundary.ts");
   const { RESERVATION_SCHEMA, registerReservationSlot, findReservation } =
     await import("./reservation-store.ts");
-  const { admitVerifiedNotification, consumeVerifiedReservation } =
-    await import("./reservation-host.boundary.ts");
+  const {
+    admitVerifiedNotification,
+    beginVerifiedNotification,
+    consumeVerifiedReservation,
+  } = await import("./reservation-host.boundary.ts");
   db.exec(
     PROPOSAL_SCHEMA +
       CONFIRMATION_SCHEMA +
@@ -394,18 +388,7 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     endsAt: new Date(now + 60000).toISOString(),
     expiresAt: new Date(now + 60000).toISOString(),
   };
-  const allowed = {
-    taskId: p.taskId,
-    identities: p.identities,
-    repositories: p.grant.repositories,
-    issues: p.grant.issues,
-    operations: p.grant.operations,
-    slotId: p.slotId,
-    startsAt: p.startsAt,
-    endsAt: p.endsAt,
-    slotLimit: 2,
-    continuationLimit: 1,
-  };
+  const allowed = candidateFor(p);
   expect(
     registerReservationSlot(db, {
       id: p.slotId,
@@ -455,6 +438,47 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
   expect(
     await admitVerifiedNotification(db, "r-1", created.revision, host),
   ).toEqual({ ok: true });
+  let releaseObservation = () => {};
+  const observationGate = new Promise<void>((resolve) => {
+    releaseObservation = resolve;
+  });
+  const delayedConsumption = consumeVerifiedReservation(
+    db,
+    "r-1",
+    created.revision,
+    "isolated-parent",
+    {
+      ...host,
+      observe: async () => {
+        await observationGate;
+        return host.observe();
+      },
+    },
+  );
+  const updated = proposalOperation(db, "propose", {
+    ...draft,
+    operationId: "change-1",
+    expectedRevision: created.revision,
+    proposal: { ...p, stopCondition: "updated condition" },
+  }) as { revision: string; status: string };
+  expect(updated.status).toBe("awaiting_confirmation");
+  releaseObservation();
+  expect(await delayedConsumption).toEqual({
+    ok: false,
+    reason: "revision_changed",
+  });
+  expect(findReservation(db, "r-1")?.state).toEqual({ kind: "pending" });
+  let sends = 0;
+  expect(
+    await beginVerifiedNotification(
+      db,
+      "r-1",
+      created.revision,
+      host,
+      () => ++sends,
+    ),
+  ).toMatchObject({ ok: false });
+  expect(sends).toBe(0);
   expect(
     await consumeVerifiedReservation(
       db,
@@ -463,7 +487,53 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
       "isolated-parent",
       host,
     ),
+  ).toMatchObject({ ok: false });
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      updated.revision,
+      allowed,
+      async (request) => ({ ...request, decision: "confirmed" }),
+    ),
+  ).toEqual({ status: "parent_pending" });
+  expect(
+    await provisionReservationParent(db, "r-1", updated.revision, undefined),
+  ).toEqual({ status: "ready" });
+  expect(findReservation(db, "r-1")).toMatchObject({
+    parent: "isolated-parent",
+    revision: updated.revision,
+    state: { kind: "approved" },
+  });
+  const updatedHost = {
+    ...host,
+    observe: async () => ({
+      reservationId: "r-1",
+      revision: updated.revision,
+      validUntil: now + 10000,
+      clear: true,
+    }),
+  };
+  expect(
+    await admitVerifiedNotification(db, "r-1", updated.revision, updatedHost),
+  ).toEqual({ ok: true });
+  expect(
+    await consumeVerifiedReservation(
+      db,
+      "r-1",
+      updated.revision,
+      "isolated-parent",
+      updatedHost,
+    ),
   ).toMatchObject({ ok: true });
+  expect(
+    proposalOperation(db, "propose", {
+      ...draft,
+      operationId: "too-late",
+      expectedRevision: updated.revision,
+      proposal: p,
+    }),
+  ).toEqual({ error: "invalid_state" });
   expect(
     proposalOperation(db, "status", { reservationId: "r-1" }),
   ).toMatchObject({ status: "consumed" });
@@ -476,7 +546,7 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     proposalOperation(db, "cancel", {
       operationId: "stop-1",
       reservationId: "r-1",
-      revision: created.revision,
+      revision: updated.revision,
     }),
   ).toMatchObject({ status: "stopped" });
   expect(
@@ -488,9 +558,9 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     await consumeVerifiedReservation(
       db,
       "r-1",
-      created.revision,
+      updated.revision,
       "isolated-parent",
-      host,
+      updatedHost,
     ),
   ).toMatchObject({ ok: false });
   db.close();
@@ -523,18 +593,7 @@ test("a lost parent provisioning result is not sent again", async () => {
       capacity: p.slotLimit,
     }),
   ).toEqual({ ok: true });
-  const allowed = {
-    taskId: p.taskId,
-    identities: p.identities,
-    repositories: p.grant.repositories,
-    issues: p.grant.issues,
-    operations: p.grant.operations,
-    slotId: p.slotId,
-    startsAt: p.startsAt,
-    endsAt: p.endsAt,
-    slotLimit: 2,
-    continuationLimit: 1,
-  };
+  const allowed = candidateFor(p);
   const created = proposalOperation(db, "propose", draft) as {
     revision: string;
   };
@@ -577,4 +636,82 @@ test("a lost parent provisioning result is not sent again", async () => {
   ).toEqual([{ outcome: "sending", parent: null }]);
   db.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("records a late parent after cancellation without activating the reservation", async () => {
+  const db = new Database(":memory:");
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  const { PROVISION_SCHEMA, provisionReservationParent } =
+    await import("./reservation-provision.boundary.ts");
+  const { RESERVATION_SCHEMA, registerReservationSlot, findReservation } =
+    await import("./reservation-store.ts");
+  db.exec(
+    PROPOSAL_SCHEMA +
+      CONFIRMATION_SCHEMA +
+      PROVISION_SCHEMA +
+      RESERVATION_SCHEMA,
+  );
+  const p = draft.proposal;
+  expect(
+    registerReservationSlot(db, {
+      id: p.slotId,
+      startsAt: Date.parse(p.startsAt),
+      endsAt: Date.parse(p.endsAt),
+      capacity: p.slotLimit,
+    }),
+  ).toEqual({ ok: true });
+  const created = proposalOperation(db, "propose", draft) as {
+    revision: string;
+  };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      candidateFor(p),
+      async (request) => ({ ...request, decision: "confirmed" }),
+    ),
+  ).toEqual({ status: "parent_pending" });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const pending = provisionReservationParent(
+    db,
+    "r-1",
+    created.revision,
+    async (request) => {
+      calls++;
+      await gate;
+      return { ...request, parent: "late-parent", idle: true };
+    },
+  );
+  expect(
+    proposalOperation(db, "cancel", {
+      operationId: "cancel-late",
+      reservationId: "r-1",
+      revision: created.revision,
+    }),
+  ).toMatchObject({ status: "unknown" });
+  release();
+  expect(await pending).toEqual({ status: "cancelled" });
+  expect(
+    db.query("SELECT outcome,parent FROM reservation_provision_attempts").get(),
+  ).toEqual({ outcome: "cancelled", parent: "late-parent" });
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "cancelled" });
+  expect(findReservation(db, "r-1")).toBeNull();
+  expect(
+    await provisionReservationParent(db, "r-1", created.revision, async () => {
+      calls++;
+      return null;
+    }),
+  ).toEqual({ status: "revision_changed" });
+  expect(calls).toBe(1);
+  db.close();
 });

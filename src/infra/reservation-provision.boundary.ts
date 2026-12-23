@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { proposalWithinCandidate } from "./reservation-proposals.ts";
 import type { Reservation } from "./reservation-state.ts";
-import { approveReservation } from "./reservation-store.ts";
+import { approveReservation, findReservation } from "./reservation-store.ts";
 
 export const PROVISION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reservation_provision_attempts (
@@ -64,7 +64,7 @@ export const provisionReservationParent = async (
   revision: string,
   provision: Provisioner | undefined,
 ): Promise<{ status: string }> => {
-  if (db.inTransaction || !provision) return { status: "unavailable" };
+  if (db.inTransaction) return { status: "unavailable" };
   const prepared = db
     .query<Prepared, [string, string]>(
       "SELECT c.proposal,c.candidate FROM reservation_confirmations c JOIN reservation_proposal_current latest ON latest.id=c.id AND latest.revision=c.revision JOIN reservation_proposals p ON p.id=c.id AND p.revision=c.revision WHERE c.id=? AND c.revision=? AND c.outcome='confirmed' AND p.status='parent_pending' AND p.proposal=c.proposal",
@@ -77,6 +77,47 @@ export const provisionReservationParent = async (
     return { status: "candidate_mismatch" };
   const p = data as Proposal;
   if (Date.now() >= Date.parse(p.expiresAt)) return { status: "expired" };
+  const reused = db
+    .transaction(() => {
+      const current = db
+        .query(
+          "SELECT 1 FROM reservation_confirmations c JOIN reservation_proposal_current latest ON latest.id=c.id AND latest.revision=c.revision JOIN reservation_proposals p ON p.id=c.id AND p.revision=c.revision WHERE c.id=? AND c.revision=? AND c.outcome='confirmed' AND p.status='parent_pending' AND p.proposal=?",
+        )
+        .get(id, revision, prepared.proposal);
+      if (!current) return { status: "revision_changed" };
+      const held = findReservation(db, id);
+      if (!held) return null;
+      const slot = reservedSlot(db, p);
+      if (
+        held.state.kind !== "pending" ||
+        !slot ||
+        Date.now() >= Date.parse(p.expiresAt)
+      )
+        return { status: "unknown" };
+      const reservation: Reservation = {
+        id,
+        revision,
+        parent: held.parent,
+        taskId: p.taskId,
+        slotId: p.slotId,
+        grant: p.grant,
+        startsAt: slot.startsAt,
+        endsAt: slot.endsAt,
+        expiresAt: Date.parse(p.expiresAt),
+        target: p.target,
+        state: { kind: "approved" },
+      };
+      if (!approveReservation(db, reservation, p.identities, held.revision).ok)
+        return { status: "unknown" };
+      db.run(
+        "UPDATE reservation_proposals SET status='ready' WHERE id=? AND revision=? AND status='parent_pending'",
+        [id, revision],
+      );
+      return { status: "ready" };
+    })
+    .immediate();
+  if (reused) return reused;
+  if (!provision) return { status: "unavailable" };
   const requestId = randomUUID();
   const admitted = db
     .transaction(() => {
@@ -126,14 +167,33 @@ export const provisionReservationParent = async (
     .transaction(() => {
       const attempt = db
         .query(
-          "SELECT 1 FROM reservation_provision_attempts a JOIN reservation_proposal_current c ON a.id=c.id AND a.revision=c.revision JOIN reservation_proposals p ON p.id=c.id AND p.revision=c.revision WHERE a.id=? AND a.revision=? AND a.requestId=? AND a.outcome='sending' AND p.status='parent_pending' AND p.proposal=?",
+          "SELECT 1 FROM reservation_provision_attempts WHERE id=? AND revision=? AND requestId=? AND outcome='sending'",
         )
-        .get(id, revision, requestId, prepared.proposal);
+        .get(id, revision, requestId);
       if (!attempt) return { status: "unknown" };
       db.run(
         "UPDATE reservation_provision_attempts SET outcome='unknown',parent=? WHERE id=? AND revision=? AND requestId=?",
         [result.parent, id, revision, requestId],
       );
+      const current = db
+        .query<{ status: string; proposal: string }, [string, string]>(
+          "SELECT p.status,p.proposal FROM reservation_proposal_current c JOIN reservation_proposals p ON p.id=c.id AND p.revision=c.revision WHERE c.id=? AND c.revision=?",
+        )
+        .get(id, revision);
+      if (current?.status === "cancelled") {
+        db.run(
+          "UPDATE reservation_provision_attempts SET outcome='cancelled' WHERE id=? AND revision=? AND requestId=?",
+          [id, revision, requestId],
+        );
+        return { status: "cancelled" };
+      }
+
+      if (
+        !current ||
+        current.status !== "parent_pending" ||
+        current.proposal !== prepared.proposal
+      )
+        return { status: "unknown" };
       const slot = reservedSlot(db, p);
       if (!slot || Date.now() >= Date.parse(p.expiresAt))
         return { status: "unknown" };
