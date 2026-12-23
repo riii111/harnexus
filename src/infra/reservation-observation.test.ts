@@ -4,9 +4,9 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,8 +121,7 @@ test("the fixed reader exchanges identifiers with a real isolated executable", a
     expect(await observer.candidate("org/repo#7", "morning")).toBeNull();
     chmodSync(folder, 0o700);
     const target = join(folder, "actual");
-    writeFileSync(target, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    unlinkSync(file);
+    renameSync(file, target);
     symlinkSync(target, file);
     expect(await observer.candidate("org/repo#7", "morning")).toBeNull();
   } finally {
