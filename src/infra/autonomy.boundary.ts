@@ -15,6 +15,11 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
+import {
+  manualConflictsWithReservation,
+  RESERVATION_SCHEMA,
+  stopReservedParent,
+} from "./reservation-store.ts";
 
 const id = z.string().trim().min(1).max(256);
 const config = z.strictObject({
@@ -274,15 +279,23 @@ const withStore = <T>(
 
     db = new Database(path);
     db.exec("PRAGMA busy_timeout = 2000");
-    db.exec(SCHEMA);
+    db.exec(SCHEMA + RESERVATION_SCHEMA);
 
     const store = db;
     return db
       .transaction(() => {
+        const now = Date.now();
+        const expired = store
+          .query<{ threadId: string; generation: string }, [number]>(
+            "SELECT threadId,generation FROM registrations WHERE active=1 AND expires<=?",
+          )
+          .all(now);
         store.run(
           "UPDATE registrations SET active=0 WHERE active=1 AND expires<=?",
-          [Date.now()],
+          [now],
         );
+        for (const grant of expired)
+          stopReservedParent(store, grant.threadId, grant.generation);
         return fn(store);
       })
       .immediate();
@@ -374,6 +387,17 @@ export const lifecycle = (
       if ((row?.generation ?? null) !== (previousGeneration ?? null))
         return rejected("registration changed; read status before starting");
 
+      if (
+        manualConflictsWithReservation(
+          db,
+          settings.repositories,
+          settings.issues,
+        )
+      )
+        return rejected(
+          "an unresolved reservation may overlap this manual registration",
+        );
+
       const expires =
         settings.expiresAt === null ? null : Date.parse(settings.expiresAt);
       if (expires !== null && expires <= Date.now())
@@ -396,6 +420,8 @@ export const lifecycle = (
         return rejected("generation changed; stale stop refused");
 
       db.run("UPDATE registrations SET active=0 WHERE threadId=?", [threadId]);
+      if (parsed.data.generation !== null)
+        stopReservedParent(db, threadId, parsed.data.generation);
       return { value: { ...status(), active: false } };
     }
 
