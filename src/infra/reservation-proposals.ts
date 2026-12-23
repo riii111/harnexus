@@ -3,8 +3,14 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
+import { isObject } from "../lib/object.ts";
 import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
 import { validReservationPermissions } from "./reservation-policy.ts";
+import {
+  cancelApprovedReservation,
+  cancelConsumedReservation,
+  findReservation,
+} from "./reservation-store.ts";
 
 export const PROPOSAL_SCHEMA = `
 CREATE TABLE IF NOT EXISTS reservation_proposals (
@@ -125,16 +131,75 @@ const current = (db: Database, reservationId: string) =>
       "SELECT p.id,p.revision,p.status,p.proposal FROM reservation_proposals p JOIN reservation_proposal_current c ON c.id=p.id AND c.revision=p.revision WHERE p.id=?",
     )
     .get(reservationId);
-const answer = (operationId: string, row: Row) => ({
+const tableExists = (db: Database, name: string) =>
+  db
+    .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+    .get(name) !== null;
+
+const effectiveStatus = (db: Database, row: Row) => {
+  if (tableExists(db, "reservation_records")) {
+    const record = db
+      .query<{ record: string }, [string]>(
+        "SELECT record FROM reservation_records WHERE id=?",
+      )
+      .get(row.id);
+    const value: unknown = record ? JSON.parse(record.record) : null;
+    if (
+      row.status === "ready" &&
+      (!isObject(value) ||
+        value.revision !== row.revision ||
+        !isObject(value.state) ||
+        !["approved", "consumed", "cancelled"].includes(
+          String(value.state.kind),
+        ))
+    )
+      return "unknown";
+    if (
+      isObject(value) &&
+      value.revision === row.revision &&
+      isObject(value.state)
+    ) {
+      if (value.state.kind === "consumed") return "consumed";
+      if (value.state.kind === "cancelled")
+        return value.state.generation === null ? "cancelled" : "stopped";
+    }
+  } else if (row.status === "ready") return "unknown";
+  if (
+    (row.status === "awaiting_confirmation" ||
+      row.status === "parent_pending" ||
+      row.status === "ready") &&
+    Date.parse(proposal.parse(JSON.parse(row.proposal) as unknown).expiresAt) <=
+      Date.now()
+  )
+    return "expired";
+  if (
+    row.status === "awaiting_confirmation" &&
+    tableExists(db, "reservation_confirmations") &&
+    db
+      .query(
+        "SELECT 1 FROM reservation_confirmations WHERE id=? AND revision=? AND outcome='pending'",
+      )
+      .get(row.id, row.revision)
+  )
+    return "unknown";
+  if (
+    (row.status === "parent_pending" || row.status === "cancelled") &&
+    tableExists(db, "reservation_provision_attempts") &&
+    db
+      .query(
+        "SELECT 1 FROM reservation_provision_attempts WHERE id=? AND revision=? AND outcome IN ('sending','unknown')",
+      )
+      .get(row.id, row.revision)
+  )
+    return "unknown";
+  return row.status;
+};
+
+const answer = (db: Database, operationId: string, row: Row) => ({
   operationId,
   reservationId: row.id,
   revision: row.revision,
-  status:
-    row.status === "awaiting_confirmation" &&
-    Date.parse(proposal.parse(JSON.parse(row.proposal) as unknown).expiresAt) <=
-      Date.now()
-      ? "expired"
-      : row.status,
+  status: effectiveStatus(db, row),
 });
 
 export const proposalOperation = (
@@ -153,7 +218,7 @@ export const proposalOperation = (
           "SELECT operationId FROM reservation_proposal_operations WHERE id=? AND revision=? ORDER BY rowid DESC LIMIT 1",
         )
         .get(row.id, row.revision);
-      return event ? answer(event.operationId, row) : { error: "unknown" };
+      return event ? answer(db, event.operationId, row) : { error: "unknown" };
     }
 
     const event = db
@@ -164,7 +229,7 @@ export const proposalOperation = (
     if (!event) return { error: "not_found" };
     const row = current(db, event.id);
     return row && row.revision === event.revision
-      ? answer(parsed.data.operationId, row)
+      ? answer(db, parsed.data.operationId, row)
       : {
           operationId: parsed.data.operationId,
           reservationId: event.id,
@@ -190,7 +255,7 @@ export const proposalOperation = (
           return { error: "operation_conflict" };
         const row = current(db, previous.id);
         return row && row.revision === previous.revision
-          ? answer(data.operationId, row)
+          ? answer(db, data.operationId, row)
           : {
               operationId: data.operationId,
               reservationId: previous.id,
@@ -241,7 +306,7 @@ export const proposalOperation = (
           data.reservationId,
           revision,
         ]);
-        return answer(data.operationId, {
+        return answer(db, data.operationId, {
           id: data.reservationId,
           revision,
           status: "awaiting_confirmation",
@@ -253,14 +318,57 @@ export const proposalOperation = (
         if (!row) return { error: "not_found" };
         if (row.revision !== data.revision)
           return { error: "revision_changed" };
+        let nextStatus = "cancelled";
+        if (row.status === "ready") {
+          if (!tableExists(db, "reservation_records"))
+            return { error: "unknown" };
+          const reservation = findReservation(db, row.id);
+          if (!reservation || reservation.revision !== row.revision)
+            return { error: "unknown" };
+          if (reservation.state.kind === "consumed") {
+            const grant = db
+              .query<{ active: number }, [string, string]>(
+                "SELECT active FROM registrations WHERE threadId=? AND generation=?",
+              )
+              .get(reservation.parent, reservation.state.generation);
+            if (!grant || grant.active !== 1) return { error: "unknown" };
+            const stopped = cancelConsumedReservation(
+              db,
+              row.id,
+              row.revision,
+              (store, parent, generation) => {
+                store.run(
+                  "UPDATE registrations SET active=0 WHERE threadId=? AND generation=?",
+                  [parent, generation],
+                );
+              },
+            );
+            if (!stopped.ok) return { error: "unknown" };
+            nextStatus = "stopped";
+          } else if (reservation.state.kind === "approved") {
+            if (!cancelApprovedReservation(db, row.id, row.revision).ok)
+              return { error: "unknown" };
+          } else {
+            nextStatus =
+              reservation.state.generation === null ? "cancelled" : "stopped";
+          }
+        }
+
         if (
           row.status !== "awaiting_confirmation" &&
-          row.status !== "cancelled"
+          row.status !== "parent_pending" &&
+          row.status !== "ready" &&
+          row.status !== "cancelled" &&
+          row.status !== "stopped"
         )
           return { error: "invalid_state" };
         db.run(
-          "UPDATE reservation_proposals SET status='cancelled' WHERE id=? AND revision=?",
-          [row.id, row.revision],
+          "UPDATE reservation_proposals SET status=? WHERE id=? AND revision=?",
+          [
+            row.status === "stopped" ? "stopped" : nextStatus,
+            row.id,
+            row.revision,
+          ],
         );
         db.run("INSERT INTO reservation_proposal_operations VALUES (?,?,?,?)", [
           data.operationId,
@@ -268,7 +376,10 @@ export const proposalOperation = (
           row.id,
           row.revision,
         ]);
-        return answer(data.operationId, { ...row, status: "cancelled" });
+        return answer(db, data.operationId, {
+          ...row,
+          status: row.status === "stopped" ? "stopped" : nextStatus,
+        });
       }
 
       return { error: "invalid" };

@@ -528,8 +528,9 @@ input returns `operation_conflict`, a stale revision returns
 `revision_changed`, and an operation on a superseded revision reports
 `unknown`. An expired unconfirmed proposal reports `expired`. Errors use
 `{ "error": "<code>" }`; store or process failures use the existing CLI
-error envelope. Changes and cancellations currently apply only to unconfirmed
-proposals.
+error envelope. Cancellation of a consumed reservation stops only its recorded
+parent generation. If parent provisioning has an unknown result, cancellation
+blocks activation but its status remains `unknown` until the parent is resolved.
 
 Before any execution is connected, the host must independently validate the
 saved proposal against a trusted fixed candidate and operating limits, obtain
@@ -538,3 +539,10 @@ a local parent without starting a turn. Persist the provisioning request ID and
 reservation version before sending; a lost response must remain unresolved
 across restart and be reconciled against that original request. The existing
 `create_thread` starts a first turn and cannot provision that parent.
+The isolated adapters take a host-supplied fixed candidate and return a result
+bound to the generated request ID, reservation ID and revision. An adapter
+must establish that the returned parent is a normal local thread with no turn
+started; a CLI-supplied parent or `idle` flag is not evidence of this. An
+unanswered provisioning attempt stays recorded and cannot be sent again. The
+current fixture does not implement provider-side lookup or recovery, and does
+not wire the adapters into the production CLI.

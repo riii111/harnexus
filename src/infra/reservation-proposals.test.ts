@@ -203,3 +203,378 @@ test("compares aliases, limits, and scope against an independently supplied cand
   ])
     expect(proposalWithinCandidate(modified, allowed)).toBe(false);
 });
+
+test("confirmation needs a trusted adapter and remains tied to the saved version", async () => {
+  const db = new Database(":memory:");
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  db.exec(PROPOSAL_SCHEMA + CONFIRMATION_SCHEMA);
+  const created = proposalOperation(db, "propose", draft) as {
+    revision: string;
+  };
+  const allowed = {
+    taskId: draft.proposal.taskId,
+    identities: draft.proposal.identities,
+    repositories: draft.proposal.grant.repositories,
+    issues: draft.proposal.grant.issues,
+    operations: draft.proposal.grant.operations,
+    slotId: draft.proposal.slotId,
+    startsAt: draft.proposal.startsAt,
+    endsAt: draft.proposal.endsAt,
+    slotLimit: 2,
+    continuationLimit: 1,
+  };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      undefined,
+    ),
+  ).toEqual({ status: "unavailable" });
+  let calls = 0;
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      { ...allowed, slotLimit: 1 },
+      async () => {
+        calls++;
+        return null;
+      },
+    ),
+  ).toEqual({ status: "candidate_mismatch" });
+  expect(calls).toBe(0);
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async (request) => {
+        calls++;
+        expect(request.proposal).toEqual(draft.proposal);
+        return {
+          requestId: request.requestId,
+          reservationId: request.reservationId,
+          revision: request.revision,
+          decision: "confirmed",
+        };
+      },
+    ),
+  ).toEqual({ status: "parent_pending" });
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async () => {
+        calls++;
+        return null;
+      },
+    ),
+  ).toEqual({ status: "revision_changed" });
+  expect(calls).toBe(1);
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "parent_pending" });
+  db.close();
+});
+
+test("confirmation with unknown delivery is never repeated, and a changed revision cannot be confirmed", async () => {
+  const db = new Database(":memory:");
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  db.exec(PROPOSAL_SCHEMA + CONFIRMATION_SCHEMA);
+  const created = proposalOperation(db, "propose", draft) as {
+    revision: string;
+  };
+  const allowed = {
+    taskId: draft.proposal.taskId,
+    identities: draft.proposal.identities,
+    repositories: draft.proposal.grant.repositories,
+    issues: draft.proposal.grant.issues,
+    operations: draft.proposal.grant.operations,
+    slotId: draft.proposal.slotId,
+    startsAt: draft.proposal.startsAt,
+    endsAt: draft.proposal.endsAt,
+    slotLimit: 2,
+    continuationLimit: 1,
+  };
+  let calls = 0;
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async () => {
+        calls++;
+        return null;
+      },
+    ),
+  ).toEqual({ status: "unknown" });
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async () => {
+        calls++;
+        return null;
+      },
+    ),
+  ).toEqual({ status: "unknown" });
+  expect(calls).toBe(1);
+  const next = proposalOperation(db, "propose", {
+    ...draft,
+    operationId: "op-2",
+    expectedRevision: created.revision,
+  }) as { revision: string };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      next.revision,
+      allowed,
+      async (request) => {
+        proposalOperation(db, "cancel", {
+          operationId: "op-3",
+          reservationId: "r-1",
+          revision: next.revision,
+        });
+        return {
+          requestId: request.requestId,
+          reservationId: request.reservationId,
+          revision: request.revision,
+          decision: "confirmed",
+        };
+      },
+    ),
+  ).toEqual({ status: "revision_changed" });
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "cancelled" });
+  db.close();
+});
+
+test("trusted fixtures provision one idle parent and connect it to H4 consumption", async () => {
+  const db = new Database(":memory:");
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  const { PROVISION_SCHEMA, provisionReservationParent } =
+    await import("./reservation-provision.boundary.ts");
+  const { RESERVATION_SCHEMA, registerReservationSlot, findReservation } =
+    await import("./reservation-store.ts");
+  const { admitVerifiedNotification, consumeVerifiedReservation } =
+    await import("./reservation-host.boundary.ts");
+  db.exec(
+    PROPOSAL_SCHEMA +
+      CONFIRMATION_SCHEMA +
+      PROVISION_SCHEMA +
+      RESERVATION_SCHEMA,
+  );
+  db.exec(
+    "CREATE TABLE registrations (threadId TEXT PRIMARY KEY, generation TEXT NOT NULL, active INTEGER NOT NULL, config TEXT NOT NULL, expires INTEGER)",
+  );
+  const now = new Date(2030, 0, 1, 6).getTime();
+  const p = {
+    ...draft.proposal,
+    startsAt: new Date(now - 1000).toISOString(),
+    endsAt: new Date(now + 60000).toISOString(),
+    expiresAt: new Date(now + 60000).toISOString(),
+  };
+  const allowed = {
+    taskId: p.taskId,
+    identities: p.identities,
+    repositories: p.grant.repositories,
+    issues: p.grant.issues,
+    operations: p.grant.operations,
+    slotId: p.slotId,
+    startsAt: p.startsAt,
+    endsAt: p.endsAt,
+    slotLimit: 2,
+    continuationLimit: 1,
+  };
+  expect(
+    registerReservationSlot(db, {
+      id: p.slotId,
+      startsAt: now - 1000,
+      endsAt: now + 60000,
+      capacity: 2,
+    }),
+  ).toEqual({ ok: true });
+  const created = proposalOperation(db, "propose", {
+    ...draft,
+    proposal: p,
+  }) as { revision: string };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async (request) => ({ ...request, decision: "confirmed" }),
+    ),
+  ).toEqual({ status: "parent_pending" });
+  expect(
+    await provisionReservationParent(db, "r-1", created.revision, undefined),
+  ).toEqual({ status: "unavailable" });
+  expect(
+    await provisionReservationParent(
+      db,
+      "r-1",
+      created.revision,
+      async (request) => ({
+        ...request,
+        parent: "isolated-parent",
+        idle: true,
+      }),
+    ),
+  ).toEqual({ status: "ready" });
+  expect(findReservation(db, "r-1")?.parent).toBe("isolated-parent");
+  const host = {
+    clock: () => new Date(now),
+    observe: async () => ({
+      reservationId: "r-1",
+      revision: created.revision,
+      validUntil: now + 10000,
+      clear: true,
+    }),
+  };
+  expect(
+    await admitVerifiedNotification(db, "r-1", created.revision, host),
+  ).toEqual({ ok: true });
+  expect(
+    await consumeVerifiedReservation(
+      db,
+      "r-1",
+      created.revision,
+      "isolated-parent",
+      host,
+    ),
+  ).toMatchObject({ ok: true });
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "consumed" });
+  db.run("INSERT INTO registrations VALUES (?,?,1,?,NULL)", [
+    "unrelated",
+    "other-generation",
+    "{}",
+  ]);
+  expect(
+    proposalOperation(db, "cancel", {
+      operationId: "stop-1",
+      reservationId: "r-1",
+      revision: created.revision,
+    }),
+  ).toMatchObject({ status: "stopped" });
+  expect(
+    db
+      .query("SELECT active FROM registrations WHERE threadId='unrelated'")
+      .get(),
+  ).toEqual({ active: 1 });
+  expect(
+    await consumeVerifiedReservation(
+      db,
+      "r-1",
+      created.revision,
+      "isolated-parent",
+      host,
+    ),
+  ).toMatchObject({ ok: false });
+  db.close();
+});
+
+test("a lost parent provisioning result is not sent again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reservation-provision-"));
+  const path = join(dir, "state.sqlite");
+  let db = new Database(path);
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  const { PROVISION_SCHEMA, provisionReservationParent } =
+    await import("./reservation-provision.boundary.ts");
+  const { RESERVATION_SCHEMA, registerReservationSlot } =
+    await import("./reservation-store.ts");
+  db.exec(
+    PROPOSAL_SCHEMA +
+      CONFIRMATION_SCHEMA +
+      PROVISION_SCHEMA +
+      RESERVATION_SCHEMA,
+  );
+  const p = draft.proposal;
+  expect(
+    registerReservationSlot(db, {
+      id: p.slotId,
+      startsAt: Date.parse(p.startsAt),
+      endsAt: Date.parse(p.endsAt),
+      capacity: p.slotLimit,
+    }),
+  ).toEqual({ ok: true });
+  const allowed = {
+    taskId: p.taskId,
+    identities: p.identities,
+    repositories: p.grant.repositories,
+    issues: p.grant.issues,
+    operations: p.grant.operations,
+    slotId: p.slotId,
+    startsAt: p.startsAt,
+    endsAt: p.endsAt,
+    slotLimit: 2,
+    continuationLimit: 1,
+  };
+  const created = proposalOperation(db, "propose", draft) as {
+    revision: string;
+  };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      created.revision,
+      allowed,
+      async (request) => ({ ...request, decision: "confirmed" }),
+    ),
+  ).toEqual({ status: "parent_pending" });
+  let calls = 0;
+  const lost = async () => {
+    calls++;
+    return null;
+  };
+
+  expect(
+    await provisionReservationParent(db, "r-1", created.revision, lost),
+  ).toEqual({ status: "unknown" });
+  db.close();
+  db = new Database(path);
+  expect(
+    await provisionReservationParent(db, "r-1", created.revision, lost),
+  ).toEqual({ status: "unknown" });
+  expect(calls).toBe(1);
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "unknown" });
+  expect(
+    proposalOperation(db, "cancel", {
+      operationId: "cancel-unknown",
+      reservationId: "r-1",
+      revision: created.revision,
+    }),
+  ).toMatchObject({ status: "unknown" });
+  expect(
+    db.query("SELECT outcome,parent FROM reservation_provision_attempts").all(),
+  ).toEqual([{ outcome: "sending", parent: null }]);
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
