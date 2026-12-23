@@ -252,6 +252,11 @@ rejected. A stale revision is rejected. Stop, expiry and generation replacement
 block writes, including retries. The check and the save share the stop
 transaction boundary.
 
+A new event with unchanged content still increments the revision but keeps the
+record's current `updatedAt`. Object key order does not change the content.
+A change to either author's payload updates the timestamp; an unchanged write
+after the other author's change keeps that newer timestamp.
+
 `harnexus autonomy report-list` accepts `{parentThreadId,generation}` and
 returns `{records:[{taskId,workerThreadId,revision,updatedAt,parentPayload,workerPayload}]}`
 ordered by task ID. Missing payloads are null. Like `autonomy list`, this local

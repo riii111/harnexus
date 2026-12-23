@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -32,7 +39,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "harnexus-autonomy-"));
   path = join(dir, "threads.json");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  setSystemTime();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const cli = async (
   caller: string,
@@ -793,6 +803,80 @@ describe("autonomous work reports", () => {
     expect(JSON.stringify(records[0].parentPayload)).toBe(
       '{"__proto__":1,"nested":{"__proto__":3}}',
     );
+  });
+
+  test("keeps the content timestamp on a new unchanged write", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect((await creating).outcome).toBe("done");
+    const input = {
+      parentThreadId: parent,
+      generation,
+      taskId: "clock",
+      eventId: "initial",
+      expectedRevision: 0,
+      workerThreadId: "child",
+      payload: { a: 1, b: 2 },
+    };
+    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const first = await cli(parent, "report-write", input);
+    expect(first.body).toEqual({
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+    const reordered = {
+      ...input,
+      eventId: "reordered",
+      expectedRevision: 1,
+      payload: { b: 2, a: 1 },
+    };
+    const unchanged = await cli(parent, "report-write", reordered);
+    expect(unchanged.body).toEqual({
+      revision: 2,
+      updatedAt: first.body.updatedAt,
+    });
+    const changed = await cli("child", "report-write", {
+      ...input,
+      eventId: "child-change",
+      expectedRevision: 2,
+      payload: { progress: 1 },
+    });
+    expect(changed.body).toEqual({
+      revision: 3,
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    });
+    setSystemTime(new Date("2026-01-03T00:00:00.000Z"));
+    const afterChild = await cli(parent, "report-write", {
+      ...reordered,
+      eventId: "after-child",
+      expectedRevision: 3,
+    });
+    expect(afterChild.body).toEqual({
+      revision: 4,
+      updatedAt: changed.body.updatedAt,
+    });
+    expect((await cli(parent, "report-write", reordered)).body).toEqual(
+      unchanged.body,
+    );
+    expect(
+      (await cli(parent, "report-write", { ...reordered, eventId: "stale" }))
+        .code,
+    ).not.toBe(0);
+    const records = (
+      await cli(parent, "report-list", { parentThreadId: parent, generation })
+    ).body.records;
+    expect(records[0]).toMatchObject({
+      revision: 4,
+      updatedAt: changed.body.updatedAt,
+      parentPayload: { a: 1, b: 2 },
+      workerPayload: { progress: 1 },
+    });
+    rig.finish();
   });
 
   test("serializes competing processes and stop with report writes", async () => {

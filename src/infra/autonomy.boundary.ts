@@ -681,7 +681,12 @@ const reportOperation = (
     return rejected("report revision changed");
 
   const revision = expectedRevision + 1;
-  const updatedAt = new Date().toISOString();
+  const previousPayload =
+    caller === parent ? current?.parentPayload : current?.workerPayload;
+  const updatedAt =
+    current && previousPayload === payloadJson
+      ? current.updatedAt
+      : new Date().toISOString();
   db.run(
     `INSERT INTO work_reports VALUES (?,?,?,?,?,?,?,?)
     ON CONFLICT(parent,generation,taskId) DO UPDATE SET
