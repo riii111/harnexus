@@ -157,9 +157,11 @@ describe("harnexus autonomy", () => {
       JSON.stringify({ threadId: "parent", prompt: "x" }),
       { mode: 0o644 },
     );
-    expect(
-      (await harnexus(["autonomy", "send", "--request", unsafe])).code,
-    ).toBe(5);
+    const refused = await harnexus(["autonomy", "send", "--request", unsafe]);
+    expect(refused.code).toBe(5);
+    expect(JSON.parse(refused.stdout).message).toContain(
+      "keep its contents private",
+    );
     expect(
       (await harnexus(["autonomy", "send", "--request", "relative.json"])).code,
     ).toBe(5);

@@ -51,6 +51,17 @@ describe("cursorLink", () => {
     ]);
   });
 
+  test("rejects management fields before forwarding a Cursor send", async () => {
+    const calls: unknown[] = [];
+    const link = fixture("thread", calls);
+    const response = await link.tools.autonomy_send!.execute(
+      { threadId: "child", prompt: "review", generation: "g", eventId: "e" },
+      {},
+    );
+    expect(JSON.parse(response as string).outcome).toBe("invalid");
+    expect(calls).toEqual([]);
+  });
+
   test("refuses ordinary and autonomous writes in plan mode", async () => {
     const calls: unknown[] = [];
     const link = fixture("thread", calls, { mode: "plan" });

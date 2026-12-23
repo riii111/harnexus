@@ -42,6 +42,6 @@ export const readAutonomyRequest = (path: string) =>
     },
     catch: () =>
       new Error(
-        "cannot read a private regular request file of at most 128 KiB",
+        "request must be an owned 0600 regular file of at most 128 KiB to keep its contents private; create it with umask 077",
       ),
   });

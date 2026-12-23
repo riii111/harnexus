@@ -36,7 +36,8 @@ harnexus autonomy send --request /absolute/path/message.json
 ```
 
 Save the request as a private regular JSON file owned by your account (mode
-0600, at most 128 KiB). Use the same request on a confirmed unsent retry.
+0600, at most 128 KiB). Create it in the sandbox with `umask 077` so its
+contents stay private. Use the same request on a confirmed unsent retry.
 
 ```json
 { "threadId": "direct-recipient", "prompt": "Which revision should I verify?" }

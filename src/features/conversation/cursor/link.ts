@@ -60,6 +60,17 @@ export const cursorLink = ({
         outcome: "not_sent",
         message: "The turn has ended.",
       });
+    if (
+      name === "autonomy_send" &&
+      Object.keys(args).some(
+        (key) => !["threadId", "prompt", "reviewId", "review"].includes(key),
+      )
+    )
+      return JSON.stringify({
+        outcome: "invalid",
+        message: "autonomy_send does not accept management fields",
+      });
+
     return call(
       JSON.stringify({ version: 1, threadId, tool: name, arguments: args }),
     );
