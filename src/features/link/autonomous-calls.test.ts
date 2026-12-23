@@ -616,6 +616,218 @@ const appDelegation = (
 
 const tick = () => Promise.resolve();
 
+describe("autonomous work reports", () => {
+  test("advertises the local report protocol without a bridge or stdin", async () => {
+    const result = await runHarnexus(["autonomy", "report-capabilities"], {
+      env: { HARNEXUS_CALL_SOCKET: "off" },
+      cwd: dir,
+      readStdin: async () => "not JSON",
+    });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ reportProtocol: 1 });
+  });
+
+  test("requires a confirmed direct delegation and keeps each author's payload", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    const input = {
+      parentThreadId: parent,
+      generation,
+      taskId: "task",
+      eventId: "one",
+      expectedRevision: 0,
+      workerThreadId: "child",
+      payload: { goal: "draft" },
+    };
+    expect((await cli(parent, "report-write", input)).code).not.toBe(0);
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect((await creating).outcome).toBe("done");
+    expect((await cli("child", "report-write", input)).code).not.toBe(0);
+    const first = await cli(parent, "report-write", input);
+    expect(first.body).toEqual({ revision: 1, updatedAt: expect.any(String) });
+    expect((await cli(parent, "report-write", input)).body).toEqual(first.body);
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          payload: { goal: "merge" },
+        })
+      ).code,
+    ).not.toBe(0);
+    expect(
+      (
+        await cli("other", "report-write", {
+          ...input,
+          eventId: "other",
+          expectedRevision: 1,
+        })
+      ).code,
+    ).not.toBe(0);
+    expect(
+      (
+        await cli("child", "report-write", {
+          ...input,
+          eventId: "worker",
+          expectedRevision: 1,
+          payload: { progress: "done" },
+        })
+      ).body.revision,
+    ).toBe(2);
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          eventId: "stale",
+          expectedRevision: 1,
+        })
+      ).code,
+    ).not.toBe(0);
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          eventId: "reassign",
+          expectedRevision: 2,
+          workerThreadId: null,
+        })
+      ).code,
+    ).not.toBe(0);
+    expect(
+      (await cli(parent, "report-list", { parentThreadId: parent, generation }))
+        .body.records,
+    ).toEqual([
+      {
+        taskId: "task",
+        workerThreadId: "child",
+        revision: 2,
+        updatedAt: expect.any(String),
+        parentPayload: { goal: "draft" },
+        workerPayload: { progress: "done" },
+      },
+    ]);
+    rig.finish();
+  });
+
+  test("isolates generations, refuses writes after stop, and preserves retries", async () => {
+    const generation = await activate();
+    const input = {
+      parentThreadId: parent,
+      generation,
+      taskId: "solo",
+      eventId: "save",
+      expectedRevision: 0,
+      workerThreadId: null,
+      payload: { evidence: [1, 2] },
+    };
+    const first = await cli(parent, "report-write", input);
+    expect(first.body.revision).toBe(1);
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          eventId: "large",
+          payload: { text: "a".repeat(64000) },
+        })
+      ).body.outcome,
+    ).toBe("invalid");
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          eventId: "spoof",
+          callerThreadId: parent,
+        })
+      ).body.outcome,
+    ).toBe("invalid");
+    await cli(parent, "stop", { generation });
+    expect((await cli(parent, "report-write", input)).code).not.toBe(0);
+    expect(
+      (await cli(parent, "report-list", { parentThreadId: parent, generation }))
+        .body.records,
+    ).toHaveLength(1);
+    const next = String(
+      (
+        await cli(parent, "start", {
+          ...settings,
+          previousGeneration: generation,
+        })
+      ).body.generation,
+    );
+    expect(
+      (await cli(parent, "report-write", { ...input, eventId: "stale" })).code,
+    ).not.toBe(0);
+    expect(
+      (
+        await cli(parent, "report-list", {
+          parentThreadId: parent,
+          generation: next,
+        })
+      ).body.records,
+    ).toEqual([]);
+    expect(
+      (await cli(parent, "report-write", { ...input, generation: next })).body
+        .revision,
+    ).toBe(1);
+  });
+
+  test("serializes competing processes and stop with report writes", async () => {
+    const generation = await activate();
+    const input = {
+      parentThreadId: parent,
+      generation,
+      taskId: "race",
+      eventId: "initial",
+      expectedRevision: 0,
+      workerThreadId: null,
+      payload: { step: 0 },
+    };
+    expect((await cli(parent, "report-write", input)).code).toBe(0);
+    const run = async (op: string, body: object) => {
+      const process = Bun.spawn({
+        cmd: [
+          Bun.which("bun")!,
+          join(import.meta.dir, "../../cli/harnexus.ts"),
+          "autonomy",
+          op,
+        ],
+        env: { ...Bun.env, HARNEXUS_STATE_PATH: path, CODEX_THREAD_ID: parent },
+        stdin: new Blob([JSON.stringify(body)]),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const output = await new Response(process.stdout).text();
+      return { code: await process.exited, body: JSON.parse(output) };
+    };
+
+    const competing = await Promise.all([
+      run("report-write", { ...input, eventId: "a", expectedRevision: 1 }),
+      run("report-write", { ...input, eventId: "b", expectedRevision: 1 }),
+    ]);
+    expect(competing.filter((result) => result.code === 0)).toHaveLength(1);
+    const [write, stopped] = await Promise.all([
+      run("report-write", { ...input, eventId: "final", expectedRevision: 2 }),
+      run("stop", { generation }),
+    ]);
+    expect(stopped.code).toBe(0);
+    const records = (
+      await cli(parent, "report-list", { parentThreadId: parent, generation })
+    ).body.records;
+    expect(records[0].revision).toBe(write.code === 0 ? 3 : 2);
+    expect(
+      (
+        await cli(parent, "report-write", {
+          ...input,
+          eventId: "after",
+          expectedRevision: records[0].revision,
+        })
+      ).code,
+    ).not.toBe(0);
+  });
+});
+
 describe("autonomy recovery", () => {
   test("an autonomy-enabled bridge advertises review protocol support", async () => {
     const rig = wireFixture();

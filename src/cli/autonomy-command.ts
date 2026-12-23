@@ -5,7 +5,7 @@ import { callV1, EXIT, exitOf, reviewCapabilities } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status|report-write|report-list < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -42,10 +42,16 @@ export const runAutonomy = async (
       "delegate",
       "review-register",
       "review-status",
+      "report-write",
+      "report-list",
+      "report-capabilities",
       "review-capabilities",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
+
+  if (op === "report-capabilities")
+    return { code: EXIT.done, stdout: '{"reportProtocol":1}\n', stderr: "" };
 
   if (op === "review-capabilities") {
     const answer = await reviewCapabilities(deps.env);
@@ -65,7 +71,8 @@ export const runAutonomy = async (
   const thread =
     target ??
     caller ??
-    (op === "review-status" && typeof input.parentThreadId === "string"
+    ((op === "review-status" || op === "report-list") &&
+    typeof input.parentThreadId === "string"
       ? input.parentThreadId
       : "");
   if (op !== "list" && thread.trim() === "")
