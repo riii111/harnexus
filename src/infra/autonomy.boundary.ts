@@ -387,7 +387,13 @@ export const lifecycle = (
       if ((row?.generation ?? null) !== (previousGeneration ?? null))
         return rejected("registration changed; read status before starting");
 
-      if (manualConflictsWithReservation(db, settings.repositories))
+      if (
+        manualConflictsWithReservation(
+          db,
+          settings.repositories,
+          settings.issues,
+        )
+      )
         return rejected(
           "an unresolved reservation may overlap this manual registration",
         );

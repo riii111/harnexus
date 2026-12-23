@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS reservation_slots (
  capacity INTEGER NOT NULL, used INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reservation_notifications (
- id TEXT NOT NULL, revision TEXT NOT NULL, outcome TEXT NOT NULL,
+ id TEXT NOT NULL, revision TEXT NOT NULL, outcome TEXT NOT NULL, attempt INTEGER NOT NULL,
  PRIMARY KEY(id, revision)
 );
 CREATE TABLE IF NOT EXISTS reservation_main_reports (
@@ -137,7 +137,7 @@ export const admitReservationNotification = (
           .get(id, revision)
       )
         return refuse("already_admitted");
-      db.run("INSERT INTO reservation_notifications VALUES (?,?,?)", [
+      db.run("INSERT INTO reservation_notifications VALUES (?,?,?,1)", [
         id,
         revision,
         "pending",
@@ -150,13 +150,14 @@ export const settleReservationNotification = (
   db: Database,
   id: string,
   revision: string,
+  attempt: number,
   outcome: "done" | "unknown" | "not_sent",
 ): Decision =>
   db
     .transaction(() => {
       const changed = db.run(
-        "UPDATE reservation_notifications SET outcome=? WHERE id=? AND revision=? AND outcome IN ('pending','sending')",
-        [outcome, id, revision],
+        "UPDATE reservation_notifications SET outcome=? WHERE id=? AND revision=? AND attempt=? AND outcome IN ('pending','sending')",
+        [outcome, id, revision, attempt],
       );
       return changed.changes === 1
         ? ({ ok: true } as const)
@@ -170,8 +171,8 @@ export const reservationNotificationStatus = (
   revision: string,
 ) =>
   db
-    .query<{ outcome: string }, [string, string]>(
-      "SELECT outcome FROM reservation_notifications WHERE id=? AND revision=?",
+    .query<{ outcome: string; attempt: number }, [string, string]>(
+      "SELECT outcome,attempt FROM reservation_notifications WHERE id=? AND revision=?",
     )
     .get(id, revision);
 
@@ -337,6 +338,7 @@ export const findReservation = read;
 export const manualConflictsWithReservation = (
   db: Database,
   repositories: string[],
+  issues: string[],
 ) => {
   const records = db
     .query<{ record: string }, []>("SELECT record FROM reservation_records")
@@ -349,19 +351,42 @@ export const manualConflictsWithReservation = (
         reservation.state.generation === null)
     )
       continue;
-    if (
-      repositories.length === 0 ||
-      reservation.grant.repositories.length === 0 ||
-      repositories.some((repo) =>
-        reservation.grant.repositories.some(
-          (reserved) => reserved.toLowerCase() === repo.toLowerCase(),
-        ),
-      )
-    )
+    if (reservationMayOverlap(db, reservation, repositories, issues))
       return true;
   }
 
   return false;
+};
+
+export const reservationMayOverlap = (
+  db: Database,
+  reservation: Reservation,
+  repositories: string[],
+  issues: string[],
+) => {
+  if (repositories.length === 0 || reservation.grant.repositories.length === 0)
+    return true;
+  const keys = issues.map((issue) => {
+    if (/^#?[1-9][0-9]*$/.test(issue) && repositories.length === 1)
+      return reservationKey(`${repositories[0]}#${issue.replace(/^#/, "")}`);
+    return reservationKey(issue);
+  });
+  if (keys.some((key) => key === null)) return true;
+  const claimed = db
+    .query<{ identity: string }, [string]>(
+      "SELECT identity FROM reservation_claims WHERE owner=?",
+    )
+    .all(ownerFor(reservation.id));
+  if (
+    claimed.length === 0 ||
+    keys.some((key) => claimed.some((item) => item.identity === key))
+  )
+    return true;
+  return repositories.some((repo) =>
+    reservation.grant.repositories.some(
+      (reserved) => reserved.toLowerCase() === repo.toLowerCase(),
+    ),
+  );
 };
 
 export const stopReservedParent = (

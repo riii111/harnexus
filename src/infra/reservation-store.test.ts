@@ -86,17 +86,20 @@ describe("reservation store", () => {
       ok: false,
       reason: "already_admitted",
     });
-    expect(settleReservationNotification(db, "r1", "v1", "unknown")).toEqual({
-      ok: true,
-    });
+    expect(settleReservationNotification(db, "r1", "v1", 1, "unknown")).toEqual(
+      {
+        ok: true,
+      },
+    );
     expect(reservationNotificationStatus(db, "r1", "v1")).toEqual({
       outcome: "unknown",
+      attempt: 1,
     });
     expect(admitReservationNotification(db, "r1", "v1")).toEqual({
       ok: false,
       reason: "already_admitted",
     });
-    expect(settleReservationNotification(db, "r1", "v1", "done")).toEqual({
+    expect(settleReservationNotification(db, "r1", "v1", 1, "done")).toEqual({
       ok: false,
       reason: "not_pending",
     });

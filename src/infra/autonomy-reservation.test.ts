@@ -58,13 +58,22 @@ test("runs a simulated reservation through notification, parent registration, de
     expect(
       approveReservation(db, reservation, ["gh:org/repo#7"], null),
     ).toEqual({ ok: true });
-    expect(admitVerifiedNotification(db, "r1", "v1", clock)).toEqual({
+    const host = {
+      clock,
+      observe: async () => ({
+        reservationId: "r1",
+        revision: "v1",
+        validUntil: now + 1000,
+        clear: true,
+      }),
+    };
+    expect(await admitVerifiedNotification(db, "r1", "v1", host)).toEqual({
       ok: true,
     });
     expect(
-      beginVerifiedNotification(db, "r1", "v1", clock, () => "sent"),
-    ).toEqual({ ok: true, value: "sent" });
-    expect(settleReservationNotification(db, "r1", "v1", "done")).toEqual({
+      await beginVerifiedNotification(db, "r1", "v1", host, () => "sent"),
+    ).toEqual({ ok: true, value: "sent", attempt: 1 });
+    expect(settleReservationNotification(db, "r1", "v1", 1, "done")).toEqual({
       ok: true,
     });
     const consumed = await consumeVerifiedReservation(
@@ -89,6 +98,14 @@ test("runs a simulated reservation through notification, parent registration, de
         purpose: "work",
         scope: "issue",
         repositories: ["org/repo"],
+      }),
+    ).toMatchObject({ outcome: "rejected" });
+    expect(
+      lifecycle(path, "start", "same-issue", {
+        purpose: "work",
+        scope: "issue",
+        repositories: ["org/other"],
+        issues: ["org/repo#7"],
       }),
     ).toMatchObject({ outcome: "rejected" });
     expect(
