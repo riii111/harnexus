@@ -584,3 +584,31 @@ unknown sources would also include ordinary work. Reserved execution remains
 disabled until a trusted execution context identifies the actual source and
 classifies every operation, including all descendants, without affecting the
 existing manual path.
+
+### Preparing a saved reservation
+
+On macOS, `reservation-prepare` takes `{ "reservationId": "...", "revision":
+"..." }` and asks the running bridge to prepare that saved version. The bridge
+reads the candidate from Crew, checks it against the proposal, and presents the
+saved conditions in a dedicated window. Confirming the window invokes macOS
+owner authentication; the browser and command input cannot supply a decision.
+After confirmation the bridge starts a non-ephemeral app-server thread without
+a turn, records its ID, and checks its empty history before marking it ready.
+The parent currently uses the host user's home directory as its working
+directory; selecting and enforcing the target repository's working directory
+is still required before activation.
+
+A failed or unanswered confirmation or parent creation is unknown and must
+not be repeated automatically. The parent ID is retained if creation returned
+before a later check failed. The observed app-server version can read and
+resume an empty parent after restart, but its sidebar visibility and other
+versions have not been verified. The native window has been compiled, but its
+actual interaction and OS authentication have not been tested in this
+isolated workflow.
+
+`reservation-notify` and `reservation-consume` are wired but return
+`unavailable`: reserved execution is statically disabled. It must stay
+disabled until a trusted execution profile enforces the restrictions for all
+operations and descendants, and the fixed parent's identity and idle state can
+be protected through the actual notification write. The host never derives
+permission to start from the timer or from these command inputs.

@@ -462,6 +462,11 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
   expect(
     await admitVerifiedNotification(db, "r-1", created.revision, host),
   ).toEqual({ ok: true });
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    status: "unknown",
+    parentThreadId: "isolated-parent",
+    generation: null,
+  });
   let releaseObservation = () => {};
   const observationGate = new Promise<void>((resolve) => {
     releaseObservation = resolve;
@@ -486,6 +491,12 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     proposal: { ...p, stopCondition: "updated condition" },
   }) as { revision: string; status: string };
   expect(updated.status).toBe("awaiting_confirmation");
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    revision: updated.revision,
+    status: "awaiting_confirmation",
+    parentThreadId: "isolated-parent",
+    generation: null,
+  });
   releaseObservation();
   expect(await delayedConsumption).toEqual({
     ok: false,
@@ -615,77 +626,87 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
   db.close();
 });
 
-test("a lost parent provisioning result is not sent again", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "reservation-provision-"));
-  const path = join(dir, "state.sqlite");
-  let db = new Database(path);
-  const { PROPOSAL_SCHEMA, proposalOperation } =
-    await import("./reservation-proposals.ts");
-  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
-    await import("./reservation-confirmation.boundary.ts");
-  const { PROVISION_SCHEMA, provisionReservationParent } =
-    await import("./reservation-provision.boundary.ts");
-  const { RESERVATION_SCHEMA, registerReservationSlot } =
-    await import("./reservation-store.ts");
-  db.exec(
-    PROPOSAL_SCHEMA +
-      CONFIRMATION_SCHEMA +
-      PROVISION_SCHEMA +
-      RESERVATION_SCHEMA,
-  );
-  const p = draft.proposal;
-  expect(
-    registerReservationSlot(db, {
-      id: p.slotId,
-      startsAt: Date.parse(p.startsAt),
-      endsAt: Date.parse(p.endsAt),
-      capacity: p.slotLimit,
-    }),
-  ).toEqual({ ok: true });
-  const allowed = candidateFor(p);
-  const created = proposalOperation(db, "propose", draft) as {
-    revision: string;
-  };
-  expect(
-    await confirmReservationProposal(
-      db,
-      "r-1",
-      created.revision,
-      allowed,
-      async (request) => ({ ...request, decision: "confirmed" }),
-    ),
-  ).toEqual({ status: "parent_pending" });
-  let calls = 0;
-  const lost = async () => {
-    calls++;
-    return null;
-  };
+test.each([{ recorded: false }, { recorded: true }])(
+  "a lost parent provisioning result is not sent again (parent recorded: $recorded)",
+  async ({ recorded }) => {
+    const dir = mkdtempSync(join(tmpdir(), "reservation-provision-"));
+    const path = join(dir, "state.sqlite");
+    let db = new Database(path);
+    const { PROPOSAL_SCHEMA, proposalOperation } =
+      await import("./reservation-proposals.ts");
+    const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+      await import("./reservation-confirmation.boundary.ts");
+    const { PROVISION_SCHEMA, provisionReservationParent } =
+      await import("./reservation-provision.boundary.ts");
+    const { RESERVATION_SCHEMA, registerReservationSlot } =
+      await import("./reservation-store.ts");
+    db.exec(
+      PROPOSAL_SCHEMA +
+        CONFIRMATION_SCHEMA +
+        PROVISION_SCHEMA +
+        RESERVATION_SCHEMA,
+    );
+    const p = draft.proposal;
+    expect(
+      registerReservationSlot(db, {
+        id: p.slotId,
+        startsAt: Date.parse(p.startsAt),
+        endsAt: Date.parse(p.endsAt),
+        capacity: p.slotLimit,
+      }),
+    ).toEqual({ ok: true });
+    const allowed = candidateFor(p);
+    const created = proposalOperation(db, "propose", draft) as {
+      revision: string;
+    };
+    expect(
+      await confirmReservationProposal(
+        db,
+        "r-1",
+        created.revision,
+        allowed,
+        async (request) => ({ ...request, decision: "confirmed" }),
+      ),
+    ).toEqual({ status: "parent_pending" });
+    let calls = 0;
+    const lost = async (request: {
+      recordParent: (parent: string) => boolean;
+    }) => {
+      calls++;
+      if (recorded) expect(request.recordParent("known-parent")).toBe(true);
+      return null;
+    };
 
-  expect(
-    await provisionReservationParent(db, "r-1", created.revision, lost),
-  ).toEqual({ status: "unknown" });
-  db.close();
-  db = new Database(path);
-  expect(
-    await provisionReservationParent(db, "r-1", created.revision, lost),
-  ).toEqual({ status: "unknown" });
-  expect(calls).toBe(1);
-  expect(
-    proposalOperation(db, "status", { reservationId: "r-1" }),
-  ).toMatchObject({ status: "unknown" });
-  expect(
-    proposalOperation(db, "cancel", {
-      operationId: "cancel-unknown",
-      reservationId: "r-1",
-      revision: created.revision,
-    }),
-  ).toMatchObject({ status: "unknown" });
-  expect(
-    db.query("SELECT outcome,parent FROM reservation_provision_attempts").all(),
-  ).toEqual([{ outcome: "sending", parent: null }]);
-  db.close();
-  rmSync(dir, { recursive: true, force: true });
-});
+    expect(
+      await provisionReservationParent(db, "r-1", created.revision, lost),
+    ).toEqual({ status: "unknown" });
+    db.close();
+    db = new Database(path);
+    expect(
+      await provisionReservationParent(db, "r-1", created.revision, lost),
+    ).toEqual({ status: "unknown" });
+    expect(calls).toBe(1);
+    expect(
+      proposalOperation(db, "status", { reservationId: "r-1" }),
+    ).toMatchObject({ status: "unknown" });
+    expect(
+      proposalOperation(db, "cancel", {
+        operationId: "cancel-unknown",
+        reservationId: "r-1",
+        revision: created.revision,
+      }),
+    ).toMatchObject({ status: "unknown" });
+    expect(
+      db
+        .query("SELECT outcome,parent FROM reservation_provision_attempts")
+        .all(),
+    ).toEqual([
+      { outcome: "sending", parent: recorded ? "known-parent" : null },
+    ]);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  },
+);
 
 test("records a late parent after cancellation without activating the reservation", async () => {
   const db = new Database(":memory:");

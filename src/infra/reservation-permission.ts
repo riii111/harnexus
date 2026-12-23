@@ -98,7 +98,9 @@ export const reservationPermission = (
   const unresolved = attempts.some(
     (attempt) =>
       ["sending", "unknown"].includes(attempt.outcome) ||
-      (attempt.outcome === "cancelled" && attempt.parent !== null),
+      (attempt.outcome === "cancelled" && attempt.parent !== null) ||
+      (attempt.outcome === "done" &&
+        !reserved.some((item) => item.parent === attempt.parent)),
   );
   const matches = reserved.flatMap((reservation) => {
     if (reservation.parent === source)

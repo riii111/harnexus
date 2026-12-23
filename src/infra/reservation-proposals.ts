@@ -167,6 +167,15 @@ const effectiveStatus = (db: Database, row: Row) => {
         return value.state.generation === null ? "cancelled" : "stopped";
     }
   } else if (row.status === "ready") return "unknown";
+  if (row.status === "ready" && tableExists(db, "reservation_notifications")) {
+    const notification = db
+      .query<{ outcome: string }, [string, string]>(
+        "SELECT outcome FROM reservation_notifications WHERE id=? AND revision=?",
+      )
+      .get(row.id, row.revision);
+    if (notification && notification.outcome !== "not_sent") return "unknown";
+  }
+
   if (
     (row.status === "awaiting_confirmation" ||
       row.status === "parent_pending" ||
@@ -233,6 +242,16 @@ export const proposalOperation = (
       .get(row.id);
     if (!stored) return response;
     const record = reservationSchema.safeParse(JSON.parse(stored.record));
+    if (
+      record.success &&
+      record.data.id === row.id &&
+      record.data.parent === stored.parent &&
+      record.data.taskId === p.data.taskId &&
+      record.data.revision !== row.revision &&
+      record.data.state.kind === "pending" &&
+      ["awaiting_confirmation", "parent_pending"].includes(row.status)
+    )
+      return { ...response, parentThreadId: stored.parent };
     if (
       !record.success ||
       record.data.id !== row.id ||

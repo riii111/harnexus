@@ -15,8 +15,10 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
+import { CONFIRMATION_SCHEMA } from "./reservation-confirmation.boundary.ts";
 import { reservationPermission } from "./reservation-permission.ts";
 import { PROPOSAL_SCHEMA, proposalOperation } from "./reservation-proposals.ts";
+import { PROVISION_SCHEMA } from "./reservation-provision.boundary.ts";
 import {
   manualConflictsWithReservation,
   RESERVATION_SCHEMA,
@@ -316,6 +318,45 @@ const registration = (db: Database, threadId: string) =>
   db
     .query<Stored, [string]>("SELECT * FROM registrations WHERE threadId=?")
     .get(threadId);
+
+export const withReservationStore = async <T>(
+  statePath: string,
+  fn: (db: Database) => Promise<T>,
+): Promise<Answer<T>> => {
+  const initialized = withStore(statePath, () => ({ value: true }));
+  if (!("value" in initialized)) return initialized;
+  let db: Database | undefined;
+  try {
+    const path = statePath + ".autonomy.sqlite";
+    const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW);
+    try {
+      const file = fstatSync(fd);
+      if (
+        !file.isFile() ||
+        (file.mode & 0o077) !== 0 ||
+        file.uid !== process.getuid?.()
+      )
+        return rejected(
+          "autonomy store must be a private regular file owned by the current user",
+        );
+    } finally {
+      closeSync(fd);
+    }
+
+    db = new Database(path);
+    db.exec("PRAGMA busy_timeout = 2000");
+    db.exec(CONFIRMATION_SCHEMA + PROVISION_SCHEMA);
+    return { value: await fn(db) };
+  } catch {
+    return {
+      outcome: "tool_error",
+      message:
+        "autonomy store unavailable; inspect path, permissions, or busy database",
+    };
+  } finally {
+    db?.close();
+  }
+};
 
 const successAck = (kind: Dispatch) =>
   kind === "delegate" ? "first_turn" : "tool_only";

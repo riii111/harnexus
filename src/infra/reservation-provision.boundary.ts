@@ -18,10 +18,11 @@ type Provisioned = {
   parent: string;
   idle: true;
 };
-type Provisioner = (request: {
+export type Provisioner = (request: {
   requestId: string;
   reservationId: string;
   revision: string;
+  recordParent: (parent: string) => boolean;
 }) => Promise<Provisioned | null>;
 type Prepared = { proposal: string; candidate: string };
 type Proposal = {
@@ -147,7 +148,23 @@ export const provisionReservationParent = async (
   if (!admitted) return { status: "unknown" };
   let result: Provisioned | null;
   try {
-    result = await provision({ requestId, reservationId: id, revision });
+    result = await provision({
+      requestId,
+      reservationId: id,
+      revision,
+      recordParent: (parent) => {
+        if (db.inTransaction || !parent.trim()) return false;
+        return db
+          .transaction(
+            () =>
+              db.run(
+                "UPDATE reservation_provision_attempts SET parent=? WHERE id=? AND revision=? AND requestId=? AND outcome='sending' AND parent IS NULL",
+                [parent, id, revision, requestId],
+              ).changes === 1,
+          )
+          .immediate();
+      },
+    });
   } catch {
     return { status: "unknown" };
   }
@@ -171,6 +188,13 @@ export const provisionReservationParent = async (
         )
         .get(id, revision, requestId);
       if (!attempt) return { status: "unknown" };
+      const recorded = db
+        .query<{ parent: string | null }, [string, string]>(
+          "SELECT parent FROM reservation_provision_attempts WHERE id=? AND revision=?",
+        )
+        .get(id, revision);
+      if (recorded?.parent !== null && recorded?.parent !== result.parent)
+        return { status: "unknown" };
       db.run(
         "UPDATE reservation_provision_attempts SET outcome='unknown',parent=? WHERE id=? AND revision=? AND requestId=?",
         [result.parent, id, revision, requestId],
