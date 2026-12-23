@@ -149,7 +149,9 @@ export const createCallGateway = ({
         version: PROTOCOL_VERSION,
         outcome: "done",
         operations: autonomyStatePath === undefined ? BASE_V1 : TOOLS_V1,
-        ...(autonomyStatePath === undefined ? {} : { reviewProtocol: 1 }),
+        ...(autonomyStatePath === undefined
+          ? {}
+          : { reviewProtocol: 1, deskProtocol: 1 }),
       };
     const call = CALL_V1.safeParse(value);
     if (!call.success)
@@ -204,6 +206,28 @@ export const createCallGateway = ({
               send,
             );
       return { version: PROTOCOL_VERSION, ...answer };
+    }
+
+    if (tool === "autonomy_desk") {
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+      return {
+        version: PROTOCOL_VERSION,
+        ...(await autonomousCall(
+          autonomyStatePath,
+          "desk",
+          threadId,
+          args,
+          async (action, input) =>
+            structured(
+              await answerFromApp(String(input.threadId), action, input),
+            ),
+        )),
+      };
     }
 
     const answer =
@@ -552,6 +576,7 @@ export const TOOLS_V1 = [
   "send_to_ordinary_thread",
   "autonomy_send",
   "autonomy_delegate",
+  "autonomy_desk",
 ] as const;
 
 const ORDINARY_SEND = z.strictObject({

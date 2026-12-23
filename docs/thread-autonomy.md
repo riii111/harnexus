@@ -133,6 +133,90 @@ reactivation.
 The commands send no owner notification and do not mute the app's or the OS's
 own notifications.
 
+### Desk responses
+
+This interface prepares the host side of Desk responses; it does not enable a
+Desk integration. The parent registers the current task snapshot from its own
+thread with `harnexus autonomy desk-register` and one JSON object on stdin:
+
+```json
+{
+  "generation": "generation",
+  "taskId": "research",
+  "workerThreadId": "parent-or-confirmed-direct-child",
+  "revision": "snapshot-1",
+  "reportRevision": 1,
+  "expiresAt": "2099-01-02T00:00:00Z",
+  "questions": [
+    {
+      "id": "method",
+      "text": "Which method?",
+      "options": ["Method A", "Method B"],
+      "expiresAt": "2099-01-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+The parent registers the question and its choices within the existing grant.
+The host checks the task assignment and `reportRevision` against the saved work
+report. For an assigned task the questions come from the worker's report; for a
+parent-only task they come from the parent's `selfReport`. Only questions for
+`person` with matching text and option texts in the same order are accepted.
+Question IDs are unique within a task and cannot be reused for another answer;
+use a new ID for a new question. Register a new revision before displaying a
+changed snapshot, including changes to the worker, choices, expiry, or other
+relevant displayed information. An identical registration is idempotent; a
+superseded revision cannot be restored. A task can name the parent itself for
+parent-only work or a confirmed direct child. No worker can register a task on
+behalf of its parent.
+
+The caller sends an answer with `harnexus autonomy desk-send`:
+
+```json
+{
+  "parentThreadId": "parent",
+  "generation": "generation",
+  "taskId": "research",
+  "workerThreadId": "parent-or-confirmed-direct-child",
+  "revision": "snapshot-1",
+  "eventId": "answer-operation-1",
+  "response": { "kind": "answer", "questionId": "method", "option": "Method A" }
+}
+```
+
+For additional information use `"response":{"kind":"consultation","text":"..."}`.
+It is reference material, not authorization. The bridge checks the active
+generation, current task and worker, displayed revision, task deadline, and,
+for an answer, the question, its deadline and allowed option. It sends only to
+the registered parent, never the worker. Immediately before the native write
+it checks the generation, snapshot and deadlines again. No response expands the
+grant, starts a separate task or authorizes a merge.
+
+The event ID identifies the operation, not the question. The first admission
+reserves the question across revisions, including if delivery later becomes
+uncertain. Do not retry with a new event ID. `harnexus autonomy desk-status`
+accepts `{parentThreadId,generation,eventId}` on stdin and reports the stored
+outcome by exact ID, including after stop or restart. `not_recorded` means no
+receipt was found. Retry only a confirmed `not_sent`, with the same complete
+input; reconcile `pending` or `unknown` without resending. A `done` outcome is
+the existing tool acknowledgement, not proof of a completed parent turn.
+
+`harnexus autonomy desk-get` accepts `{parentThreadId,generation,taskId}` and
+returns the current registered snapshot with each question's `consumed` flag.
+It returns `unregistered`, `stale`, `stopped` or `expired` as a status when the
+snapshot is unavailable for use. An unavailable store is an error. A report
+update invalidates the registration but preserves consumed questions.
+`harnexus autonomy desk-capabilities` queries the running bridge and returns
+`{"deskProtocol":1}` only when it supports this contract. An unavailable or
+unrecognized response must not enable registration or delivery.
+
+The registration and call socket retain the existing same-host, same-user
+trust boundary: thread IDs are not credentials against another process running
+as that user. An integration needs access to the opt-in call socket and the
+private state store; this interface does not grant those permissions or expose
+an observer-inbox operation.
+
 ### Stop
 
 The bridge records admission before dispatch and checks the same authority

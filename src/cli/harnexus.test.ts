@@ -70,6 +70,36 @@ test("feedback includes messages from both sides of log rotation", async () => {
 describe("harnexus autonomy", () => {
   test.each([
     {
+      name: "updated bridge",
+      protocol: 1,
+      operations: ["autonomy_desk"],
+      expected: 1,
+    },
+    {
+      name: "older bridge",
+      protocol: undefined,
+      operations: ["autonomy_desk"],
+      expected: 0,
+    },
+    { name: "missing operation", protocol: 1, operations: [], expected: 0 },
+  ])(
+    "queries Desk capabilities from $name",
+    async ({ protocol, operations, expected }) => {
+      await fakeBridge(() =>
+        JSON.stringify({
+          version: 1,
+          outcome: "done",
+          operations,
+          ...(protocol === undefined ? {} : { deskProtocol: protocol }),
+        }),
+      );
+      const run = await harnexus(["autonomy", "desk-capabilities"]);
+      expect(JSON.parse(run.stdout)).toEqual({ deskProtocol: expected });
+      expect(run.code).toBe(0);
+    },
+  );
+  test.each([
+    {
       name: "supported",
       response: {
         version: 1,
@@ -140,6 +170,84 @@ describe("harnexus autonomy", () => {
       { version: 1, threadId: CALLER, tool: "autonomy_send", arguments: input },
     ]);
   });
+
+  test("sends a Desk response only when the bridge advertises its operation", async () => {
+    const received = await fakeBridge((line) =>
+      JSON.stringify(
+        isQuery(line)
+          ? {
+              version: 1,
+              outcome: "done",
+              operations: ["autonomy_desk"],
+              deskProtocol: 1,
+            }
+          : { version: 1, outcome: "done" },
+      ),
+    );
+    const input = {
+      parentThreadId: "parent",
+      generation: "g",
+      taskId: "t",
+      workerThreadId: "parent",
+      revision: "v",
+      eventId: "e",
+      response: { kind: "consultation", text: "context" },
+    };
+    const run = await harnexus(["autonomy", "desk-send"], {
+      stdin: JSON.stringify(input),
+    });
+    expect(run.code).toBe(0);
+    expect(received).toEqual([
+      { version: 1, query: "capabilities" },
+      {
+        version: 1,
+        threadId: CALLER,
+        tool: "autonomy_desk",
+        arguments: { ...input, deskProtocol: 1 },
+      },
+    ]);
+  });
+
+  test.each([
+    { name: "missing", protocol: undefined },
+    { name: "older", protocol: 0 },
+    { name: "invalid", protocol: "1" },
+  ])(
+    "does not send a Desk response with $name protocol",
+    async ({ protocol }) => {
+      const received = await fakeBridge(() =>
+        JSON.stringify({
+          version: 1,
+          outcome: "done",
+          operations: ["autonomy_desk"],
+          ...(protocol === undefined ? {} : { deskProtocol: protocol }),
+        }),
+      );
+      const run = await harnexus(["autonomy", "desk-send"], {
+        stdin: JSON.stringify({ parentThreadId: "parent" }),
+      });
+      expect(run.code).not.toBe(0);
+      expect(received).toEqual([{ version: 1, query: "capabilities" }]);
+    },
+  );
+
+  test.each([{ op: "event" }, { op: "continue" }])(
+    "rejects the retired $op entry point",
+    async ({ op }) => {
+      const received = await fakeBridge(() =>
+        JSON.stringify({
+          version: 1,
+          outcome: "done",
+          operations: ["autonomy_send", "autonomy_desk"],
+        }),
+      );
+      const run = await harnexus(["autonomy", op], {
+        stdin: JSON.stringify({ threadId: "parent", prompt: "message" }),
+      });
+      expect(run.code).toBe(5);
+      expect(received).toEqual([]);
+    },
+  );
 
   test("rejects management fields and unsafe request files before contacting the bridge", async () => {
     const request = join(dir, "request.json");
