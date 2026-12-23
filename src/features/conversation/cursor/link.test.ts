@@ -16,8 +16,8 @@ describe("cursorLink", () => {
       { threadId: "parent", prompt: "a" },
       {},
     );
-    await b.tools.autonomy_event!.execute(
-      { threadId: "parent", generation: "g", eventId: "b", prompt: "b" },
+    await b.tools.autonomy_send!.execute(
+      { threadId: "parent", prompt: "b" },
       {},
     );
     expect(calls).toEqual([
@@ -30,11 +30,9 @@ describe("cursorLink", () => {
       {
         version: 1,
         threadId: "thread-b",
-        tool: "autonomy_event",
+        tool: "autonomy_send",
         arguments: {
           threadId: "parent",
-          generation: "g",
-          eventId: "b",
           prompt: "b",
         },
       },
@@ -42,9 +40,8 @@ describe("cursorLink", () => {
     expect(await a.tools.current_thread_id!.execute({}, {})).toBe("thread-a");
     expect(await b.tools.current_thread_id!.execute({}, {})).toBe("thread-b");
     expect(Object.keys(a.tools).sort()).toEqual([
-      "autonomy_continue",
       "autonomy_delegate",
-      "autonomy_event",
+      "autonomy_send",
       "create_thread",
       "current_thread_id",
       "list_projects",
@@ -59,8 +56,7 @@ describe("cursorLink", () => {
     const link = fixture("thread", calls, { mode: "plan" });
     expect(link.tools.send_message_to_thread).toBeUndefined();
     expect(link.tools.create_thread).toBeUndefined();
-    expect(link.tools.autonomy_event).toBeUndefined();
-    expect(link.tools.autonomy_continue).toBeUndefined();
+    expect(link.tools.autonomy_send).toBeUndefined();
     expect(link.tools.autonomy_delegate).toBeUndefined();
     await link.tools.read_thread!.execute({ threadId: "parent" }, {});
     expect(calls).toHaveLength(1);
@@ -99,7 +95,7 @@ describe("cursorLink", () => {
     const result = await link.tools[tool]!.execute({}, {});
     expect(JSON.parse(result as string).outcome).toBe("not_sent");
     expect(
-      JSON.parse((await link.tools.autonomy_event!.execute({}, {})) as string)
+      JSON.parse((await link.tools.autonomy_send!.execute({}, {})) as string)
         .outcome,
     ).toBe("not_sent");
     expect(calls).toEqual([]);

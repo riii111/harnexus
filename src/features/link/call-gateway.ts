@@ -10,6 +10,7 @@ import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
 import {
   autonomousCall,
+  autonomousSend,
   autonomousCreateCheck,
   ordinarySend,
 } from "./autonomous-calls.ts";
@@ -181,36 +182,28 @@ export const createCallGateway = ({
       return { version: PROTOCOL_VERSION, ...structured(answer) };
     }
 
-    if (
-      tool === "autonomy_event" ||
-      tool === "autonomy_continue" ||
-      tool === "autonomy_delegate"
-    ) {
+    if (tool === "autonomy_send" || tool === "autonomy_delegate") {
       if (autonomyStatePath === undefined)
         return {
           version: PROTOCOL_VERSION,
           outcome: "not_sent",
           message: "autonomy unavailable on this bridge",
         };
-
-      const kind =
-        tool === "autonomy_event"
-          ? "event"
-          : tool === "autonomy_continue"
-            ? "continue"
-            : "delegate";
-
-      return {
-        version: PROTOCOL_VERSION,
-        ...(await autonomousCall(
-          autonomyStatePath,
-          kind,
-          threadId,
-          args,
-          async (action, input) =>
-            structured(await run(threadId, action, input)),
-        )),
-      };
+      const send = async (
+        action: "create_thread" | "send_message_to_thread",
+        input: Record<string, unknown>,
+      ) => structured(await run(threadId, action, input));
+      const answer =
+        tool === "autonomy_send"
+          ? await autonomousSend(autonomyStatePath, threadId, args, send)
+          : await autonomousCall(
+              autonomyStatePath,
+              "delegate",
+              threadId,
+              args,
+              send,
+            );
+      return { version: PROTOCOL_VERSION, ...answer };
     }
 
     const answer =
@@ -557,8 +550,7 @@ const BASE_V1 = [...TOOLS, "cloud_open"] as const;
 export const TOOLS_V1 = [
   ...BASE_V1,
   "send_to_ordinary_thread",
-  "autonomy_event",
-  "autonomy_continue",
+  "autonomy_send",
   "autonomy_delegate",
 ] as const;
 

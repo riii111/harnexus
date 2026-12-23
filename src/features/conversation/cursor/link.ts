@@ -13,17 +13,14 @@ const THREAD_TOOLS = [
 const WRITE_TOOLS = new Set<string>([
   "create_thread",
   "send_message_to_thread",
+  "autonomy_send",
+  "autonomy_delegate",
 ]);
 const AUTONOMY_TOOLS = {
-  autonomy_event: {
+  autonomy_send: {
     description:
-      "Send a result or question to the directly delegated parent using the original generation and a stable eventId. An unknown outcome must not be resent.",
-    required: ["generation", "eventId", "threadId", "prompt"],
-  },
-  autonomy_continue: {
-    description:
-      "Continue a directly delegated child using the original generation and a stable eventId. An unknown outcome must not be resent.",
-    required: ["generation", "eventId", "threadId", "prompt"],
+      "Send to a directly delegated thread. A review return requires its registered reviewId and review. An unknown outcome must not be resent.",
+    required: ["threadId", "prompt"],
   },
   autonomy_delegate: {
     description:
@@ -90,11 +87,18 @@ export const cursorLink = ({
       inputSchema: {
         type: "object",
         properties: {
-          generation: { type: "string" },
-          eventId: { type: "string" },
+          ...(name === "autonomy_delegate"
+            ? {
+                generation: { type: "string" },
+                eventId: { type: "string" },
+                threadId: { type: "string" },
+                parentThreadId: { type: "string" },
+                arguments: { type: "object", additionalProperties: true },
+              }
+            : {}),
           threadId: { type: "string" },
-          parentThreadId: { type: "string" },
           prompt: { type: "string" },
+          reviewId: { type: "string" },
           review: {
             type: "object",
             properties: {
@@ -107,9 +111,6 @@ export const cursorLink = ({
             required: ["base", "head", "verdict", "findingIds", "evidence"],
             additionalProperties: false,
           },
-          arguments: { type: "object", additionalProperties: true },
-          model: { type: "string" },
-          thinking: { type: "string" },
         },
         required: [...spec.required],
         additionalProperties: false,
