@@ -15,6 +15,7 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
+import { reservationPermission } from "./reservation-permission.ts";
 import { PROPOSAL_SCHEMA, proposalOperation } from "./reservation-proposals.ts";
 import {
   manualConflictsWithReservation,
@@ -326,6 +327,8 @@ export const lifecycle = (
   data: unknown,
 ): Answer<unknown> =>
   withStore<unknown>(statePath, (db) => {
+    if (op === "reservation-permission")
+      return { value: reservationPermission(db, data) };
     if (
       op === "reservation-propose" ||
       op === "reservation-cancel" ||

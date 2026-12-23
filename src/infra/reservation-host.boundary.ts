@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 
+import { reservationObservations } from "./reservation-observation.boundary.ts";
 import { reservationPolicy } from "./reservation-policy.ts";
 import type { Reservation } from "./reservation-state.ts";
 import {
@@ -21,6 +22,15 @@ type Host = {
   clock: () => Date;
   observe?: (reservation: Reservation) => Promise<Observation | null>;
 };
+
+export const reservationHost = (db: Database): Host => {
+  const observations = reservationObservations();
+  return {
+    clock: () => new Date(),
+    observe: (reservation) => observations.observe(db, reservation),
+  };
+};
+
 type Answer = { ok: true; generation: string } | { ok: false; reason: string };
 
 const withObservation = async <T extends { ok: boolean }>(

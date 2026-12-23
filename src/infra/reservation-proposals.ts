@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS reservation_proposal_operations (
 
 const id = z.string().trim().min(1).max(256);
 const instant = z.iso.datetime({ offset: true });
-const proposal = z.strictObject({
+export const proposalSchema = z.strictObject({
   taskId: id,
   identities: z.array(id).min(1).max(100),
   slotId: id,
@@ -50,7 +50,7 @@ const proposal = z.strictObject({
     operations: z.array(id).min(1).max(100),
   }),
 });
-const candidate = z.strictObject({
+export const candidateSchema = z.strictObject({
   taskId: id,
   identities: z.array(id).min(1).max(100),
   repositories: z.array(id).min(1).max(100),
@@ -71,8 +71,8 @@ export const proposalWithinCandidate = (
   input: unknown,
   allowed: unknown,
 ): boolean => {
-  const parsed = proposal.safeParse(input);
-  const trusted = candidate.safeParse(allowed);
+  const parsed = proposalSchema.safeParse(input);
+  const trusted = candidateSchema.safeParse(allowed);
   if (!parsed.success || !trusted.success) return false;
   const p = parsed.data;
   const c = trusted.data;
@@ -113,7 +113,7 @@ const propose = z.strictObject({
   operationId: id,
   reservationId: id,
   expectedRevision: id.nullable(),
-  proposal,
+  proposal: proposalSchema,
 });
 const cancel = z.strictObject({
   operationId: id,
@@ -169,8 +169,9 @@ const effectiveStatus = (db: Database, row: Row) => {
     (row.status === "awaiting_confirmation" ||
       row.status === "parent_pending" ||
       row.status === "ready") &&
-    Date.parse(proposal.parse(JSON.parse(row.proposal) as unknown).expiresAt) <=
-      Date.now()
+    Date.parse(
+      proposalSchema.parse(JSON.parse(row.proposal) as unknown).expiresAt,
+    ) <= Date.now()
   )
     return "expired";
   if (
@@ -289,7 +290,7 @@ export const proposalOperation = (
         const p = data.proposal;
         if (
           row &&
-          proposal.parse(JSON.parse(row.proposal) as unknown).taskId !==
+          proposalSchema.parse(JSON.parse(row.proposal) as unknown).taskId !==
             p.taskId
         )
           return { error: "task_changed" };

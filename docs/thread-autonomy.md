@@ -549,3 +549,33 @@ started; a CLI-supplied parent or `idle` flag is not evidence of this. An
 unanswered provisioning attempt stays recorded and cannot be sent again. The
 current fixture does not implement provider-side lookup or recovery, and does
 not wire the adapters into the production CLI.
+
+### Reservation observations and operation decisions
+
+The host reads reservation candidates and preflight observations by invoking
+`~/.local/bin/harnexus-crew reservation-observe` with identifiers on standard
+input. The candidate response must match the requested task and slot. A
+preflight response must match the reservation ID, revision and the candidate
+saved at confirmation. Its observation time cannot be in the future, and its
+validity interval is at most 30 seconds and must still be open. The host also
+compares the saved proposal with the approved reservation and rechecks the
+reservation and time after the external read. Failed or malformed reads do not
+permit a start. This reader does not itself start a reservation.
+
+For isolated integration tests, `harnexus autonomy reservation-permission`
+accepts `{ "sourceThreadId": "...", "operation": "...", "repository":
+"owner/repo" }` on standard input; `repository` may be null when the operation
+is unknown. The response is `{ "decision": "allowed" | "denied" |
+"not_reserved" | "unknown" }`. Parent and recorded descendant membership,
+the active generation, expiry, operation, repository and local time are
+checked in the host store. Unconfirmed descendants, ambiguous membership,
+invalid data and unavailable state are unknown. Once any reservation or
+unresolved parent creation exists, an unrecognized source is unknown: the
+existing records cannot prove that it is not an unrecorded descendant.
+
+This command does not authenticate its caller or classify commands. Its result
+alone is not authorization. Do not connect it to the general operation hook:
+unknown sources would also include ordinary work. Reserved execution remains
+disabled until a trusted execution context identifies the actual source and
+classifies every operation, including all descendants, without affecting the
+existing manual path.

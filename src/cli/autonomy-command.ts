@@ -14,7 +14,7 @@ import {
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy reservation-propose|reservation-cancel|reservation-status < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy reservation-propose|reservation-cancel|reservation-status|reservation-permission < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -100,6 +100,7 @@ export const runAutonomy = async (
       "reservation-propose",
       "reservation-cancel",
       "reservation-status",
+      "reservation-permission",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
@@ -160,13 +161,18 @@ export const runAutonomy = async (
   }
 
   const path = loadStatePath(deps.env);
-  if (path.isErr()) return failed("invalid", path.error.message);
+  if (path.isErr())
+    return op === "reservation-permission"
+      ? { code: EXIT.done, stdout: '{"decision":"unknown"}\n', stderr: "" }
+      : failed("invalid", path.error.message);
 
   const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
   const result =
     op === "origin"
       ? origin(path.value, thread)
       : lifecycle(path.value, op, thread, input);
+  if (op === "reservation-permission" && !("value" in result))
+    return { code: EXIT.done, stdout: '{"decision":"unknown"}\n', stderr: "" };
   return "value" in result
     ? {
         code: EXIT.done,
