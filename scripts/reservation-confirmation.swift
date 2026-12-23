@@ -68,7 +68,7 @@ final class Confirmation: NSObject, NSWindowDelegate {
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         window.contentView?.addSubview(scroll)
-        let cancel = NSButton(title: "取り消す", target: self, action: #selector(decline))
+        let cancel = NSButton(title: "承認しない", target: self, action: #selector(decline))
         cancel.frame = NSRect(x: 440, y: 25, width: 110, height: 32)
         window.contentView?.addSubview(cancel)
         confirmButton.frame = NSRect(x: 560, y: 25, width: 140, height: 32)
@@ -93,22 +93,24 @@ final class Confirmation: NSObject, NSWindowDelegate {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            finish("declined")
+            finish(nil)
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "表示された予約の条件を承認します") { accepted, _ in
-            DispatchQueue.main.async { self.finish(accepted ? "confirmed" : "declined") }
+            DispatchQueue.main.async { self.finish(accepted ? "confirmed" : nil) }
         }
     }
 
-    func windowWillClose(_ notification: Notification) { finish("declined") }
+    func windowWillClose(_ notification: Notification) { finish(nil) }
 
-    func finish(_ decision: String) {
+    func finish(_ decision: String?) {
         guard !finished else { return }
         finished = true
-        let result: [String: String] = ["requestId": request.requestId, "reservationId": request.reservationId, "revision": request.revision, "decision": decision]
-        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), let text = String(data: data, encoding: .utf8) {
-            print(text)
+        if let decision {
+            let result: [String: String] = ["requestId": request.requestId, "reservationId": request.reservationId, "revision": request.revision, "decision": decision]
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
         }
         NSApp.terminate(nil)
     }

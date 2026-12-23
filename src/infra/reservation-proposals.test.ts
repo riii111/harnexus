@@ -785,3 +785,164 @@ test("records a late parent after cancellation without activating the reservatio
   expect(calls).toBe(1);
   db.close();
 });
+
+test("a cancelled replacement reports its current version and only its retained parent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reservation-cancelled-version-"));
+  const path = join(dir, "state.sqlite");
+  let db = new Database(path);
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  const { PROVISION_SCHEMA, provisionReservationParent } =
+    await import("./reservation-provision.boundary.ts");
+  const { RESERVATION_SCHEMA, registerReservationSlot } =
+    await import("./reservation-store.ts");
+  db.exec(
+    PROPOSAL_SCHEMA +
+      CONFIRMATION_SCHEMA +
+      PROVISION_SCHEMA +
+      RESERVATION_SCHEMA,
+  );
+  registerReservationSlot(db, {
+    id: draft.proposal.slotId,
+    startsAt: Date.parse(draft.proposal.startsAt),
+    endsAt: Date.parse(draft.proposal.endsAt),
+    capacity: draft.proposal.slotLimit,
+  });
+  const first = proposalOperation(db, "propose", draft) as { revision: string };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      first.revision,
+      candidateFor(draft.proposal),
+      async (request) => ({ ...request, decision: "confirmed" }),
+    ),
+  ).toEqual({ status: "parent_pending" });
+  expect(
+    await provisionReservationParent(
+      db,
+      "r-1",
+      first.revision,
+      async (request) => ({ ...request, parent: "fixed-parent", idle: true }),
+    ),
+  ).toEqual({ status: "ready" });
+  const second = proposalOperation(db, "propose", {
+    ...draft,
+    operationId: "change-2",
+    expectedRevision: first.revision,
+  }) as { revision: string };
+  const third = proposalOperation(db, "propose", {
+    ...draft,
+    operationId: "change-3",
+    expectedRevision: second.revision,
+  }) as { revision: string };
+  expect(
+    proposalOperation(db, "cancel", {
+      operationId: "cancel-new",
+      reservationId: "r-1",
+      revision: third.revision,
+    }),
+  ).toMatchObject({ revision: third.revision, status: "cancelled" });
+  db.close();
+  db = new Database(path);
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    revision: third.revision,
+    status: "cancelled",
+    parentThreadId: "fixed-parent",
+    generation: null,
+  });
+  db.run(
+    "UPDATE reservation_proposal_operations SET request='{}' WHERE operationId='change-2'",
+  );
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    status: "unknown",
+    parentThreadId: null,
+    generation: null,
+  });
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("a confirmed refusal survives restart and only a new version can be confirmed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reservation-declined-"));
+  const path = join(dir, "state.sqlite");
+  let db = new Database(path);
+  const { PROPOSAL_SCHEMA, proposalOperation } =
+    await import("./reservation-proposals.ts");
+  const { CONFIRMATION_SCHEMA, confirmReservationProposal } =
+    await import("./reservation-confirmation.boundary.ts");
+  const { PROVISION_SCHEMA } =
+    await import("./reservation-provision.boundary.ts");
+  const { RESERVATION_SCHEMA } = await import("./reservation-store.ts");
+  const { prepareReservation } =
+    await import("./reservation-prepare.boundary.ts");
+  db.exec(
+    PROPOSAL_SCHEMA +
+      CONFIRMATION_SCHEMA +
+      PROVISION_SCHEMA +
+      RESERVATION_SCHEMA,
+  );
+  const first = proposalOperation(db, "propose", draft) as { revision: string };
+  expect(
+    await confirmReservationProposal(
+      db,
+      "r-1",
+      first.revision,
+      candidateFor(draft.proposal),
+      async (request) => ({ ...request, decision: "declined" }),
+    ),
+  ).toEqual({ status: "declined" });
+  db.close();
+  db = new Database(path);
+  expect(
+    proposalOperation(db, "status", { reservationId: "r-1" }),
+  ).toMatchObject({ status: "declined", revision: first.revision });
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    status: "declined",
+    revision: first.revision,
+  });
+  let calls = 0;
+  const host = {
+    candidate: async () => {
+      calls++;
+      return candidateFor(draft.proposal);
+    },
+    confirm: async () => {
+      calls++;
+      return null;
+    },
+    provision: async () => {
+      calls++;
+      return null;
+    },
+  };
+  expect(
+    await prepareReservation(
+      db,
+      { reservationId: "r-1", revision: first.revision },
+      host,
+    ),
+  ).toEqual({ status: "declined" });
+  expect(calls).toBe(0);
+  const second = proposalOperation(db, "propose", {
+    ...draft,
+    operationId: "change",
+    expectedRevision: first.revision,
+  }) as { revision: string; status: string };
+  expect(second.status).toBe("awaiting_confirmation");
+  expect(second.revision).not.toBe(first.revision);
+  expect(
+    proposalOperation(db, "status", { operationId: "op-1" }),
+  ).toMatchObject({ status: "unknown" });
+  expect(
+    proposalOperation(db, "cancel", {
+      operationId: "cancel",
+      reservationId: "r-1",
+      revision: second.revision,
+    }),
+  ).toMatchObject({ status: "cancelled" });
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});

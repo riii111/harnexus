@@ -606,6 +606,11 @@ versions have not been verified. The native window has been compiled, but its
 actual interaction and OS authentication have not been tested in this
 isolated workflow.
 
+A confirmed refusal returns `declined` from status, get and prepare for that
+version. It is distinct from an unanswered confirmation and cannot be
+confirmed again. A deliberate proposal change creates a new version; the
+declined version may also be cancelled.
+
 `reservation-notify` and `reservation-consume` are wired but return
 `unavailable`: reserved execution is statically disabled. It must stay
 disabled until a trusted execution profile enforces the restrictions for all

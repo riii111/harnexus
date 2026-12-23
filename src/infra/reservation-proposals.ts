@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
+import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
 import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
 import { reservationSchema } from "./reservation-permission.ts";
@@ -139,6 +140,70 @@ const tableExists = (db: Database, name: string) =>
     .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
     .get(name) !== null;
 
+const supersedesRevision = (
+  db: Database,
+  id: string,
+  latest: string,
+  previous: string,
+): boolean => {
+  const seen = new Set<string>();
+  let revision = latest;
+  while (revision !== previous && seen.size < 1000) {
+    if (seen.has(revision)) return false;
+    seen.add(revision);
+    const event = db
+      .query<{ request: string }, [string, string]>(
+        "SELECT request FROM reservation_proposal_operations WHERE id=? AND revision=? ORDER BY rowid LIMIT 1",
+      )
+      .get(id, revision);
+    const stored = db
+      .query<{ proposal: string }, [string, string]>(
+        "SELECT proposal FROM reservation_proposals WHERE id=? AND revision=?",
+      )
+      .get(id, revision);
+    if (!event || !stored) return false;
+    const value = parseJson(event.request).unwrapOr(null);
+    if (!isObject(value) || value.op !== "propose") return false;
+    const entry = propose.safeParse(value.data);
+    const proposal = proposalSchema.safeParse(
+      parseJson(stored.proposal).unwrapOr(null),
+    );
+    if (
+      !entry.success ||
+      !proposal.success ||
+      entry.data.reservationId !== id ||
+      !isDeepStrictEqual(entry.data.proposal, proposal.data) ||
+      entry.data.expectedRevision === null
+    )
+      return false;
+    revision = entry.data.expectedRevision;
+  }
+
+  return revision === previous;
+};
+
+const cancelledCurrentRevision = (
+  db: Database,
+  id: string,
+  revision: string,
+): boolean => {
+  const events = db
+    .query<{ request: string }, [string, string]>(
+      "SELECT request FROM reservation_proposal_operations WHERE id=? AND revision=?",
+    )
+    .all(id, revision);
+  return events.some(({ request }) => {
+    const value = parseJson(request).unwrapOr(null);
+    if (!isObject(value) || value.op !== "cancel") return false;
+    const entry = cancel.safeParse(value.data);
+    return (
+      entry.success &&
+      entry.data.reservationId === id &&
+      entry.data.revision === revision
+    );
+  });
+};
+
 const effectiveStatus = (db: Database, row: Row) => {
   if (tableExists(db, "reservation_records")) {
     const record = db
@@ -177,6 +242,23 @@ const effectiveStatus = (db: Database, row: Row) => {
   }
 
   if (
+    row.status === "awaiting_confirmation" &&
+    tableExists(db, "reservation_confirmations")
+  ) {
+    const confirmation = db
+      .query<{ proposal: string; outcome: string }, [string, string]>(
+        "SELECT proposal,outcome FROM reservation_confirmations WHERE id=? AND revision=?",
+      )
+      .get(row.id, row.revision);
+    if (confirmation) {
+      if (confirmation.proposal !== row.proposal) return "unknown";
+      if (confirmation.outcome === "declined") return "declined";
+      if (confirmation.outcome === "expired") return "expired";
+      return "unknown";
+    }
+  }
+
+  if (
     (row.status === "awaiting_confirmation" ||
       row.status === "parent_pending" ||
       row.status === "ready") &&
@@ -185,16 +267,6 @@ const effectiveStatus = (db: Database, row: Row) => {
     ) <= Date.now()
   )
     return "expired";
-  if (
-    row.status === "awaiting_confirmation" &&
-    tableExists(db, "reservation_confirmations") &&
-    db
-      .query(
-        "SELECT 1 FROM reservation_confirmations WHERE id=? AND revision=? AND outcome='pending'",
-      )
-      .get(row.id, row.revision)
-  )
-    return "unknown";
   if (
     (row.status === "parent_pending" || row.status === "cancelled") &&
     tableExists(db, "reservation_provision_attempts") &&
@@ -249,7 +321,21 @@ export const proposalOperation = (
       record.data.taskId === p.data.taskId &&
       record.data.revision !== row.revision &&
       record.data.state.kind === "pending" &&
-      ["awaiting_confirmation", "parent_pending"].includes(row.status)
+      ["awaiting_confirmation", "parent_pending"].includes(row.status) &&
+      supersedesRevision(db, row.id, row.revision, record.data.revision)
+    )
+      return { ...response, parentThreadId: stored.parent };
+    if (
+      record.success &&
+      record.data.id === row.id &&
+      record.data.parent === stored.parent &&
+      record.data.taskId === p.data.taskId &&
+      record.data.revision !== row.revision &&
+      record.data.state.kind === "cancelled" &&
+      record.data.state.generation === null &&
+      row.status === "cancelled" &&
+      cancelledCurrentRevision(db, row.id, row.revision) &&
+      supersedesRevision(db, row.id, row.revision, record.data.revision)
     )
       return { ...response, parentThreadId: stored.parent };
     if (
