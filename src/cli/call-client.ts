@@ -82,48 +82,14 @@ export const reviewCapabilities = async (
   };
 };
 
-export const deskCapabilities = async (
-  env: Record<string, string | undefined>,
-): Promise<{ deskProtocol: 0 | 1 } | ClientAnswer> => {
-  const socket = loadCallerSocket(env);
-  if (socket.isErr())
-    return { outcome: "invalid", message: socket.error.message };
-  if (socket.value === null)
-    return { outcome: "not_sent", message: "the call socket is off" };
-  const query = await requestLine(
-    socket.value,
-    JSON.stringify({ version: PROTOCOL_VERSION, query: "capabilities" }),
-    QUERY_TIMEOUT_MS,
-  );
-  if (query.isErr())
-    return { outcome: "not_sent", message: "bridge capability query failed" };
-  const offered = parseJson(query.value).unwrapOr(null);
-  if (
-    !isObject(offered) ||
-    offered.version !== PROTOCOL_VERSION ||
-    offered.outcome !== "done" ||
-    !Array.isArray(offered.operations) ||
-    (offered.deskProtocol !== undefined &&
-      offered.deskProtocol !== 0 &&
-      offered.deskProtocol !== 1)
-  )
-    return {
-      outcome: "unknown",
-      message: "bridge capability response is not understood",
-    };
-  return {
-    deskProtocol:
-      offered.deskProtocol === 1 && offered.operations.includes("autonomy_desk")
-        ? 1
-        : 0,
-  };
-};
-
 // Asks the bridge for protocol 1 and sends the call only once the bridge has said it offers the tool, so an older bridge never receives it.
 export const callV1 = async (
   env: Record<string, string | undefined>,
   call: { threadId: string; tool: string; arguments: Record<string, unknown> },
 ): Promise<ClientAnswer> => {
+  // Older bridges may still advertise this operation to generic callers.
+  if (call.tool === "autonomy_desk")
+    return { outcome: "unsupported", message: "unsupported operation" };
   const socket = loadCallerSocket(env);
   if (socket.isErr())
     return { outcome: "invalid", message: socket.error.message };
@@ -165,20 +131,11 @@ export const callV1 = async (
       message: `the bridge does not offer ${call.tool}`,
     };
 
-  if (call.tool === "autonomy_desk" && offered.deskProtocol !== 1)
-    return {
-      outcome: "unsupported",
-      message: "the bridge does not offer Desk protocol 1",
-    };
-
   const answer = await requestLine(
     path,
     JSON.stringify({
       version: PROTOCOL_VERSION,
       ...call,
-      ...(call.tool === "autonomy_desk" && {
-        arguments: { ...call.arguments, deskProtocol: 1 },
-      }),
     }),
     ANSWER_TIMEOUT_MS,
   );
