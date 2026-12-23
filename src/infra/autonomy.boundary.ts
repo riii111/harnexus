@@ -14,6 +14,8 @@ import { dirname } from "node:path";
 
 import { z } from "zod";
 
+import { isObject } from "../lib/object.ts";
+
 const id = z.string().trim().min(1).max(256);
 const config = z.strictObject({
   purpose: z.string().trim().min(1).max(4096),
@@ -58,7 +60,7 @@ const reportWrite = reportList.extend({
     .min(0)
     .max(Number.MAX_SAFE_INTEGER - 1),
   workerThreadId: id.nullable(),
-  payload: z.record(z.string(), z.unknown()),
+  payload: z.custom<Record<string, unknown>>(isObject),
 });
 const delivery = z.strictObject({
   threadId: id,

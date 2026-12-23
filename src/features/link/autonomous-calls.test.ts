@@ -773,6 +773,28 @@ describe("autonomous work reports", () => {
     ).toBe(1);
   });
 
+  test("preserves special JSON keys and refuses a changed retry", async () => {
+    const generation = await activate();
+    const raw = (value: number) =>
+      `{"parentThreadId":"parent","generation":"${generation}","taskId":"special","eventId":"special-write","expectedRevision":0,"workerThreadId":null,"payload":{"__proto__":${value},"nested":{"__proto__":3}}}`;
+    const write = async (value: number) =>
+      runHarnexus(["autonomy", "report-write"], {
+        env: { HARNEXUS_STATE_PATH: path, CODEX_THREAD_ID: parent },
+        cwd: dir,
+        readStdin: async () => raw(value),
+      });
+    const first = await write(1);
+    expect(first.code).toBe(0);
+    expect((await write(1)).stdout).toBe(first.stdout);
+    expect((await write(2)).code).not.toBe(0);
+    const records = (
+      await cli(parent, "report-list", { parentThreadId: parent, generation })
+    ).body.records;
+    expect(JSON.stringify(records[0].parentPayload)).toBe(
+      '{"__proto__":1,"nested":{"__proto__":3}}',
+    );
+  });
+
   test("serializes competing processes and stop with report writes", async () => {
     const generation = await activate();
     const input = {
