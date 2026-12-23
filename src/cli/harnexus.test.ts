@@ -70,6 +70,36 @@ test("feedback includes messages from both sides of log rotation", async () => {
 describe("harnexus autonomy", () => {
   test.each([
     {
+      name: "updated bridge",
+      protocol: 1,
+      operations: ["autonomy_desk"],
+      expected: 1,
+    },
+    {
+      name: "older bridge",
+      protocol: undefined,
+      operations: ["autonomy_desk"],
+      expected: 0,
+    },
+    { name: "missing operation", protocol: 1, operations: [], expected: 0 },
+  ])(
+    "queries Desk capabilities from $name",
+    async ({ protocol, operations, expected }) => {
+      await fakeBridge(() =>
+        JSON.stringify({
+          version: 1,
+          outcome: "done",
+          operations,
+          ...(protocol === undefined ? {} : { deskProtocol: protocol }),
+        }),
+      );
+      const run = await harnexus(["autonomy", "desk-capabilities"]);
+      expect(JSON.parse(run.stdout)).toEqual({ deskProtocol: expected });
+      expect(run.code).toBe(0);
+    },
+  );
+  test.each([
+    {
       name: "supported",
       response: {
         version: 1,

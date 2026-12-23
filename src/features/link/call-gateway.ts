@@ -148,7 +148,9 @@ export const createCallGateway = ({
         version: PROTOCOL_VERSION,
         outcome: "done",
         operations: autonomyStatePath === undefined ? BASE_V1 : TOOLS_V1,
-        ...(autonomyStatePath === undefined ? {} : { reviewProtocol: 1 }),
+        ...(autonomyStatePath === undefined
+          ? {}
+          : { reviewProtocol: 1, deskProtocol: 1 }),
       };
     const call = CALL_V1.safeParse(value);
     if (!call.success)

@@ -1,11 +1,17 @@
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
-import { callV1, EXIT, exitOf, reviewCapabilities } from "./call-client.ts";
+import {
+  callV1,
+  deskCapabilities,
+  EXIT,
+  exitOf,
+  reviewCapabilities,
+} from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status|desk-register|desk-send|desk-status < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -42,13 +48,28 @@ export const runAutonomy = async (
       "delegate",
       "review-register",
       "review-status",
+      "report-write",
+      "report-list",
+      "report-capabilities",
       "review-capabilities",
       "desk-register",
       "desk-send",
       "desk-status",
+      "desk-get",
+      "desk-capabilities",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
+
+  if (op === "report-capabilities")
+    return { code: EXIT.done, stdout: '{"reportProtocol":1}\n', stderr: "" };
+
+  if (op === "desk-capabilities") {
+    const answer = await deskCapabilities(deps.env);
+    return "deskProtocol" in answer
+      ? { code: EXIT.done, stdout: JSON.stringify(answer) + "\n", stderr: "" }
+      : failed(answer.outcome, answer.message ?? "capability query failed");
+  }
 
   if (op === "review-capabilities") {
     const answer = await reviewCapabilities(deps.env);
@@ -68,7 +89,11 @@ export const runAutonomy = async (
   const thread =
     target ??
     caller ??
-    ((op === "review-status" || op === "desk-status" || op === "desk-send") &&
+    ((op === "review-status" ||
+      op === "report-list" ||
+      op === "desk-status" ||
+      op === "desk-send" ||
+      op === "desk-get") &&
     typeof input.parentThreadId === "string"
       ? input.parentThreadId
       : "");

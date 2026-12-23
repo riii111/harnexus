@@ -147,6 +147,7 @@ thread with `harnexus autonomy desk-register` and one JSON object on stdin:
   "taskId": "research",
   "workerThreadId": "parent-or-confirmed-direct-child",
   "revision": "snapshot-1",
+  "reportRevision": 1,
   "expiresAt": "2099-01-02T00:00:00Z",
   "questions": [
     {
@@ -159,7 +160,11 @@ thread with `harnexus autonomy desk-register` and one JSON object on stdin:
 }
 ```
 
-The parent issues the question and its choices within the existing grant.
+The parent registers the question and its choices within the existing grant.
+The host checks the task assignment and `reportRevision` against the saved work
+report. For an assigned task the questions come from the worker's report; for a
+parent-only task they come from the parent's `selfReport`. Only questions for
+`person` with matching text and option texts in the same order are accepted.
 Question IDs are unique within a task and cannot be reused for another answer;
 use a new ID for a new question. Register a new revision before displaying a
 changed snapshot, including changes to the worker, choices, expiry, or other
@@ -198,6 +203,15 @@ outcome by exact ID, including after stop or restart. `not_recorded` means no
 receipt was found. Retry only a confirmed `not_sent`, with the same complete
 input; reconcile `pending` or `unknown` without resending. A `done` outcome is
 the existing tool acknowledgement, not proof of a completed parent turn.
+
+`harnexus autonomy desk-get` accepts `{parentThreadId,generation,taskId}` and
+returns the current registered snapshot with each question's `consumed` flag.
+It returns `unregistered`, `stale`, `stopped` or `expired` as a status when the
+snapshot is unavailable for use. An unavailable store is an error. A report
+update invalidates the registration but preserves consumed questions.
+`harnexus autonomy desk-capabilities` queries the running bridge and returns
+`{"deskProtocol":1}` only when it supports this contract. An unavailable or
+unrecognized response must not enable registration or delivery.
 
 The registration and call socket retain the existing same-host, same-user
 trust boundary: thread IDs are not credentials against another process running
@@ -280,6 +294,60 @@ against code already running as that OS user**, and it does not authenticate an
 external observer claiming to be a thread. An observer that cannot read fresh
 status and use a bound same-host source must not wake the thread or substitute
 a guessed ID.
+
+## Work reports
+
+`harnexus autonomy report-capabilities` needs no arguments, stdin or running
+bridge and returns `{"reportProtocol":1}` when the local CLI provides this
+storage interface. It does not indicate bridge review support or whether the
+store is currently accessible. An error is not a capability result.
+The known older CLI at `c912ddf888d7de2759758d0aa408b15aba1fd56e` rejects
+this command with exit 5 and an `invalid` JSON response whose `message` is
+exactly that version's `AUTONOMY_USAGE`. Clients may recognize that exact
+response as unsupported; other failures or malformed responses are errors.
+
+`harnexus autonomy report-write` accepts one JSON object on stdin:
+
+```json
+{
+  "parentThreadId": "parent",
+  "generation": "generation",
+  "taskId": "task",
+  "eventId": "write-1",
+  "expectedRevision": 0,
+  "workerThreadId": "worker",
+  "payload": { "goal": "draft" }
+}
+```
+
+The caller comes from `CODEX_THREAD_ID`, never from the JSON. The parent alone
+creates a task and assigns either null for parent-only work or a child whose
+direct delegation by that parent has succeeded. Assignment is fixed. The
+parent and assigned worker can update their respective payloads; a worker cannot
+overwrite the parent's payload. Each payload is a JSON object of at most 64000
+UTF-8 bytes in canonical JSON. The host stores the content without treating it
+as authority or a verified result.
+
+The first `expectedRevision` is 0; each accepted write increments it and returns
+`{revision,updatedAt}`, with an RFC3339 UTC timestamp. Use a new event ID for
+each operation. Retrying the same ID, caller and content on the active grant
+returns the original result without changing the report; conflicting reuse is
+rejected. A stale revision is rejected. Stop, expiry and generation replacement
+block writes, including retries. The check and the save share the stop
+transaction boundary.
+
+A new event with unchanged content still increments the revision but keeps the
+record's current `updatedAt`. Object key order does not change the content.
+A change to either author's payload updates the timestamp; an unchanged write
+after the other author's change keeps that newer timestamp.
+
+`harnexus autonomy report-list` accepts `{parentThreadId,generation}` and
+returns `{records:[{taskId,workerThreadId,revision,updatedAt,parentPayload,workerPayload}]}`
+ordered by task ID. Missing payloads are null. Like `autonomy list`, this local
+read does not require a caller or bridge. An exact generation remains readable
+after stop or restart and never includes another generation's records. These
+commands use the existing same-user trust boundary: a thread ID in the
+environment is not a credential against code running as the same OS user.
 
 ## Observer inbox
 

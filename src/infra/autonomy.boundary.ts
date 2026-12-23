@@ -14,6 +14,8 @@ import { dirname } from "node:path";
 
 import { z } from "zod";
 
+import { isObject } from "../lib/object.ts";
+
 const id = z.string().trim().min(1).max(256);
 const config = z.strictObject({
   purpose: z.string().trim().min(1).max(4096),
@@ -47,6 +49,18 @@ const reviewRegistration = reviewKey.extend({
   base: sha,
   head: sha,
   requestEventId: id,
+});
+const reportList = z.strictObject({ parentThreadId: id, generation: id });
+const reportWrite = reportList.extend({
+  taskId: id,
+  eventId: id,
+  expectedRevision: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER - 1),
+  workerThreadId: id.nullable(),
+  payload: z.custom<Record<string, unknown>>(isObject),
 });
 const delivery = z.strictObject({
   threadId: id,
@@ -90,6 +104,7 @@ const deskSnapshot = z.strictObject({
   taskId: id,
   workerThreadId: id,
   revision: id,
+  reportRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   expiresAt: z.iso.datetime(),
   questions: z
     .array(deskQuestion)
@@ -209,6 +224,16 @@ CREATE TABLE IF NOT EXISTS desk_revisions (
  revision TEXT NOT NULL, snapshot TEXT NOT NULL,
  PRIMARY KEY(parent,generation,taskId,revision)
 );
+CREATE TABLE IF NOT EXISTS work_reports (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, taskId TEXT NOT NULL, worker TEXT,
+ revision INTEGER NOT NULL, updatedAt TEXT NOT NULL, parentPayload TEXT, workerPayload TEXT,
+ PRIMARY KEY(parent, generation, taskId)
+);
+CREATE TABLE IF NOT EXISTS work_report_events (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ caller TEXT NOT NULL, digest TEXT NOT NULL, revision INTEGER NOT NULL, updatedAt TEXT NOT NULL,
+ PRIMARY KEY(parent, generation, eventId)
+);
 CREATE TABLE IF NOT EXISTS pending_auto_reads (
  threadId TEXT PRIMARY KEY, latest TEXT NOT NULL, turns TEXT NOT NULL,
  initialRevision TEXT
@@ -304,9 +329,12 @@ export const lifecycle = (
 
     if (op === "review-register" || op === "review-status")
       return reviewOperation(db, op, threadId, data);
+    if (op === "report-write" || op === "report-list")
+      return reportOperation(db, op, threadId, data);
 
     if (op === "desk-register") return registerDesk(db, threadId, data);
     if (op === "desk-status") return deskStatus(db, data);
+    if (op === "desk-get") return deskGet(db, data);
 
     if (op === "status") return { value: status() };
     if (op === "history") {
@@ -602,6 +630,107 @@ const delegatedBy = (
   `)
     .get(parent, generation, child, caller) !== null;
 
+const deskReportMatches = (
+  db: Database,
+  parent: string,
+  snapshot: z.infer<typeof deskSnapshot>,
+) => {
+  const report = db
+    .query<
+      {
+        worker: string | null;
+        revision: number;
+        parentPayload: string | null;
+        workerPayload: string | null;
+      },
+      [string, string, string]
+    >(
+      "SELECT worker,revision,parentPayload,workerPayload FROM work_reports WHERE parent=? AND generation=? AND taskId=?",
+    )
+    .get(parent, snapshot.generation, snapshot.taskId);
+  if (
+    !report ||
+    report.revision !== snapshot.reportRevision ||
+    (report.worker ?? parent) !== snapshot.workerThreadId ||
+    report.parentPayload === null
+  )
+    return false;
+  const payload: unknown = JSON.parse(
+    report.worker === null
+      ? report.parentPayload
+      : (report.workerPayload ?? "null"),
+  );
+  if (!isObject(payload)) return false;
+  const source =
+    report.worker === null && isObject(payload.selfReport)
+      ? payload.selfReport
+      : payload;
+  if (!Array.isArray(source.questions)) return snapshot.questions.length === 0;
+  const questions: unknown[] = source.questions;
+  return snapshot.questions.every((question) => {
+    const matches = questions.filter(
+      (item: unknown) => isObject(item) && item.id === question.id,
+    );
+    if (matches.length !== 1) return false;
+    const item = matches[0];
+    if (
+      !isObject(item) ||
+      item.recipient !== "person" ||
+      item.text !== question.text ||
+      !Array.isArray(item.options)
+    )
+      return false;
+    const options = item.options.map((option: unknown) =>
+      isObject(option) ? option.text : null,
+    );
+    return JSON.stringify(options) === JSON.stringify(question.options);
+  });
+};
+
+const deskGet = (db: Database, data: unknown): Answer<unknown> => {
+  const parsed = z
+    .strictObject({ parentThreadId: id, generation: id, taskId: id })
+    .safeParse(data);
+  if (!parsed.success) return invalid("invalid Desk lookup");
+  const { parentThreadId: parent, generation, taskId } = parsed.data;
+  const grant = registration(db, parent);
+  if (grant?.generation !== generation) return { value: { status: "stale" } };
+  if (!grant.active) return { value: { status: "stopped" } };
+  const current = db
+    .query<{ snapshot: string }, [string, string, string]>(
+      "SELECT snapshot FROM desk_tasks WHERE parent=? AND generation=? AND taskId=?",
+    )
+    .get(parent, generation, taskId);
+  if (!current) return { value: { status: "unregistered" } };
+  const snapshot = deskSnapshot.safeParse(JSON.parse(current.snapshot));
+  if (!snapshot.success || !deskReportMatches(db, parent, snapshot.data))
+    return { value: { status: "stale" } };
+  if (
+    Date.parse(snapshot.data.expiresAt) <= Date.now() ||
+    snapshot.data.questions.some(
+      (question) => Date.parse(question.expiresAt) <= Date.now(),
+    )
+  )
+    return { value: { status: "expired" } };
+  const questions = snapshot.data.questions.map((question) => ({
+    ...question,
+    consumed:
+      db
+        .query(
+          "SELECT 1 FROM desk_events WHERE parent=? AND generation=? AND taskId=? AND questionId=?",
+        )
+        .get(parent, generation, taskId, question.id) !== null,
+  }));
+  return {
+    value: {
+      status: "registered",
+      parentThreadId: parent,
+      ...snapshot.data,
+      questions,
+    },
+  };
+};
+
 const registerDesk = (
   db: Database,
   parent: string,
@@ -613,6 +742,8 @@ const registerDesk = (
   const { generation, taskId, workerThreadId, revision } = snapshot;
   if (!isActiveGrant(db, [parent, generation, ""]))
     return rejected("inactive or stale generation");
+  if (!deskReportMatches(db, parent, snapshot))
+    return rejected("report revision, assignment or parent questions differ");
   if (workerThreadId !== parent) {
     const delegated = db
       .query<{ outcome: string }, [string, string, string]>(`
@@ -724,6 +855,8 @@ const admitDesk = (statePath: string, data: unknown): Answer<Admission> => {
     )
       return rejected("task, worker or displayed revision changed");
     const snapshot = deskSnapshot.parse(JSON.parse(current.snapshot));
+    if (!deskReportMatches(db, parent, snapshot))
+      return rejected("report changed");
     if (Date.parse(snapshot.expiresAt) <= Date.now())
       return rejected("task snapshot expired");
     const question =
@@ -819,6 +952,153 @@ const admitDesk = (statePath: string, data: unknown): Answer<Admission> => {
       },
     };
   });
+};
+
+type WorkReport = {
+  taskId: string;
+  worker: string | null;
+  revision: number;
+  updatedAt: string;
+  parentPayload: string | null;
+  workerPayload: string | null;
+};
+
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object")
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(",")}}`;
+  return JSON.stringify(value);
+};
+
+const reportOperation = (
+  db: Database,
+  op: string,
+  caller: string,
+  data: unknown,
+): Answer<unknown> => {
+  if (op === "report-list") {
+    const parsed = reportList.safeParse(data);
+    if (!parsed.success) return invalid("invalid report lookup");
+    const { parentThreadId, generation } = parsed.data;
+    const records = db
+      .query<WorkReport, [string, string]>(
+        "SELECT taskId,worker,revision,updatedAt,parentPayload,workerPayload FROM work_reports WHERE parent=? AND generation=? ORDER BY taskId",
+      )
+      .all(parentThreadId, generation)
+      .map(({ worker, parentPayload, workerPayload, ...record }) => ({
+        ...record,
+        workerThreadId: worker,
+        parentPayload:
+          parentPayload === null
+            ? null
+            : (JSON.parse(parentPayload) as unknown),
+        workerPayload:
+          workerPayload === null
+            ? null
+            : (JSON.parse(workerPayload) as unknown),
+      }));
+    return { value: { records } };
+  }
+
+  const parsed = reportWrite.safeParse(data);
+  if (!parsed.success) return invalid("invalid report write");
+  const input = parsed.data;
+  const {
+    parentThreadId: parent,
+    generation,
+    taskId,
+    eventId,
+    workerThreadId,
+    expectedRevision,
+    payload,
+  } = input;
+  const payloadJson = canonicalJson(payload);
+  if (Buffer.byteLength(payloadJson, "utf8") > 64000)
+    return invalid("report payload exceeds 64000 bytes");
+  if (!isActiveGrant(db, [parent, generation, eventId]))
+    return rejected("inactive or stale generation");
+
+  const digest = createHash("sha256")
+    .update(canonicalJson(input))
+    .digest("hex");
+  const previous = db
+    .query<
+      { caller: string; digest: string; revision: number; updatedAt: string },
+      DeliveryKey
+    >(
+      "SELECT caller,digest,revision,updatedAt FROM work_report_events WHERE parent=? AND generation=? AND eventId=?",
+    )
+    .get(parent, generation, eventId);
+  if (previous) {
+    if (previous.caller !== caller || previous.digest !== digest)
+      return rejected("report event ID already used with different details");
+    return {
+      value: { revision: previous.revision, updatedAt: previous.updatedAt },
+    };
+  }
+
+  const current = db
+    .query<WorkReport, [string, string, string]>(
+      "SELECT taskId,worker,revision,updatedAt,parentPayload,workerPayload FROM work_reports WHERE parent=? AND generation=? AND taskId=?",
+    )
+    .get(parent, generation, taskId);
+  if (caller !== parent && (!current || caller !== current.worker))
+    return rejected("only the parent or assigned worker may write this report");
+  if (current && current.worker !== workerThreadId)
+    return rejected("changing the assigned worker is not supported");
+  if (!current && workerThreadId !== null) {
+    const delegated = db
+      .query<{ found: number }, [string, string, string, string]>(`
+      SELECT 1 AS found FROM delegate_handoffs h
+      JOIN deliveries d USING (parent,generation,eventId)
+      JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
+      WHERE h.parent=? AND h.generation=? AND h.child=? AND d.caller=?
+      AND d.kind='delegate' AND d.outcome IN ('done','recovered') AND s.child=1
+    `)
+      .get(parent, generation, workerThreadId, parent);
+    if (!delegated)
+      return rejected("worker is not directly delegated by this parent");
+  }
+
+  if ((current?.revision ?? 0) !== expectedRevision)
+    return rejected("report revision changed");
+
+  const revision = expectedRevision + 1;
+  const previousPayload =
+    caller === parent ? current?.parentPayload : current?.workerPayload;
+  const updatedAt =
+    current && previousPayload === payloadJson
+      ? current.updatedAt
+      : new Date().toISOString();
+  db.run(
+    `INSERT INTO work_reports VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(parent,generation,taskId) DO UPDATE SET
+    revision=excluded.revision,updatedAt=excluded.updatedAt,
+    parentPayload=excluded.parentPayload,workerPayload=excluded.workerPayload`,
+    [
+      parent,
+      generation,
+      taskId,
+      workerThreadId,
+      revision,
+      updatedAt,
+      caller === parent ? payloadJson : (current?.parentPayload ?? null),
+      caller === parent ? (current?.workerPayload ?? null) : payloadJson,
+    ],
+  );
+  db.run("INSERT INTO work_report_events VALUES (?,?,?,?,?,?,?)", [
+    parent,
+    generation,
+    eventId,
+    caller,
+    digest,
+    revision,
+    updatedAt,
+  ]);
+  return { value: { revision, updatedAt } };
 };
 
 type ReviewRequest = {
@@ -1353,6 +1633,14 @@ export const beginWrite = <T>(
         event.revision !== event.currentRevision
       )
         return rejected("Desk task changed before transport write");
+      if (
+        !deskReportMatches(
+          db,
+          admission.parentThreadId,
+          deskSnapshot.parse(JSON.parse(event.snapshot)),
+        )
+      )
+        return rejected("report changed before transport write");
       if (
         Date.parse(deskSnapshot.parse(JSON.parse(event.snapshot)).expiresAt) <=
         Date.now()
