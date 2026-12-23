@@ -15,6 +15,7 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
+import { PROPOSAL_SCHEMA, proposalOperation } from "./reservation-proposals.ts";
 import {
   manualConflictsWithReservation,
   RESERVATION_SCHEMA,
@@ -279,7 +280,7 @@ const withStore = <T>(
 
     db = new Database(path);
     db.exec("PRAGMA busy_timeout = 2000");
-    db.exec(SCHEMA + RESERVATION_SCHEMA);
+    db.exec(SCHEMA + RESERVATION_SCHEMA + PROPOSAL_SCHEMA);
 
     const store = db;
     return db
@@ -325,6 +326,18 @@ export const lifecycle = (
   data: unknown,
 ): Answer<unknown> =>
   withStore<unknown>(statePath, (db) => {
+    if (
+      op === "reservation-propose" ||
+      op === "reservation-cancel" ||
+      op === "reservation-status"
+    )
+      return {
+        value: proposalOperation(
+          db,
+          op.slice("reservation-".length) as "propose" | "cancel" | "status",
+          data,
+        ),
+      };
     if (op === "list") {
       const rows = db
         .query<Stored, []>(

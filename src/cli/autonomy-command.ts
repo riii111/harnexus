@@ -14,7 +14,7 @@ import {
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy reservation-propose|reservation-cancel|reservation-status < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -97,6 +97,9 @@ export const runAutonomy = async (
       "desk-status",
       "desk-get",
       "desk-capabilities",
+      "reservation-propose",
+      "reservation-cancel",
+      "reservation-status",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
@@ -137,7 +140,7 @@ export const runAutonomy = async (
     typeof input.parentThreadId === "string"
       ? input.parentThreadId
       : "");
-  if (op !== "list" && thread.trim() === "")
+  if (op !== "list" && !op.startsWith("reservation-") && thread.trim() === "")
     return failed("invalid", "missing CODEX_THREAD_ID or query target");
 
   if (op === "delegate" || op === "desk-send") {

@@ -17,7 +17,66 @@ import {
   findReservation,
   registerReservationSlot,
   settleReservationNotification,
+  suspendApprovedReservation,
 } from "./reservation-store.ts";
+
+test.each([
+  { name: "current", expired: false },
+  { name: "expired", expired: true },
+])(
+  "unconsumed $name reservation awaiting reconfirmation does not block manual starts",
+  ({ expired }) => {
+    const dir = mkdtempSync(join(tmpdir(), "reservation-pending-"));
+    try {
+      const path = join(dir, "state");
+      expect(lifecycle(path, "status", "parent", {})).toHaveProperty("value");
+      const db = new Database(path + ".autonomy.sqlite");
+      const now = Date.now();
+      const reservation = {
+        id: "r1",
+        revision: "v1",
+        parent: "parent",
+        taskId: "org/repo#7",
+        slotId: "slot",
+        grant: {
+          purpose: "research",
+          scope: "issue",
+          repositories: ["org/repo"],
+          issues: ["org/repo#7"],
+          operations: ["research"],
+        },
+        startsAt: now - 60_000,
+        endsAt: now + 60_000,
+        expiresAt: expired ? now - 1 : now + 60_000,
+        target: "research" as const,
+        state: { kind: "approved" as const },
+      };
+      expect(
+        approveReservation(db, reservation, ["gh:org/repo#7"], null),
+      ).toEqual({ ok: true });
+      const start = (thread: string, repositories: string[]) =>
+        lifecycle(path, "start", thread, {
+          purpose: "work",
+          scope: "manual",
+          repositories,
+          issues: ["org/repo#8"],
+        });
+      expect(start("ready", ["org/repo"])).toMatchObject({
+        value: { active: true },
+      });
+      expect(suspendApprovedReservation(db, "r1", "v1")).toEqual({ ok: true });
+      expect(start("pending-repo", ["org/repo"])).toMatchObject({
+        value: { active: true },
+      });
+      expect(start("pending-unspecified", [])).toMatchObject({
+        value: { active: true },
+      });
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("runs a simulated reservation through notification, parent registration, delegation, report and stop", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reservation-chain-"));
