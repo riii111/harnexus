@@ -1,11 +1,19 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  crewObservationReader,
+  registeredObservationReader,
   reservationObservations,
 } from "./reservation-observation.boundary.ts";
 
@@ -87,17 +95,36 @@ const setup = () => {
 test("the fixed reader exchanges identifiers with a real isolated executable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reservation-observation-"));
   try {
-    const file = join(dir, "crew");
+    expect(
+      await reservationObservations(registeredObservationReader(dir)).candidate(
+        "org/repo#7",
+        "morning",
+      ),
+    ).toBeNull();
+    const folder = join(dir, ".config", "harnexus", "adapters");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const file = join(folder, "reservation-observe");
     writeFileSync(
       file,
-      `#!/usr/bin/python3\nimport json,sys\nrequest=json.load(sys.stdin)\nassert sys.argv[1:] == ['reservation-observe']\nassert request == {'kind':'candidate','taskId':'org/repo#7','slotId':'morning'}\nprint(${JSON.stringify(JSON.stringify({ candidate }))})\n`,
+      `#!/usr/bin/python3\nimport json,sys\nrequest=json.load(sys.stdin)\nassert sys.argv[1:] == []\nassert request == {'kind':'candidate','taskId':'org/repo#7','slotId':'morning'}\nprint(${JSON.stringify(JSON.stringify({ candidate }))})\n`,
     );
     chmodSync(file, 0o700);
-    const observer = reservationObservations(crewObservationReader(file));
+    const observer = reservationObservations(registeredObservationReader(dir));
     expect(await observer.candidate("org/repo#7", "morning")).toEqual(
       candidate,
     );
     expect(await observer.candidate("other", "morning")).toBeNull();
+    chmodSync(file, 0o722);
+    expect(await observer.candidate("org/repo#7", "morning")).toBeNull();
+    chmodSync(file, 0o700);
+    chmodSync(folder, 0o722);
+    expect(await observer.candidate("org/repo#7", "morning")).toBeNull();
+    chmodSync(folder, 0o700);
+    const target = join(folder, "actual");
+    writeFileSync(target, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    unlinkSync(file);
+    symlinkSync(target, file);
+    expect(await observer.candidate("org/repo#7", "morning")).toBeNull();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

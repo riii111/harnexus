@@ -558,14 +558,29 @@ not wire the adapters into the production CLI.
 ### Reservation observations and operation decisions
 
 The host reads reservation candidates and preflight observations by invoking
-`~/.local/bin/harnexus-crew reservation-observe` with identifiers on standard
-input. The candidate response must match the requested task and slot. A
-preflight response must match the reservation ID, revision and the candidate
+the registered executable `~/.config/harnexus/adapters/reservation-observe`
+without arguments and with identifiers on standard input. The executable and
+its directories must be owned by the local user, cannot be writable by others,
+and cannot be symbolic links. A missing or invalid executable leaves the
+observation unavailable. The candidate response must match the requested task
+and slot. A preflight response must match the reservation ID, revision and the candidate
 saved at confirmation. Its observation time cannot be in the future, and its
 validity interval is at most 30 seconds and must still be open. The host also
 compares the saved proposal with the approved reservation and rechecks the
 reservation and time after the external read. Failed or malformed reads do not
 permit a start. This reader does not itself start a reservation.
+
+The candidate request is `{ "kind": "candidate", "taskId": "...",
+"slotId": "..." }`; its response is `{ "candidate": { ... } }`. A candidate
+contains `taskId`, `identities`, `repositories`, `issues`, `operations`,
+`slotId`, `startsAt`, `endsAt`, `slotLimit` and `continuationLimit`. The two
+times are RFC3339 strings with a time zone.
+
+The preflight request is `{ "kind": "preflight", "taskId": "...", "slotId":
+"...", "reservationId": "...", "revision": "..." }`. The response contains
+the same `candidate`, `reservationId` and `revision`, plus `clear`,
+`observedAt` and `validUntil`. The last two are Unix milliseconds. A conflict
+returns `clear: false`; an unavailable or incomplete observation exits nonzero.
 
 For isolated integration tests, `harnexus autonomy reservation-permission`
 accepts `{ "sourceThreadId": "...", "operation": "...", "repository":
@@ -589,7 +604,7 @@ existing manual path.
 
 On macOS, `reservation-prepare` takes `{ "reservationId": "...", "revision":
 "..." }` and asks the running bridge to prepare that saved version. The bridge
-reads the candidate from Crew, checks it against the proposal, and presents the
+reads the candidate from the registered adapter, checks it against the proposal, and presents the
 saved conditions in a dedicated window. Confirming the window invokes macOS
 owner authentication; the browser and command input cannot supply a decision.
 After confirmation the bridge starts a non-ephemeral app-server thread without

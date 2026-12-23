@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
+import { lstatSync } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
@@ -36,12 +37,43 @@ type Request =
     };
 type Read = (input: Request) => Promise<unknown>;
 
-// The caller supplies identifiers only; the executable and its inputs are owned by the host.
-export const crewObservationReader =
-  (executable: string): Read =>
+export const registeredObservationReader =
+  (home: string): Read =>
   (input) =>
     new Promise((resolve) => {
-      const child = spawn(executable, ["reservation-observe"], {
+      const base = join(home, ".config", "harnexus", "adapters");
+      const executable = join(base, "reservation-observe");
+      const uid = process.getuid?.();
+      try {
+        if (uid === undefined || !isAbsolute(home)) return resolve(null);
+        for (const path of [
+          home,
+          join(home, ".config"),
+          join(home, ".config", "harnexus"),
+          base,
+        ]) {
+          const stat = lstatSync(path);
+          if (
+            !stat.isDirectory() ||
+            stat.uid !== uid ||
+            (stat.mode & 0o022) !== 0
+          )
+            return resolve(null);
+        }
+
+        const stat = lstatSync(executable);
+        if (
+          !stat.isFile() ||
+          stat.uid !== uid ||
+          (stat.mode & 0o022) !== 0 ||
+          (stat.mode & 0o100) === 0
+        )
+          return resolve(null);
+      } catch {
+        return resolve(null);
+      }
+
+      const child = spawn(executable, [], {
         stdio: ["pipe", "pipe", "ignore"],
       });
       const chunks: Buffer[] = [];
@@ -85,9 +117,7 @@ export const crewObservationReader =
     });
 
 export const reservationObservations = (
-  read: Read = crewObservationReader(
-    join(userInfo().homedir, ".local", "bin", "harnexus-crew"),
-  ),
+  read: Read = registeredObservationReader(userInfo().homedir),
   clock: () => number = Date.now,
 ) => ({
   candidate: async (taskId: string, slotId: string) => {
