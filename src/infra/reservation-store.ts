@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS reservation_slots (
  id TEXT PRIMARY KEY, startsAt INTEGER NOT NULL, endsAt INTEGER NOT NULL,
  capacity INTEGER NOT NULL, used INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reservation_notifications (
+ id TEXT NOT NULL, revision TEXT NOT NULL, outcome TEXT NOT NULL,
+ PRIMARY KEY(id, revision)
+);
 `;
 
 type Decision = { ok: true } | { ok: false; reason: string };
@@ -109,6 +113,63 @@ export const reserveManualIdentities = (
   if (!parent.trim() || keys === null) return refuse("invalid_identity");
   return db.transaction(() => claim(db, `manual:${parent}`, keys)).immediate();
 };
+
+export const admitReservationNotification = (
+  db: Database,
+  id: string,
+  revision: string,
+): Decision =>
+  db
+    .transaction(() => {
+      const reservation = read(db, id);
+      if (reservation === null) return refuse("not_found");
+      if (reservation.revision !== revision) return refuse("revision_changed");
+      if (reservation.state.kind !== "approved") return refuse("not_approved");
+      if (
+        db
+          .query(
+            "SELECT 1 FROM reservation_notifications WHERE id=? AND revision=?",
+          )
+          .get(id, revision)
+      )
+        return refuse("already_admitted");
+      db.run("INSERT INTO reservation_notifications VALUES (?,?,?)", [
+        id,
+        revision,
+        "pending",
+      ]);
+      return { ok: true } as const;
+    })
+    .immediate();
+
+export const settleReservationNotification = (
+  db: Database,
+  id: string,
+  revision: string,
+  outcome: "done" | "unknown" | "not_sent",
+): Decision =>
+  db
+    .transaction(() => {
+      const changed = db.run(
+        "UPDATE reservation_notifications SET outcome=? WHERE id=? AND revision=? AND outcome='pending'",
+        [outcome, id, revision],
+      );
+      return changed.changes === 1
+        ? ({ ok: true } as const)
+        : refuse("not_pending");
+    })
+    .immediate();
+
+export const reservationNotificationStatus = (
+  db: Database,
+  id: string,
+  revision: string,
+) =>
+  db
+    .query<{ outcome: string }, [string, string]>(
+      "SELECT outcome FROM reservation_notifications WHERE id=? AND revision=?",
+    )
+    .get(id, revision);
 
 export const approveReservation = (
   db: Database,
@@ -262,3 +323,22 @@ export const cancelConsumedReservation = (
     .immediate();
 
 export const findReservation = read;
+
+export const stopReservedParent = (
+  db: Database,
+  parent: string,
+  generation: string,
+) => {
+  const row = db
+    .query<{ record: string }, [string]>(
+      "SELECT record FROM reservation_records WHERE parent=?",
+    )
+    .get(parent);
+  if (row === null) return;
+  const reservation = JSON.parse(row.record) as Reservation;
+  if (
+    reservation.state.kind === "consumed" &&
+    reservation.state.generation === generation
+  )
+    save(db, cancelReservation(reservation));
+};

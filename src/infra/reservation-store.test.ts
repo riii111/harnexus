@@ -5,11 +5,14 @@ import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
 import { type ConsumeCheck, type Reservation } from "./reservation-state.ts";
 import {
   approveReservation,
+  admitReservationNotification,
   cancelApprovedReservation,
   cancelConsumedReservation,
   consumeReservation,
   findReservation,
   registerReservationSlot,
+  reservationNotificationStatus,
+  settleReservationNotification,
   reserveManualIdentities,
   RESERVATION_SCHEMA,
 } from "./reservation-store.ts";
@@ -73,6 +76,32 @@ describe("reservation identity", () => {
 });
 
 describe("reservation store", () => {
+  test("keeps an uncertain notification for reconciliation without admitting it twice", () => {
+    const db = store();
+    expect(
+      approveReservation(db, reservation(), ["gh:org/repo#7"], null),
+    ).toEqual({ ok: true });
+    expect(admitReservationNotification(db, "r1", "v1")).toEqual({ ok: true });
+    expect(admitReservationNotification(db, "r1", "v1")).toEqual({
+      ok: false,
+      reason: "already_admitted",
+    });
+    expect(settleReservationNotification(db, "r1", "v1", "unknown")).toEqual({
+      ok: true,
+    });
+    expect(reservationNotificationStatus(db, "r1", "v1")).toEqual({
+      outcome: "unknown",
+    });
+    expect(admitReservationNotification(db, "r1", "v1")).toEqual({
+      ok: false,
+      reason: "already_admitted",
+    });
+    expect(settleReservationNotification(db, "r1", "v1", "done")).toEqual({
+      ok: false,
+      reason: "not_pending",
+    });
+    db.close();
+  });
   test("rejects operations that do not authorize the target", () => {
     const db = store();
     const original = reservation();
