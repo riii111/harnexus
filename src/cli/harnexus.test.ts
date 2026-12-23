@@ -68,6 +68,48 @@ test("feedback includes messages from both sides of log rotation", async () => {
 });
 
 describe("harnexus autonomy", () => {
+  test.each([
+    {
+      name: "supported",
+      response: {
+        version: 1,
+        outcome: "done",
+        operations: ["autonomy_event"],
+        reviewProtocol: 1,
+      },
+      protocol: 1,
+    },
+    {
+      name: "older bridge",
+      response: { version: 1, outcome: "done", operations: ["autonomy_event"] },
+      protocol: 0,
+    },
+  ])(
+    "detects review support from the $name",
+    async ({ response, protocol }) => {
+      const received = await fakeBridge(() => JSON.stringify(response));
+      const run = await harnexus(["autonomy", "review-capabilities"]);
+      expect(run.code).toBe(0);
+      expect(JSON.parse(run.stdout)).toEqual({ reviewProtocol: protocol });
+      expect(received).toEqual([{ version: 1, query: "capabilities" }]);
+    },
+  );
+
+  test.each([
+    { name: "unavailable socket", response: undefined },
+    { name: "unrecognized response", response: "{}" },
+    {
+      name: "unknown protocol",
+      response:
+        '{"version":1,"outcome":"done","operations":[],"reviewProtocol":2}',
+    },
+  ])("does not report unsupported for $name", async ({ response }) => {
+    if (response !== undefined) await fakeBridge(() => response);
+    const run = await harnexus(["autonomy", "review-capabilities"]);
+    expect(run.code).not.toBe(0);
+    expect(JSON.parse(run.stdout).reviewProtocol).toBeUndefined();
+  });
+
   test("forwards an event once without loading local state schemas", async () => {
     const preload = join(dir, "no-schemas.ts");
     await writeFile(

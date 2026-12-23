@@ -44,6 +44,41 @@ const CLOSED_HINT =
 const ANSWER_TIMEOUT_MS = 15 * 60_000;
 const QUERY_TIMEOUT_MS = 10_000;
 
+export const reviewCapabilities = async (
+  env: Record<string, string | undefined>,
+): Promise<{ reviewProtocol: 0 | 1 } | ClientAnswer> => {
+  const socket = loadCallerSocket(env);
+  if (socket.isErr())
+    return { outcome: "invalid", message: socket.error.message };
+  if (socket.value === null)
+    return { outcome: "not_sent", message: "the call socket is off" };
+  const query = await requestLine(
+    socket.value,
+    JSON.stringify({ version: PROTOCOL_VERSION, query: "capabilities" }),
+    QUERY_TIMEOUT_MS,
+  );
+  if (query.isErr())
+    return {
+      outcome: "not_sent",
+      message: `${socket.value}: ${query.error.code ?? query.error.message}`,
+    };
+  const offered = parseJson(query.value).unwrapOr(null);
+  if (
+    !isObject(offered) ||
+    offered.version !== PROTOCOL_VERSION ||
+    offered.outcome !== "done" ||
+    !Array.isArray(offered.operations) ||
+    (offered.reviewProtocol !== undefined &&
+      offered.reviewProtocol !== 0 &&
+      offered.reviewProtocol !== 1)
+  )
+    return {
+      outcome: "unknown",
+      message: "bridge capability response is not understood",
+    };
+  return { reviewProtocol: offered.reviewProtocol === 1 ? 1 : 0 };
+};
+
 // Asks the bridge for protocol 1 and sends the call only once the bridge has said it offers the tool, so an older bridge never receives it.
 export const callV1 = async (
   env: Record<string, string | undefined>,

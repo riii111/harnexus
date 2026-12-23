@@ -559,12 +559,13 @@ const wireFixture = () => {
     status = "completed",
   ) => gateway.turnChanged(method, { threadId, turn: { id, status } });
 
-  const capabilities = async () =>
+  const queryCapabilities = async () =>
     JSON.parse(
       await gateway.handle(
         JSON.stringify({ version: 1, query: "capabilities" }),
       ),
-    ).operations;
+    );
+  const capabilities = async () => (await queryCapabilities()).operations;
   const report = (caller: string, generation: string, eventId?: string) =>
     call(caller, "autonomy_event", event(generation, eventId));
   const revise = (proposal: object) =>
@@ -597,6 +598,7 @@ const wireFixture = () => {
     reject,
     finish,
     capabilities,
+    queryCapabilities,
     start,
     ack,
     firstTurn,
@@ -615,6 +617,12 @@ const appDelegation = (
 const tick = () => Promise.resolve();
 
 describe("autonomy recovery", () => {
+  test("an autonomy-enabled bridge advertises review protocol support", async () => {
+    const rig = wireFixture();
+    expect(await rig.queryCapabilities()).toMatchObject({ reviewProtocol: 1 });
+    rig.finish();
+  });
+
   test("a new round binds a continuation to its intended reviewer", async () => {
     const generation = await activate();
     const rig = wireFixture();
@@ -804,6 +812,13 @@ describe("autonomy recovery", () => {
       reviewerThreadId: reviewer,
       verdict: "lgtm",
     });
+    const callerless = await runHarnexus(["autonomy", "review-status"], {
+      env: { HARNEXUS_STATE_PATH: path },
+      cwd: dir,
+      readStdin: async () => JSON.stringify(key),
+    });
+    expect(callerless.code).toBe(0);
+    expect(JSON.parse(callerless.stdout).verdict).toBe("lgtm");
     await cli(parent, "stop", { generation });
     expect((await cli(worker, "review-status", key)).body.verdict).toBe("lgtm");
     expect(admit(path, "event", reviewer, report)).toMatchObject({

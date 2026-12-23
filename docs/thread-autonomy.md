@@ -58,10 +58,12 @@ calls.
 
 ### Structured review receipts
 
-`harnexus autonomy review-capabilities` returns `{"reviewProtocol":1}` when
-this interface is available. A caller may use the legacy review procedure only
-when the host explicitly lacks this capability; an unknown result is not a
-capability decision.
+`harnexus autonomy review-capabilities` queries the running bridge through its
+call socket and returns `{"reviewProtocol":1}` when this interface is
+available, or `{"reviewProtocol":0}` when a compatible older bridge explicitly
+lacks it. A caller may use the legacy review procedure only for the latter; an
+unreachable bridge or an unrecognized response is an error, not a capability
+decision.
 
 Before dispatching each new review round, the worker registers a JSON object on
 stdin with `harnexus autonomy review-register`:

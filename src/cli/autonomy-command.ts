@@ -1,7 +1,7 @@
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
-import { callV1, EXIT, exitOf } from "./call-client.ts";
+import { callV1, EXIT, exitOf, reviewCapabilities } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
@@ -47,20 +47,29 @@ export const runAutonomy = async (
   )
     return failed("invalid", AUTONOMY_USAGE);
 
-  if (op === "review-capabilities")
-    return { code: EXIT.done, stdout: '{"reviewProtocol":1}\n', stderr: "" };
+  if (op === "review-capabilities") {
+    const answer = await reviewCapabilities(deps.env);
+    return "reviewProtocol" in answer
+      ? { code: EXIT.done, stdout: JSON.stringify(answer) + "\n", stderr: "" }
+      : failed(answer.outcome, answer.message ?? "capability query failed");
+  }
 
-  const caller = deps.env.CODEX_THREAD_ID;
-  const thread = target ?? caller ?? "";
-  if (op !== "list" && thread.trim() === "")
-    return failed("invalid", "missing CODEX_THREAD_ID or query target");
-
+  const caller = deps.env.CODEX_THREAD_ID?.trim() || undefined;
   const input =
     lookup || op === "list"
       ? {}
       : parseJson(await deps.readStdin()).unwrapOr(null);
   if (!isObject(input))
     return failed("invalid", "expected one JSON object on stdin");
+
+  const thread =
+    target ??
+    caller ??
+    (op === "review-status" && typeof input.parentThreadId === "string"
+      ? input.parentThreadId
+      : "");
+  if (op !== "list" && thread.trim() === "")
+    return failed("invalid", "missing CODEX_THREAD_ID or query target");
 
   if (op === "event" || op === "continue" || op === "delegate") {
     const answer = await callV1(deps.env, {
