@@ -213,6 +213,28 @@ export const createCallGateway = ({
       };
     }
 
+    if (tool === "autonomy_desk") {
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+      return {
+        version: PROTOCOL_VERSION,
+        ...(await autonomousCall(
+          autonomyStatePath,
+          "desk",
+          threadId,
+          args,
+          async (action, input) =>
+            structured(
+              await answerFromApp(String(input.threadId), action, input),
+            ),
+        )),
+      };
+    }
+
     const answer =
       tool === "cloud_open"
         ? await openCloud(threadId, args)
@@ -560,6 +582,7 @@ export const TOOLS_V1 = [
   "autonomy_event",
   "autonomy_continue",
   "autonomy_delegate",
+  "autonomy_desk",
 ] as const;
 
 const ORDINARY_SEND = z.strictObject({

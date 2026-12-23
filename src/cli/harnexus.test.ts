@@ -153,6 +153,33 @@ describe("harnexus autonomy", () => {
       },
     ]);
   });
+
+  test("sends a Desk response only when the bridge advertises its operation", async () => {
+    const received = await fakeBridge((line) =>
+      JSON.stringify(
+        isQuery(line)
+          ? { version: 1, outcome: "done", operations: ["autonomy_desk"] }
+          : { version: 1, outcome: "done" },
+      ),
+    );
+    const input = {
+      parentThreadId: "parent",
+      generation: "g",
+      taskId: "t",
+      workerThreadId: "parent",
+      revision: "v",
+      eventId: "e",
+      response: { kind: "consultation", text: "context" },
+    };
+    const run = await harnexus(["autonomy", "desk-send"], {
+      stdin: JSON.stringify(input),
+    });
+    expect(run.code).toBe(0);
+    expect(received).toEqual([
+      { version: 1, query: "capabilities" },
+      { version: 1, threadId: CALLER, tool: "autonomy_desk", arguments: input },
+    ]);
+  });
 });
 
 describe("harnexus call", () => {

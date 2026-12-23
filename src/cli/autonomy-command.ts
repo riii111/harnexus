@@ -5,7 +5,7 @@ import { callV1, EXIT, exitOf, reviewCapabilities } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status|desk-register|desk-send|desk-status < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -43,6 +43,9 @@ export const runAutonomy = async (
       "review-register",
       "review-status",
       "review-capabilities",
+      "desk-register",
+      "desk-send",
+      "desk-status",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
@@ -65,16 +68,22 @@ export const runAutonomy = async (
   const thread =
     target ??
     caller ??
-    (op === "review-status" && typeof input.parentThreadId === "string"
+    ((op === "review-status" || op === "desk-status" || op === "desk-send") &&
+    typeof input.parentThreadId === "string"
       ? input.parentThreadId
       : "");
   if (op !== "list" && thread.trim() === "")
     return failed("invalid", "missing CODEX_THREAD_ID or query target");
 
-  if (op === "event" || op === "continue" || op === "delegate") {
+  if (
+    op === "event" ||
+    op === "continue" ||
+    op === "delegate" ||
+    op === "desk-send"
+  ) {
     const answer = await callV1(deps.env, {
       threadId: thread,
-      tool: "autonomy_" + op,
+      tool: op === "desk-send" ? "autonomy_desk" : "autonomy_" + op,
       arguments: input,
     });
     return {

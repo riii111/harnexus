@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -14,7 +21,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
-import { admit, settle } from "../../infra/autonomy.boundary.ts";
+import { admit, beginWrite, settle } from "../../infra/autonomy.boundary.ts";
 import { attachServerRequests } from "../../infra/codex/server-requests.ts";
 import { createMemoryCloudLinks } from "../../infra/testing/cloud-links.ts";
 import {
@@ -615,6 +622,236 @@ const appDelegation = (
   `<codex_delegation>\n  <source_thread_id>${caller}</source_thread_id>\n  <${tag}>${prompt ?? ""}</${tag}>\n</codex_delegation>`;
 
 const tick = () => Promise.resolve();
+
+describe("Desk responses", () => {
+  const snapshot = (generation: string, revision = "v1") => ({
+    generation,
+    taskId: "task",
+    workerThreadId: parent,
+    revision,
+    expiresAt: "2099-01-01T00:00:00Z",
+    questions: [
+      {
+        id: "method",
+        text: "Which method?",
+        options: ["A", "B"],
+        expiresAt: "2099-01-01T00:00:00Z",
+      },
+    ],
+  });
+  const answer = (generation: string, eventId = "answer-1") => ({
+    parentThreadId: parent,
+    generation,
+    taskId: "task",
+    workerThreadId: parent,
+    revision: "v1",
+    eventId,
+    response: { kind: "answer", questionId: "method", option: "A" },
+  });
+
+  test("delivers one registered answer only to its parent and keeps its receipt", async () => {
+    const generation = await activate();
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation))).code,
+    ).toBe(0);
+    const rig = wireFixture();
+    const request = answer(generation);
+    const sending = rig.call("arbitrary-caller", "autonomy_desk", request);
+    expect(rig.sent).toHaveLength(1);
+    expect(rig.sent[0]?.params).toMatchObject({
+      threadId: parent,
+      tool: "send_message_to_thread",
+      arguments: { threadId: parent },
+    });
+    expect(rig.sent[0]?.params.arguments.prompt).toContain(
+      "not owner authorization",
+    );
+    expect(
+      (
+        await rig.call("arbitrary-caller", "autonomy_desk", {
+          ...request,
+          eventId: "another",
+        })
+      ).outcome,
+    ).toBe("rejected");
+    rig.ack(0);
+    expect((await sending).outcome).toBe("done");
+    expect(
+      (await rig.call("arbitrary-caller", "autonomy_desk", request)).outcome,
+    ).toBe("rejected");
+    expect(
+      (
+        await cli(parent, "desk-status", {
+          parentThreadId: parent,
+          generation,
+          eventId: request.eventId,
+        })
+      ).body,
+    ).toMatchObject({ outcome: "done", questionId: "method" });
+    expect(rig.sent).toHaveLength(1);
+    rig.finish();
+  });
+
+  test("rejects unregistered, stale, expired and out-of-choice answers", async () => {
+    const generation = await activate();
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation))).code,
+    ).toBe(0);
+    const request = answer(generation);
+    const denied = [
+      { ...request, parentThreadId: "other" },
+      { ...request, generation: "old" },
+      { ...request, taskId: "other" },
+      { ...request, workerThreadId: "other" },
+      { ...request, revision: "old" },
+      {
+        ...request,
+        response: { kind: "answer", questionId: "other", option: "A" },
+      },
+      {
+        ...request,
+        response: { kind: "answer", questionId: "method", option: "C" },
+      },
+    ];
+    for (const input of denied)
+      expect(admit(path, "desk", "caller", input)).toHaveProperty(
+        "outcome",
+        "rejected",
+      );
+    const expired = {
+      ...snapshot(generation, "v2"),
+      questions: [
+        {
+          ...snapshot(generation).questions[0],
+          expiresAt: "2000-01-01T00:00:00Z",
+        },
+      ],
+    };
+    expect((await cli(parent, "desk-register", expired)).code).not.toBe(0);
+    expect(
+      (await cli("other", "desk-register", snapshot(generation))).code,
+    ).not.toBe(0);
+    expect(
+      (
+        await cli(parent, "desk-register", {
+          ...snapshot(generation),
+          workerThreadId: "other",
+        })
+      ).code,
+    ).not.toBe(0);
+  });
+
+  test("fences a queued write when the task revision changes or the grant stops", async () => {
+    const generation = await activate();
+    await cli(parent, "desk-register", snapshot(generation));
+    const admission = admit(path, "desk", "caller", answer(generation));
+    if (!("value" in admission)) return expect.unreachable("not admitted");
+    await cli(parent, "desk-register", snapshot(generation, "v2"));
+    expect(beginWrite(path, admission.value, () => "sent")).toHaveProperty(
+      "outcome",
+      "rejected",
+    );
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation))).code,
+    ).not.toBe(0);
+    const next = admit(path, "desk", "caller", {
+      ...answer(generation, "consult"),
+      revision: "v2",
+      response: { kind: "consultation", text: "More context" },
+    });
+    if (!("value" in next)) return expect.unreachable("not admitted");
+    await cli(parent, "stop", { generation });
+    expect(beginWrite(path, next.value, () => "sent")).toHaveProperty(
+      "outcome",
+      "rejected",
+    );
+  });
+
+  test("accepts a confirmed child and rejects the old assignment after reassignment", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect(await creating).toMatchObject({ outcome: "done", bound: true });
+    expect(
+      (
+        await cli(parent, "desk-register", {
+          ...snapshot(generation),
+          workerThreadId: "child",
+        })
+      ).code,
+    ).toBe(0);
+    const oldAnswer = { ...answer(generation), workerThreadId: "child" };
+    const admitted = admit(path, "desk", "caller", oldAnswer);
+    if (!("value" in admitted)) return expect.unreachable("not admitted");
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation, "v2"))).code,
+    ).toBe(0);
+    expect(beginWrite(path, admitted.value, () => "sent")).toHaveProperty(
+      "outcome",
+      "rejected",
+    );
+    expect(
+      admit(path, "desk", "caller", { ...oldAnswer, eventId: "new" }),
+    ).toHaveProperty("outcome", "rejected");
+    rig.finish();
+  });
+
+  test("fences an answer after its deadline even when already admitted", async () => {
+    const generation = await activate();
+    const expiry = new Date(Date.now() + 60_000);
+    const task = snapshot(generation);
+    task.questions[0]!.expiresAt = expiry.toISOString();
+    await cli(parent, "desk-register", task);
+    const admission = admit(path, "desk", "caller", answer(generation));
+    if (!("value" in admission)) return expect.unreachable("not admitted");
+    try {
+      setSystemTime(new Date(expiry.getTime() + 1));
+      expect(beginWrite(path, admission.value, () => "sent")).toHaveProperty(
+        "outcome",
+        "rejected",
+      );
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("only the identical operation can retry a confirmed not-sent delivery", async () => {
+    const generation = await activate();
+    await cli(parent, "desk-register", snapshot(generation));
+    const request = answer(generation);
+    const first = admit(path, "desk", "caller", request);
+    if (!("value" in first)) return expect.unreachable("not admitted");
+    expect(settle(path, first.value, "not_sent")).toHaveProperty("value");
+    expect(
+      admit(path, "desk", "caller", { ...request, eventId: "new" }),
+    ).toHaveProperty("outcome", "rejected");
+    expect(
+      admit(path, "desk", "caller", {
+        ...request,
+        response: { ...request.response, option: "B" },
+      }),
+    ).toHaveProperty("outcome", "rejected");
+    const retry = admit(path, "desk", "caller", request);
+    if (!("value" in retry)) return expect.unreachable("retry refused");
+    expect(settle(path, retry.value, "unknown")).toHaveProperty("value");
+    expect(admit(path, "desk", "caller", request)).toHaveProperty(
+      "outcome",
+      "unknown",
+    );
+    expect(
+      (
+        await cli(parent, "desk-status", {
+          parentThreadId: parent,
+          generation,
+          eventId: request.eventId,
+        })
+      ).body.outcome,
+    ).toBe("unknown");
+  });
+});
 
 describe("autonomy recovery", () => {
   test("an autonomy-enabled bridge advertises review protocol support", async () => {
