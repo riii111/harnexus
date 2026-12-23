@@ -363,6 +363,7 @@ export const manualConflictsWithReservation = (
     const reservation = JSON.parse(row.record) as Reservation;
     if (
       reservation.state.kind === "approved" ||
+      reservation.state.kind === "pending" ||
       (reservation.state.kind === "cancelled" &&
         reservation.state.generation === null)
     )
