@@ -29,41 +29,42 @@ These commands need no running bridge.
 
 ## Deliver work without a notification action
 
-These commands take a JSON object on stdin. Except for `bind`, they need a
-compatible bridge with its call socket enabled; there is no fallback to a plain
-send. Mint the event ID once **at the source** and carry the generation from
-the original assignment or discovery, not from a later registration.
+Use a single command to contact an existing thread.
 
-| Command             | Who runs it                     | Fields                                                                                                    |
-| ------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `autonomy bind`     | parent                          | `generation, sourceThreadId`; permits evidence from that source, not child creation                       |
-| `autonomy event`    | bound worker or observer thread | `threadId` (the parent), `generation, eventId, prompt`                                                    |
-| `autonomy delegate` | parent                          | `generation, eventId, arguments` (normal `create_thread` arguments, including model/effort when required) |
-| `autonomy continue` | parent                          | `threadId` (a successfully created child), `generation, eventId, prompt`, optional `model, thinking`      |
+```sh
+harnexus autonomy send --request /absolute/path/message.json
+```
 
-A child created by the parent can request its own reviewer under the same
-grant. Each call adds `parentThreadId` (the registered parent) and carries the
-parent's original `generation`:
+Save the request as a private regular JSON file owned by your account (mode
+0600, at most 128 KiB). Create it in the sandbox with `umask 077` so its
+contents stay private. Use the same request on a confirmed unsent retry.
 
-| Command             | Who runs it | Additional fields                                                                            |
-| ------------------- | ----------- | -------------------------------------------------------------------------------------------- |
-| `autonomy delegate` | worker      | `parentThreadId`, `eventId`, `arguments`                                                     |
-| `autonomy continue` | worker      | `parentThreadId`, `threadId` (its reviewer), `eventId`, `prompt`; optional `model, thinking` |
-| `autonomy event`    | reviewer    | `parentThreadId`, `threadId` (the worker that created it), `eventId`, `prompt`               |
+```json
+{ "threadId": "direct-recipient", "prompt": "Which revision should I verify?" }
+```
 
-A reviewer reports only to the worker that created it, and only that worker can
-continue it. The caller carries the fixed review target in the assignment and
-checks the result against it. An observer-only binding grants none of these
-calls.
+The bridge uses the calling thread and the original delegation to determine
+the parent, generation and direction. It rejects ambiguous relationships,
+inactive grants, siblings and skipped levels. An identical message from the
+same sender to the same recipient in the same generation is one operation.
+Cursor passes the same object to `autonomy_send`.
+
+Crew manages creation and review registration. A parent creates a worker
+through `autonomy delegate` with `generation`, `eventId` and `arguments` on
+stdin. A worker creating its reviewer also supplies `parentThreadId`.
+For another round Crew uses `autonomy_send` with the registered request ID
+and generation. Those fields are reserved for the workflow.
+
+A parent can permit an observer with `autonomy bind` using
+`{generation,sourceThreadId}` on stdin. This grants no delegation rights.
+See [Register an observer](#register-an-observer) for observation delivery.
 
 ### Structured review receipts
 
-`harnexus autonomy review-capabilities` queries the running bridge through its
-call socket and returns `{"reviewProtocol":1}` when this interface is
-available, or `{"reviewProtocol":0}` when a compatible older bridge explicitly
-lacks it. A caller may use the legacy review procedure only for the latter; an
-unreachable bridge or an unrecognized response is an error, not a capability
-decision.
+Before launching a worker or starting a review, run `harnexus autonomy
+review-capabilities`. Proceed only when the response includes both
+`reviewProtocol: 1` and `sendProtocol: 1`; stop if either is missing or the
+bridge cannot be reached.
 
 Before dispatching each new review round, the worker registers a JSON object on
 stdin with `harnexus autonomy review-register`:
@@ -81,16 +82,14 @@ stdin with `harnexus autonomy review-register`:
 }
 ```
 
-The request ID is the ID of that round's `autonomy delegate` or `autonomy
-continue`; the return ID is distinct and belongs to the reviewer's `autonomy
-event`. Registration returns `{"registered":true}`. Repeating the identical
-registration is safe; conflicting registration and registration after either
-event was admitted are refused. Use a fresh pair for each new round, even when
-the reviewed commit is unchanged. Only retry the same operation with the same
-IDs and input according to the delivery rules below.
+The request ID identifies the creation or follow-up. Crew supplies the
+distinct return ID as `reviewId` in the reviewer's fixed destination.
+Registration returns `{"registered":true}`. An identical registration is
+safe. Conflicting registration or registration after admission is refused.
+Use a fresh pair for each round, even for an unchanged commit.
 
-The reviewer adds a `review` object to the event, using the same fields with
-CLI and Cursor `autonomy_event`:
+The reviewer adds `prompt` and the following `review` object to the fixed
+destination `{"threadId":"worker","reviewId":"return-id"}`.
 
 ```json
 {
@@ -106,8 +105,7 @@ CLI and Cursor `autonomy_event`:
 `changes`, or `pending`, and `findingIds` is a unique list (empty for no
 findings). The host checks the worker, the dispatched request and the actual
 reviewer thread, then commits the accepted event and review together before
-attempting delivery. Registered returns without the review are refused; old,
-unregistered events continue to use the old procedure.
+attempting delivery. A reviewer must supply both a registered review ID and the matching review.
 If the request is not yet confirmed, the return is `not_sent` and creates no
 receipt. Reconcile the request first, then retry that exact return ID and input.
 
@@ -134,6 +132,90 @@ reactivation.
 
 The commands send no owner notification and do not mute the app's or the OS's
 own notifications.
+
+### Desk responses
+
+This interface prepares the host side of Desk responses; it does not enable a
+Desk integration. The parent registers the current task snapshot from its own
+thread with `harnexus autonomy desk-register` and one JSON object on stdin:
+
+```json
+{
+  "generation": "generation",
+  "taskId": "research",
+  "workerThreadId": "parent-or-confirmed-direct-child",
+  "revision": "snapshot-1",
+  "reportRevision": 1,
+  "expiresAt": "2099-01-02T00:00:00Z",
+  "questions": [
+    {
+      "id": "method",
+      "text": "Which method?",
+      "options": ["Method A", "Method B"],
+      "expiresAt": "2099-01-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+The parent registers the question and its choices within the existing grant.
+The host checks the task assignment and `reportRevision` against the saved work
+report. For an assigned task the questions come from the worker's report; for a
+parent-only task they come from the parent's `selfReport`. Only questions for
+`person` with matching text and option texts in the same order are accepted.
+Question IDs are unique within a task and cannot be reused for another answer;
+use a new ID for a new question. Register a new revision before displaying a
+changed snapshot, including changes to the worker, choices, expiry, or other
+relevant displayed information. An identical registration is idempotent; a
+superseded revision cannot be restored. A task can name the parent itself for
+parent-only work or a confirmed direct child. No worker can register a task on
+behalf of its parent.
+
+The caller sends an answer with `harnexus autonomy desk-send`:
+
+```json
+{
+  "parentThreadId": "parent",
+  "generation": "generation",
+  "taskId": "research",
+  "workerThreadId": "parent-or-confirmed-direct-child",
+  "revision": "snapshot-1",
+  "eventId": "answer-operation-1",
+  "response": { "kind": "answer", "questionId": "method", "option": "Method A" }
+}
+```
+
+For additional information use `"response":{"kind":"consultation","text":"..."}`.
+It is reference material, not authorization. The bridge checks the active
+generation, current task and worker, displayed revision, task deadline, and,
+for an answer, the question, its deadline and allowed option. It sends only to
+the registered parent, never the worker. Immediately before the native write
+it checks the generation, snapshot and deadlines again. No response expands the
+grant, starts a separate task or authorizes a merge.
+
+The event ID identifies the operation, not the question. The first admission
+reserves the question across revisions, including if delivery later becomes
+uncertain. Do not retry with a new event ID. `harnexus autonomy desk-status`
+accepts `{parentThreadId,generation,eventId}` on stdin and reports the stored
+outcome by exact ID, including after stop or restart. `not_recorded` means no
+receipt was found. Retry only a confirmed `not_sent`, with the same complete
+input; reconcile `pending` or `unknown` without resending. A `done` outcome is
+the existing tool acknowledgement, not proof of a completed parent turn.
+
+`harnexus autonomy desk-get` accepts `{parentThreadId,generation,taskId}` and
+returns the current registered snapshot with each question's `consumed` flag.
+It returns `unregistered`, `stale`, `stopped` or `expired` as a status when the
+snapshot is unavailable for use. An unavailable store is an error. A report
+update invalidates the registration but preserves consumed questions.
+`harnexus autonomy desk-capabilities` queries the running bridge and returns
+`{"deskProtocol":1}` only when it supports this contract. An unavailable or
+unrecognized response must not enable registration or delivery.
+
+The registration and call socket retain the existing same-host, same-user
+trust boundary: thread IDs are not credentials against another process running
+as that user. An integration needs access to the opt-in call socket and the
+private state store; this interface does not grant those permissions or expose
+an observer-inbox operation.
 
 ### Stop
 
@@ -329,7 +411,7 @@ registration whose current generation bound the observer, with the fields
 `event` needs no thread of its own: a scheduled run's thread lives on a host the
 bridge does not serve, so the app sends the message from the parent itself,
 while the grant is checked against the observer's source. It answers and exits
-as `autonomy event` does, with the same receipts, retry rules and
+as a worker reporting to its parent does, with the same receipts, retry rules and
 `acknowledgement: "tool_only"`. The parent therefore sees its own ID as the
 message's `<source_thread_id>`; the observer is the envelope's `sourceThreadId`. Mint the event ID once per finding and keep
 it with the input across runs; a retry from a later run uses the same ID.
