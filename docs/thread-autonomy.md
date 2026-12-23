@@ -476,3 +476,65 @@ each operation, including for children and after a stop or expiry. The broad
 into an allowed operation; the hook must separately recognize the actual write.
 This contract is not yet exposed by the host or hook, and the prototype's
 injected context is only an isolated test fixture.
+
+### Isolated reservation proposals
+
+`harnexus autonomy reservation-propose`, `reservation-status`, and
+`reservation-cancel` accept JSON on standard input. Set `HARNEXUS_STATE_PATH`
+to an isolated absolute path for testing. These commands store untrusted
+proposals; they do not approve a reservation, provision a parent, send a
+notification, or start work. The trusted candidate, confirmation screen,
+parent provisioner, external observations, and permission hook are not wired
+to the commands. Do not connect this interface to a live picker or scheduler.
+
+```json
+{
+  "operationId": "example-create-1",
+  "reservationId": "example-reservation-1",
+  "expectedRevision": null,
+  "proposal": {
+    "taskId": "org/repo#7",
+    "identities": ["gh:org/repo#7"],
+    "slotId": "example-slot",
+    "startsAt": "2030-01-01T06:00:00+09:00",
+    "endsAt": "2030-01-01T07:00:00+09:00",
+    "expiresAt": "2030-01-01T08:00:00+09:00",
+    "slotLimit": 2,
+    "continuationLimit": 1,
+    "stopCondition": "Research completed",
+    "target": "research",
+    "grant": {
+      "purpose": "Investigate issue 7",
+      "scope": "Research only",
+      "repositories": ["org/repo"],
+      "issues": ["org/repo#7"],
+      "operations": ["research"]
+    }
+  }
+}
+```
+
+Submit the example with `harnexus autonomy reservation-propose < proposal.json`.
+Query with `reservation-status` and either `{ "operationId":
+"example-create-1" }` or `{ "reservationId": "example-reservation-1" }`.
+A successful response contains both IDs, the host-generated `revision`, and a
+status. Submit a complete replacement with a new operation ID and the current
+revision as `expectedRevision`. Cancel with `reservation-cancel` and
+`{ "operationId": "example-cancel-1", "reservationId":
+"example-reservation-1", "revision": "<current revision>" }`.
+
+The same operation ID and input refers to the existing operation; changed
+input returns `operation_conflict`, a stale revision returns
+`revision_changed`, and an operation on a superseded revision reports
+`unknown`. An expired unconfirmed proposal reports `expired`. Errors use
+`{ "error": "<code>" }`; store or process failures use the existing CLI
+error envelope. Changes and cancellations currently apply only to unconfirmed
+proposals.
+
+Before any execution is connected, the host must independently validate the
+saved proposal against a trusted fixed candidate and operating limits, obtain
+confirmation of the entire version in a host-controlled interface, and provision
+a local parent without starting a turn. Persist the provisioning request ID and
+reservation version before sending; a lost response must remain unresolved
+across restart and be reconciled against that original request. The existing
+`create_thread` starts a first turn and cannot provision that parent.

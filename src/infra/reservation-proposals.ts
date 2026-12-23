@@ -1,0 +1,277 @@
+import type { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+
+import { z } from "zod";
+
+import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
+import { validReservationPermissions } from "./reservation-policy.ts";
+
+export const PROPOSAL_SCHEMA = `
+CREATE TABLE IF NOT EXISTS reservation_proposals (
+ id TEXT NOT NULL, revision TEXT NOT NULL, proposal TEXT NOT NULL, status TEXT NOT NULL,
+ PRIMARY KEY(id, revision)
+);
+CREATE TABLE IF NOT EXISTS reservation_proposal_current (
+ id TEXT PRIMARY KEY, revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reservation_proposal_operations (
+ operationId TEXT PRIMARY KEY, request TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL
+);`;
+
+const id = z.string().trim().min(1).max(256);
+const instant = z.iso.datetime({ offset: true });
+const proposal = z.strictObject({
+  taskId: id,
+  identities: z.array(id).min(1).max(100),
+  slotId: id,
+  startsAt: instant,
+  endsAt: instant,
+  expiresAt: instant,
+  slotLimit: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  continuationLimit: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(Number.MAX_SAFE_INTEGER),
+  stopCondition: z.string().trim().min(1).max(4096),
+  target: z.enum(["research", "implementation", "draft_pr"]),
+  grant: z.strictObject({
+    purpose: z.string().trim().min(1).max(4096),
+    scope: z.string().trim().min(1).max(4096),
+    repositories: z.array(id).max(100),
+    issues: z.array(id).max(100),
+    operations: z.array(id).min(1).max(100),
+  }),
+});
+const candidate = z.strictObject({
+  taskId: id,
+  identities: z.array(id).min(1).max(100),
+  repositories: z.array(id).min(1).max(100),
+  issues: z.array(id).max(100),
+  operations: z.array(id).min(1).max(100),
+  slotId: id,
+  startsAt: instant,
+  endsAt: instant,
+  slotLimit: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  continuationLimit: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(Number.MAX_SAFE_INTEGER),
+});
+
+export const proposalWithinCandidate = (
+  input: unknown,
+  allowed: unknown,
+): boolean => {
+  const parsed = proposal.safeParse(input);
+  const trusted = candidate.safeParse(allowed);
+  if (!parsed.success || !trusted.success) return false;
+  const p = parsed.data;
+  const c = trusted.data;
+  const identities = p.identities.map(reservationKey);
+  const permittedIdentities = c.identities.map(reservationKey);
+  const subset = (values: string[], permitted: string[]) =>
+    values.every((value) =>
+      permitted.some((item) => item.toLowerCase() === value.toLowerCase()),
+    );
+  return (
+    p.taskId === c.taskId &&
+    p.slotId === c.slotId &&
+    Date.parse(p.startsAt) === Date.parse(c.startsAt) &&
+    Date.parse(p.endsAt) === Date.parse(c.endsAt) &&
+    p.slotLimit === c.slotLimit &&
+    p.continuationLimit <= c.continuationLimit &&
+    Date.parse(p.startsAt) < Date.parse(p.endsAt) &&
+    Date.parse(p.startsAt) < Date.parse(p.expiresAt) &&
+    p.grant.repositories.length > 0 &&
+    !permittedIdentities.includes(null) &&
+    new Set(identities).size === identities.length &&
+    new Set(permittedIdentities).size === permittedIdentities.length &&
+    identities.length === permittedIdentities.length &&
+    identities.every(
+      (key) => key !== null && permittedIdentities.includes(key),
+    ) &&
+    identities.some(
+      (key) => key !== null && reservationTaskId(key) === c.taskId,
+    ) &&
+    subset(p.grant.repositories, c.repositories) &&
+    subset(p.grant.issues, c.issues) &&
+    subset(p.grant.operations, c.operations) &&
+    validReservationPermissions(p.target, p.grant.operations)
+  );
+};
+
+const propose = z.strictObject({
+  operationId: id,
+  reservationId: id,
+  expectedRevision: id.nullable(),
+  proposal,
+});
+const cancel = z.strictObject({
+  operationId: id,
+  reservationId: id,
+  revision: id,
+});
+const status = z.union([
+  z.strictObject({ operationId: id }),
+  z.strictObject({ reservationId: id }),
+]);
+
+type Row = { id: string; revision: string; status: string; proposal: string };
+const current = (db: Database, reservationId: string) =>
+  db
+    .query<Row, [string]>(
+      "SELECT p.id,p.revision,p.status,p.proposal FROM reservation_proposals p JOIN reservation_proposal_current c ON c.id=p.id AND c.revision=p.revision WHERE p.id=?",
+    )
+    .get(reservationId);
+const answer = (operationId: string, row: Row) => ({
+  operationId,
+  reservationId: row.id,
+  revision: row.revision,
+  status:
+    row.status === "awaiting_confirmation" &&
+    Date.parse(proposal.parse(JSON.parse(row.proposal) as unknown).expiresAt) <=
+      Date.now()
+      ? "expired"
+      : row.status,
+});
+
+export const proposalOperation = (
+  db: Database,
+  op: "propose" | "cancel" | "status",
+  input: unknown,
+): object => {
+  if (op === "status") {
+    const parsed = status.safeParse(input);
+    if (!parsed.success) return { error: "invalid" };
+    if ("reservationId" in parsed.data) {
+      const row = current(db, parsed.data.reservationId);
+      if (!row) return { error: "not_found" };
+      const event = db
+        .query<{ operationId: string }, [string, string]>(
+          "SELECT operationId FROM reservation_proposal_operations WHERE id=? AND revision=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(row.id, row.revision);
+      return event ? answer(event.operationId, row) : { error: "unknown" };
+    }
+
+    const event = db
+      .query<{ id: string; revision: string }, [string]>(
+        "SELECT id,revision FROM reservation_proposal_operations WHERE operationId=?",
+      )
+      .get(parsed.data.operationId);
+    if (!event) return { error: "not_found" };
+    const row = current(db, event.id);
+    return row && row.revision === event.revision
+      ? answer(parsed.data.operationId, row)
+      : {
+          operationId: parsed.data.operationId,
+          reservationId: event.id,
+          revision: event.revision,
+          status: "unknown",
+        };
+  }
+
+  const parsed =
+    op === "propose" ? propose.safeParse(input) : cancel.safeParse(input);
+  if (!parsed.success) return { error: "invalid" };
+  const data = parsed.data;
+  const encoded = JSON.stringify({ op, data });
+  return db
+    .transaction(() => {
+      const previous = db
+        .query<{ request: string; id: string; revision: string }, [string]>(
+          "SELECT request,id,revision FROM reservation_proposal_operations WHERE operationId=?",
+        )
+        .get(data.operationId);
+      if (previous) {
+        if (previous.request !== encoded)
+          return { error: "operation_conflict" };
+        const row = current(db, previous.id);
+        return row && row.revision === previous.revision
+          ? answer(data.operationId, row)
+          : {
+              operationId: data.operationId,
+              reservationId: previous.id,
+              revision: previous.revision,
+              status: "unknown",
+            };
+      }
+
+      const row = current(db, data.reservationId);
+      if (op === "propose" && "proposal" in data) {
+        if ((row?.revision ?? null) !== data.expectedRevision)
+          return { error: "revision_changed" };
+        if (row && row.status !== "awaiting_confirmation")
+          return { error: "invalid_state" };
+        const p = data.proposal;
+        if (
+          row &&
+          proposal.parse(JSON.parse(row.proposal) as unknown).taskId !==
+            p.taskId
+        )
+          return { error: "task_changed" };
+        const keys = p.identities.map(reservationKey);
+        if (
+          keys.some((key) => key === null) ||
+          new Set(keys).size !== keys.length ||
+          !keys.some(
+            (key) => key !== null && reservationTaskId(key) === p.taskId,
+          ) ||
+          !validReservationPermissions(p.target, p.grant.operations) ||
+          Date.parse(p.startsAt) >= Date.parse(p.endsAt) ||
+          Date.parse(p.startsAt) >= Date.parse(p.expiresAt)
+        )
+          return { error: "invalid" };
+        const revision = randomUUID();
+        db.run("INSERT INTO reservation_proposals VALUES (?,?,?,?)", [
+          data.reservationId,
+          revision,
+          JSON.stringify(p),
+          "awaiting_confirmation",
+        ]);
+        db.run(
+          "INSERT INTO reservation_proposal_current VALUES (?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",
+          [data.reservationId, revision],
+        );
+        db.run("INSERT INTO reservation_proposal_operations VALUES (?,?,?,?)", [
+          data.operationId,
+          encoded,
+          data.reservationId,
+          revision,
+        ]);
+        return answer(data.operationId, {
+          id: data.reservationId,
+          revision,
+          status: "awaiting_confirmation",
+          proposal: JSON.stringify(p),
+        });
+      }
+
+      if (op === "cancel" && "revision" in data) {
+        if (!row) return { error: "not_found" };
+        if (row.revision !== data.revision)
+          return { error: "revision_changed" };
+        if (
+          row.status !== "awaiting_confirmation" &&
+          row.status !== "cancelled"
+        )
+          return { error: "invalid_state" };
+        db.run(
+          "UPDATE reservation_proposals SET status='cancelled' WHERE id=? AND revision=?",
+          [row.id, row.revision],
+        );
+        db.run("INSERT INTO reservation_proposal_operations VALUES (?,?,?,?)", [
+          data.operationId,
+          encoded,
+          row.id,
+          row.revision,
+        ]);
+        return answer(data.operationId, { ...row, status: "cancelled" });
+      }
+
+      return { error: "invalid" };
+    })
+    .immediate();
+};
