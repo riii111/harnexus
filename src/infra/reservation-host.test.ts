@@ -162,6 +162,17 @@ test("notification is fenced by current approval, deadline and one delivery atte
   ).toThrow();
   expect(await nested).toEqual({ ok: false, reason: "outer_transaction" });
   expect(sends).toBe(0);
+  const delayed = beginVerifiedNotification(
+    db,
+    "r1",
+    "v1",
+    host,
+    () => ++sends,
+  );
+  db.exec("BEGIN IMMEDIATE");
+  expect(await delayed).toEqual({ ok: false, reason: "outer_transaction" });
+  db.exec("ROLLBACK");
+  expect(sends).toBe(0);
   expect(
     await beginVerifiedNotification(db, "r1", "v1", host, () => ++sends),
   ).toEqual({ ok: true, value: 1, attempt: 1 });
@@ -289,6 +300,30 @@ test("consumption requires current external evidence and rejects active manual w
     db.query("SELECT used FROM reservation_slots WHERE id='s1'").get(),
   ).toEqual({ used: 0 });
   db.run("DELETE FROM registrations WHERE threadId='parent'");
+  let observed = 0;
+  db.exec("BEGIN IMMEDIATE");
+  expect(
+    await consumeVerifiedReservation(db, "r1", "v1", "parent", {
+      clock,
+      observe: async () => {
+        observed++;
+        return observe();
+      },
+    }),
+  ).toEqual({ ok: false, reason: "outer_transaction" });
+  db.exec("ROLLBACK");
+  expect(observed).toBe(0);
+  const delayed = consumeVerifiedReservation(db, "r1", "v1", "parent", {
+    clock,
+    observe,
+  });
+  db.exec("BEGIN IMMEDIATE");
+  expect(await delayed).toEqual({ ok: false, reason: "outer_transaction" });
+  db.exec("ROLLBACK");
+  expect(findReservation(db, "r1")?.state).toEqual({ kind: "approved" });
+  expect(
+    db.query("SELECT used FROM reservation_slots WHERE id='s1'").get(),
+  ).toEqual({ used: 0 });
   expect(
     await consumeVerifiedReservation(db, "r1", "v1", "other", {
       clock,

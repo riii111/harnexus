@@ -42,6 +42,8 @@ const withObservation = async <T extends { ok: boolean }>(
     return { ok: false, reason: "observation_unavailable" };
   }
 
+  if (db.inTransaction) return { ok: false, reason: "outer_transaction" };
+
   if (
     !observation ||
     observation.clear !== true ||
@@ -272,6 +274,7 @@ export const consumeVerifiedReservation = async (
   caller: string,
   host: Host,
 ): Promise<Answer> => {
+  if (db.inTransaction) return { ok: false, reason: "outer_transaction" };
   const before = findReservation(db, id);
   if (before === null) return { ok: false, reason: "not_found" };
   if (!host.observe) return { ok: false, reason: "observation_unavailable" };
@@ -281,6 +284,8 @@ export const consumeVerifiedReservation = async (
   } catch {
     return { ok: false, reason: "observation_unavailable" };
   }
+
+  if (db.inTransaction) return { ok: false, reason: "outer_transaction" };
 
   if (
     observation === null ||
