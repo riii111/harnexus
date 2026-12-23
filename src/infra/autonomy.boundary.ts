@@ -14,6 +14,8 @@ import { dirname } from "node:path";
 
 import { z } from "zod";
 
+import { isObject } from "../lib/object.ts";
+
 const id = z.string().trim().min(1).max(256);
 const config = z.strictObject({
   purpose: z.string().trim().min(1).max(4096),
@@ -47,6 +49,18 @@ const reviewRegistration = reviewKey.extend({
   base: sha,
   head: sha,
   requestEventId: id,
+});
+const reportList = z.strictObject({ parentThreadId: id, generation: id });
+const reportWrite = reportList.extend({
+  taskId: id,
+  eventId: id,
+  expectedRevision: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER - 1),
+  workerThreadId: id.nullable(),
+  payload: z.custom<Record<string, unknown>>(isObject),
 });
 const delivery = z.strictObject({
   threadId: id,
@@ -152,6 +166,16 @@ CREATE TABLE IF NOT EXISTS review_results (
  reviewer TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL,
  PRIMARY KEY(parent, generation, eventId)
 );
+CREATE TABLE IF NOT EXISTS work_reports (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, taskId TEXT NOT NULL, worker TEXT,
+ revision INTEGER NOT NULL, updatedAt TEXT NOT NULL, parentPayload TEXT, workerPayload TEXT,
+ PRIMARY KEY(parent, generation, taskId)
+);
+CREATE TABLE IF NOT EXISTS work_report_events (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ caller TEXT NOT NULL, digest TEXT NOT NULL, revision INTEGER NOT NULL, updatedAt TEXT NOT NULL,
+ PRIMARY KEY(parent, generation, eventId)
+);
 CREATE TABLE IF NOT EXISTS pending_auto_reads (
  threadId TEXT PRIMARY KEY, latest TEXT NOT NULL, turns TEXT NOT NULL,
  initialRevision TEXT
@@ -247,6 +271,8 @@ export const lifecycle = (
 
     if (op === "review-register" || op === "review-status")
       return reviewOperation(db, op, threadId, data);
+    if (op === "report-write" || op === "report-list")
+      return reportOperation(db, op, threadId, data);
 
     if (op === "status") return { value: status() };
     if (op === "history") {
@@ -541,6 +567,153 @@ const delegatedBy = (
     WHERE h.parent=? AND h.generation=? AND h.child=? AND d.caller=? AND s.child=1
   `)
     .get(parent, generation, child, caller) !== null;
+
+type WorkReport = {
+  taskId: string;
+  worker: string | null;
+  revision: number;
+  updatedAt: string;
+  parentPayload: string | null;
+  workerPayload: string | null;
+};
+
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object")
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(",")}}`;
+  return JSON.stringify(value);
+};
+
+const reportOperation = (
+  db: Database,
+  op: string,
+  caller: string,
+  data: unknown,
+): Answer<unknown> => {
+  if (op === "report-list") {
+    const parsed = reportList.safeParse(data);
+    if (!parsed.success) return invalid("invalid report lookup");
+    const { parentThreadId, generation } = parsed.data;
+    const records = db
+      .query<WorkReport, [string, string]>(
+        "SELECT taskId,worker,revision,updatedAt,parentPayload,workerPayload FROM work_reports WHERE parent=? AND generation=? ORDER BY taskId",
+      )
+      .all(parentThreadId, generation)
+      .map(({ worker, parentPayload, workerPayload, ...record }) => ({
+        ...record,
+        workerThreadId: worker,
+        parentPayload:
+          parentPayload === null
+            ? null
+            : (JSON.parse(parentPayload) as unknown),
+        workerPayload:
+          workerPayload === null
+            ? null
+            : (JSON.parse(workerPayload) as unknown),
+      }));
+    return { value: { records } };
+  }
+
+  const parsed = reportWrite.safeParse(data);
+  if (!parsed.success) return invalid("invalid report write");
+  const input = parsed.data;
+  const {
+    parentThreadId: parent,
+    generation,
+    taskId,
+    eventId,
+    workerThreadId,
+    expectedRevision,
+    payload,
+  } = input;
+  const payloadJson = canonicalJson(payload);
+  if (Buffer.byteLength(payloadJson, "utf8") > 64000)
+    return invalid("report payload exceeds 64000 bytes");
+  if (!isActiveGrant(db, [parent, generation, eventId]))
+    return rejected("inactive or stale generation");
+
+  const digest = createHash("sha256")
+    .update(canonicalJson(input))
+    .digest("hex");
+  const previous = db
+    .query<
+      { caller: string; digest: string; revision: number; updatedAt: string },
+      DeliveryKey
+    >(
+      "SELECT caller,digest,revision,updatedAt FROM work_report_events WHERE parent=? AND generation=? AND eventId=?",
+    )
+    .get(parent, generation, eventId);
+  if (previous) {
+    if (previous.caller !== caller || previous.digest !== digest)
+      return rejected("report event ID already used with different details");
+    return {
+      value: { revision: previous.revision, updatedAt: previous.updatedAt },
+    };
+  }
+
+  const current = db
+    .query<WorkReport, [string, string, string]>(
+      "SELECT taskId,worker,revision,updatedAt,parentPayload,workerPayload FROM work_reports WHERE parent=? AND generation=? AND taskId=?",
+    )
+    .get(parent, generation, taskId);
+  if (caller !== parent && (!current || caller !== current.worker))
+    return rejected("only the parent or assigned worker may write this report");
+  if (current && current.worker !== workerThreadId)
+    return rejected("changing the assigned worker is not supported");
+  if (!current && workerThreadId !== null) {
+    const delegated = db
+      .query<{ found: number }, [string, string, string, string]>(`
+      SELECT 1 AS found FROM delegate_handoffs h
+      JOIN deliveries d USING (parent,generation,eventId)
+      JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
+      WHERE h.parent=? AND h.generation=? AND h.child=? AND d.caller=?
+      AND d.kind='delegate' AND d.outcome IN ('done','recovered') AND s.child=1
+    `)
+      .get(parent, generation, workerThreadId, parent);
+    if (!delegated)
+      return rejected("worker is not directly delegated by this parent");
+  }
+
+  if ((current?.revision ?? 0) !== expectedRevision)
+    return rejected("report revision changed");
+
+  const revision = expectedRevision + 1;
+  const previousPayload =
+    caller === parent ? current?.parentPayload : current?.workerPayload;
+  const updatedAt =
+    current && previousPayload === payloadJson
+      ? current.updatedAt
+      : new Date().toISOString();
+  db.run(
+    `INSERT INTO work_reports VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(parent,generation,taskId) DO UPDATE SET
+    revision=excluded.revision,updatedAt=excluded.updatedAt,
+    parentPayload=excluded.parentPayload,workerPayload=excluded.workerPayload`,
+    [
+      parent,
+      generation,
+      taskId,
+      workerThreadId,
+      revision,
+      updatedAt,
+      caller === parent ? payloadJson : (current?.parentPayload ?? null),
+      caller === parent ? (current?.workerPayload ?? null) : payloadJson,
+    ],
+  );
+  db.run("INSERT INTO work_report_events VALUES (?,?,?,?,?,?,?)", [
+    parent,
+    generation,
+    eventId,
+    caller,
+    digest,
+    revision,
+    updatedAt,
+  ]);
+  return { value: { revision, updatedAt } };
+};
 
 type ReviewRequest = {
   worker: string;
