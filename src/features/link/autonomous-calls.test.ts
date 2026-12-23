@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import {
   afterEach,
   beforeEach,
@@ -1036,6 +1037,96 @@ describe("Desk responses", () => {
 });
 
 describe("autonomous work reports", () => {
+  test("keeps the normal parent and reports across gateway restart and stop", async () => {
+    const generation = String(
+      (await cli(parent, "start", settings)).body.generation,
+    );
+    const db = new Database(path + ".autonomy.sqlite");
+    db.run(
+      "CREATE TABLE reservation_records (id TEXT PRIMARY KEY, record TEXT)",
+    );
+    db.run("INSERT INTO reservation_records VALUES (?, ?)", [
+      "old",
+      "preserved",
+    ]);
+    db.close();
+
+    const rig = wireFixture();
+    const creating = rig.start(generation);
+    await tick();
+    rig.firstTurn("child");
+    rig.respond(0, { structuredContent: { threadId: "child" } });
+    expect(await creating).toMatchObject({ outcome: "done", bound: true });
+    const report = {
+      parentThreadId: parent,
+      generation,
+      taskId: "task",
+      eventId: "assignment",
+      expectedRevision: 0,
+      workerThreadId: "child",
+      payload: { goal: "draft" },
+    };
+    expect((await cli(parent, "report-write", report)).body.revision).toBe(1);
+    expect(
+      (
+        await cli("child", "report-write", {
+          ...report,
+          eventId: "progress",
+          expectedRevision: 1,
+          payload: { progress: "done" },
+        })
+      ).body.revision,
+    ).toBe(2);
+    const sending = rig.call("child", "autonomy_send", {
+      threadId: parent,
+      prompt: "work complete",
+    });
+    await tick();
+    expect(rig.sent[1]?.params).toMatchObject({
+      tool: "send_message_to_thread",
+      arguments: {
+        threadId: parent,
+        prompt: expect.stringContaining("work complete"),
+      },
+    });
+    rig.ack(1);
+    await outcome(sending, "done");
+    rig.finish();
+
+    const reopened = wireFixture();
+    expect((await cli(parent, "status")).body).toMatchObject({
+      active: true,
+      generation,
+    });
+    const afterRestart = reopened.call("child", "autonomy_send", {
+      threadId: parent,
+      prompt: "progress after restart",
+    });
+    await tick();
+    expect(reopened.sent[0]?.params.arguments.threadId).toBe(parent);
+    reopened.ack(0);
+    await outcome(afterRestart, "done");
+    const beforeStop = (
+      await cli(parent, "report-list", { parentThreadId: parent, generation })
+    ).body.records;
+    expect(beforeStop).toMatchObject([
+      { taskId: "task", workerPayload: { progress: "done" } },
+    ]);
+    await cli(parent, "stop", { generation });
+    expect(
+      (await cli(parent, "report-list", { parentThreadId: parent, generation }))
+        .body.records,
+    ).toEqual(beforeStop);
+    const saved = new Database(path + ".autonomy.sqlite", { readonly: true });
+    expect(
+      saved
+        .query("SELECT record FROM reservation_records WHERE id = ?")
+        .get("old"),
+    ).toEqual({ record: "preserved" });
+    saved.close();
+    reopened.finish();
+  });
+
   test("advertises the local report protocol without a bridge or stdin", async () => {
     const result = await runHarnexus(["autonomy", "report-capabilities"], {
       env: { HARNEXUS_CALL_SOCKET: "off" },

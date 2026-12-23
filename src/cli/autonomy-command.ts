@@ -14,7 +14,7 @@ import {
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy reservation-propose|reservation-cancel|reservation-status|reservation-get|reservation-permission|reservation-prepare|reservation-notify|reservation-consume < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
+  "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list|desk-register|desk-send|desk-status|desk-get < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities|desk-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -97,14 +97,6 @@ export const runAutonomy = async (
       "desk-status",
       "desk-get",
       "desk-capabilities",
-      "reservation-propose",
-      "reservation-cancel",
-      "reservation-status",
-      "reservation-get",
-      "reservation-prepare",
-      "reservation-notify",
-      "reservation-consume",
-      "reservation-permission",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
@@ -145,25 +137,13 @@ export const runAutonomy = async (
     typeof input.parentThreadId === "string"
       ? input.parentThreadId
       : "");
-  if (op !== "list" && !op.startsWith("reservation-") && thread.trim() === "")
+  if (op !== "list" && thread.trim() === "")
     return failed("invalid", "missing CODEX_THREAD_ID or query target");
 
-  if (
-    op === "delegate" ||
-    op === "desk-send" ||
-    op === "reservation-prepare" ||
-    op === "reservation-notify"
-  ) {
+  if (op === "delegate" || op === "desk-send") {
     const answer = await callV1(deps.env, {
-      threadId: op.startsWith("reservation-") ? "reservation-host" : thread,
-      tool:
-        op === "reservation-notify"
-          ? "reservation_notify"
-          : op === "reservation-prepare"
-            ? "reservation_prepare"
-            : op === "desk-send"
-              ? "autonomy_desk"
-              : "autonomy_" + op,
+      threadId: thread,
+      tool: op === "desk-send" ? "autonomy_desk" : "autonomy_" + op,
       arguments: input,
     });
     return {
@@ -177,49 +157,13 @@ export const runAutonomy = async (
   }
 
   const path = loadStatePath(deps.env);
-  if (path.isErr())
-    return op === "reservation-permission"
-      ? { code: EXIT.done, stdout: '{"decision":"unknown"}\n', stderr: "" }
-      : failed("invalid", path.error.message);
-
-  if (op === "reservation-consume") {
-    const { withReservationStore } =
-      await import("../infra/autonomy.boundary.ts");
-    const { consumeReservationFromThread, RESERVED_EXECUTION_ENABLED } =
-      await import("../infra/reservation-execution.boundary.ts");
-    const { reservationHost } =
-      await import("../infra/reservation-host.boundary.ts");
-    if (!RESERVED_EXECUTION_ENABLED)
-      return {
-        code: EXIT.done,
-        stdout: '{"status":"unavailable"}\n',
-        stderr: "",
-      };
-    const result = await withReservationStore(path.value, (db) =>
-      consumeReservationFromThread(
-        db,
-        input,
-        caller,
-        reservationHost(db),
-        RESERVED_EXECUTION_ENABLED,
-      ),
-    );
-    return "value" in result
-      ? {
-          code: EXIT.done,
-          stdout: JSON.stringify(result.value) + "\n",
-          stderr: "",
-        }
-      : failed(result.outcome, result.message);
-  }
+  if (path.isErr()) return failed("invalid", path.error.message);
 
   const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
   const result =
     op === "origin"
       ? origin(path.value, thread)
       : lifecycle(path.value, op, thread, input);
-  if (op === "reservation-permission" && !("value" in result))
-    return { code: EXIT.done, stdout: '{"decision":"unknown"}\n', stderr: "" };
   return "value" in result
     ? {
         code: EXIT.done,
