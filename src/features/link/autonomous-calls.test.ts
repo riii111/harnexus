@@ -323,14 +323,14 @@ describe("autonomy lifecycle and guarded delivery", () => {
     expect((await cli(parent, "start", settings)).code).not.toBe(0);
   });
 
-  test("the versioned gateway forwards only the exact bound event and records a tool-only acknowledgement", async () => {
+  test("internal event admission forwards only the exact bound event and records a tool-only acknowledgement", async () => {
     const generation = await activate();
     const destination = "other-parent";
     const otherGrant = await cli(destination, "start", settings);
     const input = event(generation);
     const rig = wireFixture();
 
-    expect(await rig.capabilities()).toContain("autonomy_event");
+    expect(await rig.capabilities()).toContain("autonomy_send");
     expect(
       await rig.call("other-source", "autonomy_event", input),
     ).toMatchObject({ outcome: "rejected" });
@@ -535,12 +535,23 @@ const wireFixture = () => {
   wire.on("data", (chunk: Buffer) => {
     sent.push(JSON.parse(chunk.toString()));
   });
-  const call = async (caller: string, tool: string, args: object) =>
+  const publicCall = async (caller: string, tool: string, args: object) =>
     JSON.parse(
       await gateway.handle(
         JSON.stringify({ version: 1, threadId: caller, tool, arguments: args }),
       ),
     );
+  // Exercise legacy admission internally for observer and stored-receipt invariants.
+  const call = (caller: string, tool: string, args: object) =>
+    tool === "autonomy_event" || tool === "autonomy_continue"
+      ? autonomousCall(
+          path,
+          tool === "autonomy_event" ? "event" : "continue",
+          caller,
+          args as Record<string, unknown>,
+          (action, input) => publicCall(caller, action, input),
+        )
+      : publicCall(caller, tool, args);
   const respond = (index: number, result: object) => {
     const frame = sent.at(index);
     expect(frame).toBeDefined();
@@ -603,6 +614,7 @@ const wireFixture = () => {
     watch,
     sent,
     call,
+    publicCall,
     turn,
     respond,
     reject,
@@ -1554,3 +1566,147 @@ describe("autonomy recovery", () => {
 });
 
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("autonomy send resolves delegated directions, review rounds, and stale generations", async () => {
+  const generation = await activate();
+  const rig = wireFixture();
+  expect(await rig.capabilities()).not.toContain("autonomy_event");
+  expect(await rig.capabilities()).not.toContain("autonomy_continue");
+  await outcome(rig.publicCall(parent, "autonomy_event", {}), "invalid");
+  const worker = "send-worker";
+  const reviewer = "send-reviewer";
+  const creating = rig.start(generation);
+  await tick();
+  rig.firstTurn(worker);
+  rig.respond(0, { structuredContent: { threadId: worker } });
+  expect(await creating).toMatchObject({ outcome: "done" });
+
+  const base = "a".repeat(40);
+  const head = "b".repeat(40);
+  expect(
+    (
+      await cli(worker, "review-register", {
+        parentThreadId: parent,
+        generation,
+        eventId: "return-1",
+        workerThreadId: worker,
+        taskId: "send",
+        base,
+        head,
+        requestEventId: "review-1",
+      })
+    ).code,
+  ).toBe(0);
+  const reviewCreation = rig.call(worker, "autonomy_delegate", {
+    ...delegation(generation, "review-1"),
+    parentThreadId: parent,
+  });
+  await tick();
+  rig.firstTurn(reviewer, undefined, false, worker, 1);
+  rig.respond(1, { structuredContent: { threadId: reviewer } });
+  expect(await reviewCreation).toMatchObject({ outcome: "done" });
+
+  const review = {
+    base,
+    head,
+    verdict: "lgtm",
+    findingIds: [],
+    evidence: "reviewed",
+  };
+  const report = {
+    threadId: worker,
+    prompt: "review complete",
+    reviewId: "return-1",
+    review,
+  };
+  await outcome(rig.call("impostor", "autonomy_send", report), "rejected");
+  await outcome(
+    rig.call(reviewer, "autonomy_send", { ...report, reviewId: "wrong" }),
+    "rejected",
+  );
+  await outcome(
+    rig.call(reviewer, "autonomy_send", {
+      threadId: worker,
+      prompt: "unregistered",
+    }),
+    "rejected",
+  );
+  const sentReview = rig.call(reviewer, "autonomy_send", report);
+  await settled();
+  rig.ack(2);
+  await outcome(sentReview, "done");
+  await outcome(rig.call(reviewer, "autonomy_send", report), "rejected");
+  expect(
+    (
+      await cli(worker, "review-status", {
+        parentThreadId: parent,
+        generation,
+        eventId: "return-1",
+      })
+    ).body,
+  ).toMatchObject({ verdict: "lgtm", reviewerThreadId: reviewer });
+
+  expect(
+    (
+      await cli(worker, "review-register", {
+        parentThreadId: parent,
+        generation,
+        eventId: "return-2",
+        workerThreadId: worker,
+        taskId: "send",
+        base,
+        head,
+        requestEventId: "review-2",
+      })
+    ).code,
+  ).toBe(0);
+  const followup = {
+    threadId: reviewer,
+    prompt: "review again",
+    generation,
+    eventId: "review-2",
+    model: "claude-opus-5-5",
+    thinking: "medium",
+  };
+  await outcome(
+    rig.call(worker, "autonomy_send", { ...followup, eventId: "unregistered" }),
+    "rejected",
+  );
+  const sendingFollowup = rig.call(worker, "autonomy_send", followup);
+  await settled();
+  rig.ack(3);
+  await outcome(sendingFollowup, "done");
+  const second = rig.call(reviewer, "autonomy_send", {
+    ...report,
+    reviewId: "return-2",
+  });
+  await settled();
+  rig.ack(4);
+  await outcome(second, "done");
+  expect(
+    (
+      await cli(worker, "review-status", {
+        parentThreadId: parent,
+        generation,
+        eventId: "return-2",
+      })
+    ).body,
+  ).toMatchObject({ verdict: "lgtm", requestEventId: "review-2" });
+
+  const message = { threadId: parent, prompt: "worker complete" };
+  const sentMessage = rig.call(worker, "autonomy_send", message);
+  await settled();
+  rig.ack(5);
+  await outcome(sentMessage, "done");
+  await outcome(rig.call(worker, "autonomy_send", message), "rejected");
+  await outcome(
+    rig.call(worker, "autonomy_send", { ...message, generation }),
+    "invalid",
+  );
+  await restart(generation);
+  await outcome(
+    rig.call(worker, "autonomy_send", { ...message, prompt: "after restart" }),
+    "rejected",
+  );
+  rig.finish();
+});

@@ -74,23 +74,28 @@ describe("harnexus autonomy", () => {
       response: {
         version: 1,
         outcome: "done",
-        operations: ["autonomy_event"],
+        operations: ["autonomy_send"],
         reviewProtocol: 1,
       },
       protocol: 1,
+      sendProtocol: 1,
     },
     {
       name: "older bridge",
       response: { version: 1, outcome: "done", operations: ["autonomy_event"] },
       protocol: 0,
+      sendProtocol: 0,
     },
   ])(
     "detects review support from the $name",
-    async ({ response, protocol }) => {
+    async ({ response, protocol, sendProtocol }) => {
       const received = await fakeBridge(() => JSON.stringify(response));
       const run = await harnexus(["autonomy", "review-capabilities"]);
       expect(run.code).toBe(0);
-      expect(JSON.parse(run.stdout)).toEqual({ reviewProtocol: protocol });
+      expect(JSON.parse(run.stdout)).toEqual({
+        reviewProtocol: protocol,
+        sendProtocol,
+      });
       expect(received).toEqual([{ version: 1, query: "capabilities" }]);
     },
   );
@@ -110,48 +115,56 @@ describe("harnexus autonomy", () => {
     expect(JSON.parse(run.stdout).reviewProtocol).toBeUndefined();
   });
 
-  test("forwards an event once without loading local state schemas", async () => {
+  test("forwards a private send request without loading state schemas", async () => {
     const preload = join(dir, "no-schemas.ts");
     await writeFile(
       preload,
-      `
-      Bun.plugin({
-        name: "reject schema loading",
-        setup(builder) {
-          builder.onLoad({ filter: /node_modules[/]zod[/]/ }, () => process.exit(77));
-        },
-      });
-    `,
+      `Bun.plugin({name:"reject schema loading",setup(builder){builder.onLoad({filter:/node_modules[/]zod[/]/},()=>process.exit(77))}})`,
     );
     const received = await fakeBridge((line) =>
       JSON.stringify(
         isQuery(line)
-          ? { version: 1, outcome: "done", operations: ["autonomy_event"] }
+          ? { version: 1, outcome: "done", operations: ["autonomy_send"] }
           : { version: 1, outcome: "done" },
       ),
     );
-    const input = {
-      threadId: "parent",
-      generation: "g",
-      eventId: "e",
-      prompt: "ready",
-    };
-
-    const run = await harnexus(["autonomy", "event"], {
+    const input = { threadId: "parent", prompt: "ready" };
+    const request = join(dir, "request.json");
+    await writeFile(request, JSON.stringify(input), { mode: 0o600 });
+    const run = await harnexus(["autonomy", "send", "--request", request], {
       preload,
-      stdin: JSON.stringify(input),
     });
-
     expect(run.code).toBe(0);
     expect(received).toEqual([
       { version: 1, query: "capabilities" },
-      {
-        version: 1,
-        threadId: CALLER,
-        tool: "autonomy_event",
-        arguments: input,
-      },
+      { version: 1, threadId: CALLER, tool: "autonomy_send", arguments: input },
     ]);
+  });
+
+  test("rejects management fields and unsafe request files before contacting the bridge", async () => {
+    const request = join(dir, "request.json");
+    await writeFile(
+      request,
+      JSON.stringify({ threadId: "parent", prompt: "x", generation: "g" }),
+      { mode: 0o600 },
+    );
+    expect(
+      (await harnexus(["autonomy", "send", "--request", request])).code,
+    ).toBe(5);
+    const unsafe = join(dir, "unsafe.json");
+    await writeFile(
+      unsafe,
+      JSON.stringify({ threadId: "parent", prompt: "x" }),
+      { mode: 0o644 },
+    );
+    const refused = await harnexus(["autonomy", "send", "--request", unsafe]);
+    expect(refused.code).toBe(5);
+    expect(JSON.parse(refused.stdout).message).toContain(
+      "keep its contents private",
+    );
+    expect(
+      (await harnexus(["autonomy", "send", "--request", "relative.json"])).code,
+    ).toBe(5);
   });
 });
 

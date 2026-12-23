@@ -892,6 +892,109 @@ const recoverChild = (
   };
 };
 
+const sendInput = z
+  .strictObject({
+    threadId: id,
+    prompt: z.string().trim().min(1).max(64000),
+    reviewId: id.optional(),
+    review: review.optional(),
+    generation: id.optional(),
+    eventId: id.optional(),
+    model: id.optional(),
+    thinking: id.optional(),
+  })
+  .refine((value) => Boolean(value.reviewId) === Boolean(value.review))
+  .refine((value) => Boolean(value.generation) === Boolean(value.eventId))
+  .refine((value) => !value.review || !value.generation)
+  .refine(
+    (value) => !(value.model || value.thinking) || Boolean(value.generation),
+  );
+
+// Resolve only immutable delegation history; never substitute the current grant for an older handoff.
+export const resolveSend = (
+  statePath: string,
+  caller: string,
+  input: unknown,
+) => {
+  const parsed = sendInput.safeParse(input);
+  if (!id.safeParse(caller).success || !parsed.success)
+    return invalid("invalid autonomous send");
+  const body = parsed.data;
+  return withStore<{
+    kind: "event" | "continue";
+    data: Record<string, unknown>;
+  }>(statePath, (db) => {
+    const links = db
+      .query<
+        { parent: string; generation: string; child: string; caller: string },
+        [string, string, string, string]
+      >(
+        `SELECT h.parent,h.generation,h.child,d.caller FROM delegate_handoffs h
+       JOIN deliveries d USING(parent,generation,eventId)
+       JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child AND s.child=1
+       WHERE (h.child=? AND d.caller=?) OR (h.child=? AND d.caller=?)`,
+      )
+      .all(caller, body.threadId, body.threadId, caller);
+    if (links.length !== 1)
+      return rejected("delegation relationship is absent or ambiguous");
+    const link = links[0]!;
+    const kind = link.child === caller ? "event" : "continue";
+    const key: DeliveryKey = [link.parent, link.generation, ""];
+    if (!isActiveGrant(db, key))
+      return rejected("inactive or stale generation");
+    if (
+      body.generation &&
+      (body.generation !== link.generation || kind !== "continue")
+    )
+      return rejected(
+        "review request generation or direction differs from delegation",
+      );
+    if (kind === "event" && body.threadId !== link.parent && !body.reviewId)
+      return rejected("reviewer return requires a registered reviewId");
+    if (body.reviewId && (kind !== "event" || body.threadId === link.parent))
+      return rejected("review return must target the delegating worker");
+    const eventId =
+      body.reviewId ??
+      body.eventId ??
+      createHash("sha256")
+        .update(
+          canonicalJson({
+            caller,
+            target: body.threadId,
+            generation: link.generation,
+            kind,
+            prompt: body.prompt,
+          }),
+        )
+        .digest("hex");
+    if (body.eventId) {
+      const registered = db
+        .query<{ worker: string }, DeliveryKey>(
+          "SELECT worker FROM review_requests WHERE parent=? AND generation=? AND requestEventId=?",
+        )
+        .get(link.parent, link.generation, body.eventId);
+      if (!registered || registered.worker !== caller)
+        return rejected("review request is not registered to this worker");
+    }
+
+    return {
+      value: {
+        kind,
+        data: {
+          parentThreadId: link.parent,
+          generation: link.generation,
+          eventId,
+          threadId: body.threadId,
+          prompt: body.prompt,
+          ...(body.review && { review: body.review }),
+          ...(body.model && { model: body.model }),
+          ...(body.thinking && { thinking: body.thinking }),
+        },
+      },
+    };
+  });
+};
+
 // Only the transport-confirmed not_sent outcome can re-enter pending. All other
 // receipts keep their protection against resend, including across processes.
 // Committing the pending receipt is the instant a call becomes in flight.

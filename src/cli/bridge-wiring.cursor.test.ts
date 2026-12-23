@@ -5,7 +5,13 @@ import { join } from "node:path";
 
 import { Result } from "better-result";
 
-import { lifecycle } from "../infra/autonomy.boundary.ts";
+import {
+  admit,
+  beginWrite,
+  lifecycle,
+  recordFirstTurn,
+  settle,
+} from "../infra/autonomy.boundary.ts";
 import { createModelCatalog, effortRule } from "../infra/claude/models.ts";
 import { startClaudeSession } from "../infra/claude/session.ts";
 import { fakeClaude } from "../infra/claude/testing/fake-claude.ts";
@@ -945,7 +951,7 @@ describe("Cursor bridge wiring", () => {
         );
         let tools = rig.sdk.calls.find((entry) => entry.operation === "create")
           ?.options?.local?.customTools;
-        if (!tools?.autonomy_event)
+        if (!tools?.autonomy_send)
           return expect.unreachable("autonomy tool missing");
         if (earlier) {
           releases[0]!.resolve();
@@ -955,10 +961,8 @@ describe("Cursor bridge wiring", () => {
 
         if (steer || earlier) {
           expect(
-            await call("parent", "autonomy_continue", {
+            await call("parent", "autonomy_send", {
               threadId: "child",
-              generation,
-              eventId: "more",
               prompt: "additional work",
             }),
           ).toMatchObject({ outcome: "done" });
@@ -972,17 +976,15 @@ describe("Cursor bridge wiring", () => {
           );
           tools = rig.sdk.calls.find((entry) => entry.operation === "resume")
             ?.options?.local?.customTools;
-          if (!tools?.autonomy_event)
+          if (!tools?.autonomy_send)
             return expect.unreachable("resumed autonomy tool missing");
         }
 
         expect(
           JSON.parse(
-            (await tools.autonomy_event.execute(
+            (await tools.autonomy_send.execute(
               {
                 threadId: "parent",
-                generation,
-                eventId: "result",
                 prompt: "work result",
               },
               {},
@@ -1172,7 +1174,7 @@ describe("Cursor bridge wiring", () => {
         ?.options?.local?.customTools;
       if (
         !tools?.autonomy_delegate ||
-        !tools.autonomy_continue ||
+        !tools.autonomy_send ||
         !tools.create_thread ||
         !tools.read_thread
       )
@@ -1202,8 +1204,6 @@ describe("Cursor bridge wiring", () => {
       expect(forwarded[0]?.arguments.prompt).toContain("Perform work");
       const report = {
         threadId: "parent",
-        generation,
-        eventId: "result",
         prompt: "Work complete",
       };
       const reportFrom = async (threadId: string) =>
@@ -1212,7 +1212,7 @@ describe("Cursor bridge wiring", () => {
             JSON.stringify({
               version: 1,
               threadId,
-              tool: "autonomy_event",
+              tool: "autonomy_send",
               arguments: report,
             }),
           ),
@@ -1246,10 +1246,8 @@ describe("Cursor bridge wiring", () => {
       });
       expect(
         JSON.parse(
-          (await tools.autonomy_continue.execute(
+          (await tools.autonomy_send.execute(
             {
-              generation,
-              eventId: "wrong-child",
               threadId: "other",
               prompt: "Continue",
             },
@@ -1259,10 +1257,8 @@ describe("Cursor bridge wiring", () => {
       ).toBe("rejected");
       expect(
         JSON.parse(
-          (await tools.autonomy_continue.execute(
+          (await tools.autonomy_send.execute(
             {
-              generation,
-              eventId: "continue",
               threadId: "child",
               prompt: "Continue",
             },
@@ -1275,10 +1271,8 @@ describe("Cursor bridge wiring", () => {
       lifecycle(path, "stop", "parent", { generation });
       expect(
         JSON.parse(
-          (await tools.autonomy_continue.execute(
+          (await tools.autonomy_send.execute(
             {
-              generation,
-              eventId: "after-stop",
               threadId: "child",
               prompt: "Continue",
             },
@@ -1426,28 +1420,21 @@ describe("Cursor bridge wiring", () => {
         const firstTools = rig.sdk.calls.find(
           (entry) => entry.operation === "create",
         )?.options?.local?.customTools;
-        if (!firstTools?.autonomy_event)
+        if (!firstTools?.autonomy_send)
           return expect.unreachable("worker tools missing");
         const workerEvent = {
           threadId: "parent",
-          generation,
-          eventId: "worker-result",
           prompt: "work result",
         };
         expect(
           JSON.parse(
-            (await firstTools.autonomy_event.execute(
-              workerEvent,
-              {},
-            )) as string,
+            (await firstTools.autonomy_send.execute(workerEvent, {})) as string,
           ),
         ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
         gates[0]!.resolve();
         await until(() => completed(rig.sent) === 1);
-        const continued = await call("parent", "autonomy_continue", {
+        const continued = await call("parent", "autonomy_send", {
           threadId: "worker",
-          generation,
-          eventId: "continue-worker",
           prompt: "Review the result",
         });
         expect(continued).toMatchObject({
@@ -1470,6 +1457,20 @@ describe("Cursor bridge wiring", () => {
         const workerTools = workerResume?.options?.local?.customTools;
         if (!workerTools?.autonomy_delegate)
           return expect.unreachable("worker continuation tools missing");
+        const base = "a".repeat(40);
+        const head = "b".repeat(40);
+        expect(
+          lifecycle(path, "review-register", "worker", {
+            parentThreadId: "parent",
+            generation,
+            eventId: "review-result",
+            workerThreadId: "worker",
+            taskId: "test",
+            base,
+            head,
+            requestEventId: "start-reviewer",
+          }),
+        ).toHaveProperty("value");
         const review = JSON.parse(
           (await workerTools.autonomy_delegate.execute(
             {
@@ -1499,19 +1500,24 @@ describe("Cursor bridge wiring", () => {
         const reviewerTools = rig.sdk.calls.filter(
           (entry) => entry.operation === "create",
         )[1]?.options?.local?.customTools;
-        if (!reviewerTools?.autonomy_event)
+        if (!reviewerTools?.autonomy_send)
           return expect.unreachable("reviewer tools missing");
         const report = {
-          parentThreadId: "parent",
           threadId: "worker",
-          generation,
-          eventId: "review-result",
+          reviewId: "review-result",
+          review: {
+            base,
+            head,
+            verdict: "lgtm",
+            findingIds: [],
+            evidence: "reviewed",
+          },
           prompt: "LGTM base-sha head-sha",
         };
         expect(
           JSON.parse(
-            (await reviewerTools.autonomy_event.execute(
-              { ...report, threadId: "parent", eventId: "wrong-target" },
+            (await reviewerTools.autonomy_send.execute(
+              { ...report, threadId: "parent" },
               {},
             )) as string,
           ).outcome,
@@ -1520,7 +1526,7 @@ describe("Cursor bridge wiring", () => {
         await until(() => completed(rig.sent) === 2);
         expect(
           JSON.parse(
-            (await reviewerTools.autonomy_event.execute(report, {})) as string,
+            (await reviewerTools.autonomy_send.execute(report, {})) as string,
           ),
         ).toMatchObject({ outcome: "done", acknowledgement: "tool_only" });
         await until(
@@ -1588,10 +1594,19 @@ describe("Cursor bridge wiring", () => {
       });
       if (!("value" in grant)) return expect.unreachable("grant unavailable");
       const generation = (grant.value as { generation: string }).generation;
-      for (const sourceThreadId of ["worker-a", "worker-b"])
-        expect(
-          lifecycle(path, "bind", "parent", { generation, sourceThreadId }),
-        ).toHaveProperty("value");
+      for (const sourceThreadId of ["worker-a", "worker-b"]) {
+        const admitted = admit(path, "delegate", "parent", {
+          generation,
+          eventId: sourceThreadId,
+          arguments: { prompt: "work" },
+        });
+        if (!("value" in admitted))
+          return expect.unreachable("delegation unavailable");
+        beginWrite(path, admitted.value, () => {});
+        recordFirstTurn(path, admitted.value, sourceThreadId);
+        settle(path, admitted.value, "done", sourceThreadId);
+      }
+
       rig.sdk.state.wait = () => release.promise;
       await rig.open("worker-a", 80);
       await rig.open("worker-b", 81);
@@ -1605,20 +1620,15 @@ describe("Cursor bridge wiring", () => {
       const providers = rig.sdk.calls
         .filter((call) => call.operation === "create")
         .map((call) => call.options?.local?.customTools);
-      if (!providers[0]?.autonomy_event || !providers[1]?.autonomy_event)
+      if (!providers[0]?.autonomy_send || !providers[1]?.autonomy_send)
         return expect.unreachable("autonomy tools missing");
       const input = {
         threadId: "parent",
-        generation,
-        eventId: "event-a",
         prompt: "result",
       };
       const answers = await Promise.all([
-        providers[0].autonomy_event.execute(input, {}),
-        providers[1].autonomy_event.execute(
-          { ...input, eventId: "event-b" },
-          {},
-        ),
+        providers[0].autonomy_send.execute(input, {}),
+        providers[1].autonomy_send.execute(input, {}),
       ]);
       expect(
         answers.map((answer) => JSON.parse(answer as string).outcome),
@@ -1628,19 +1638,19 @@ describe("Cursor bridge wiring", () => {
         "worker-b",
       ]);
       loseAnswer = true;
-      const unknown = await providers[0].autonomy_event.execute(
-        { ...input, eventId: "unknown" },
+      const unknown = await providers[0].autonomy_send.execute(
+        { ...input, prompt: "unknown" },
         {},
       );
       expect(JSON.parse(unknown as string).outcome).toBe("unknown");
-      const afterUnknown = await providers[0].autonomy_event.execute(
-        { ...input, eventId: "after-unknown" },
+      const afterUnknown = await providers[0].autonomy_send.execute(
+        { ...input, prompt: "after-unknown" },
         {},
       );
       expect(JSON.parse(afterUnknown as string).outcome).toBe("not_sent");
       lifecycle(path, "stop", "parent", { generation });
-      const stale = await providers[1].autonomy_event.execute(
-        { ...input, eventId: "stale" },
+      const stale = await providers[1].autonomy_send.execute(
+        { ...input, prompt: "stale" },
         {},
       );
       expect(JSON.parse(stale as string).outcome).toBe("rejected");
