@@ -656,6 +656,7 @@ describe("Desk responses", () => {
     ],
   });
   const answer = (generation: string, eventId = "answer-1") => ({
+    deskProtocol: 1,
     parentThreadId: parent,
     generation,
     taskId: "task",
@@ -690,6 +691,33 @@ describe("Desk responses", () => {
     ).toBe(0);
     return generation;
   };
+
+  test.each([
+    { name: "missing self report", selfReport: undefined },
+    { name: "malformed self report", selfReport: "invalid" },
+  ])("rejects top-level questions with $name", async ({ selfReport }) => {
+    const generation = await activate();
+    const payload = {
+      questions: reportQuestions,
+      ...(selfReport === undefined ? {} : { selfReport }),
+    };
+    expect(
+      (
+        await cli(parent, "report-write", {
+          parentThreadId: parent,
+          generation,
+          taskId: "task",
+          eventId: "report",
+          expectedRevision: 0,
+          workerThreadId: null,
+          payload,
+        })
+      ).code,
+    ).toBe(0);
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation))).code,
+    ).not.toBe(0);
+  });
 
   test("delivers one registered answer only to its parent and keeps its receipt", async () => {
     const generation = await activateDesk();
@@ -781,6 +809,24 @@ describe("Desk responses", () => {
         })
       ).code,
     ).not.toBe(0);
+  });
+
+  test("requires the Desk protocol in the actual transport request", async () => {
+    const generation = await activateDesk();
+    expect(
+      (await cli(parent, "desk-register", snapshot(generation))).code,
+    ).toBe(0);
+    const { deskProtocol: _deskProtocol, ...oldRequest } = answer(generation);
+    expect(admit(path, "desk", "caller", oldRequest)).toHaveProperty(
+      "outcome",
+      "invalid",
+    );
+    expect(
+      admit(path, "desk", "caller", { ...oldRequest, deskProtocol: 0 }),
+    ).toHaveProperty("outcome", "invalid");
+    expect(admit(path, "desk", "caller", answer(generation))).toHaveProperty(
+      "value",
+    );
   });
 
   test("fences a queued write when the task revision changes or the grant stops", async () => {

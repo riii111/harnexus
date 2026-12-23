@@ -165,9 +165,21 @@ export const callV1 = async (
       message: `the bridge does not offer ${call.tool}`,
     };
 
+  if (call.tool === "autonomy_desk" && offered.deskProtocol !== 1)
+    return {
+      outcome: "unsupported",
+      message: "the bridge does not offer Desk protocol 1",
+    };
+
   const answer = await requestLine(
     path,
-    JSON.stringify({ version: PROTOCOL_VERSION, ...call }),
+    JSON.stringify({
+      version: PROTOCOL_VERSION,
+      ...call,
+      ...(call.tool === "autonomy_desk" && {
+        arguments: { ...call.arguments, deskProtocol: 1 },
+      }),
+    }),
     ANSWER_TIMEOUT_MS,
   );
   // A socket that could not be connected to never received the call; any other failure came after it was written.

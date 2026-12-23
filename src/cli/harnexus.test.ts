@@ -175,7 +175,12 @@ describe("harnexus autonomy", () => {
     const received = await fakeBridge((line) =>
       JSON.stringify(
         isQuery(line)
-          ? { version: 1, outcome: "done", operations: ["autonomy_desk"] }
+          ? {
+              version: 1,
+              outcome: "done",
+              operations: ["autonomy_desk"],
+              deskProtocol: 1,
+            }
           : { version: 1, outcome: "done" },
       ),
     );
@@ -194,9 +199,37 @@ describe("harnexus autonomy", () => {
     expect(run.code).toBe(0);
     expect(received).toEqual([
       { version: 1, query: "capabilities" },
-      { version: 1, threadId: CALLER, tool: "autonomy_desk", arguments: input },
+      {
+        version: 1,
+        threadId: CALLER,
+        tool: "autonomy_desk",
+        arguments: { ...input, deskProtocol: 1 },
+      },
     ]);
   });
+
+  test.each([
+    { name: "missing", protocol: undefined },
+    { name: "older", protocol: 0 },
+    { name: "invalid", protocol: "1" },
+  ])(
+    "does not send a Desk response with $name protocol",
+    async ({ protocol }) => {
+      const received = await fakeBridge(() =>
+        JSON.stringify({
+          version: 1,
+          outcome: "done",
+          operations: ["autonomy_desk"],
+          ...(protocol === undefined ? {} : { deskProtocol: protocol }),
+        }),
+      );
+      const run = await harnexus(["autonomy", "desk-send"], {
+        stdin: JSON.stringify({ parentThreadId: "parent" }),
+      });
+      expect(run.code).not.toBe(0);
+      expect(received).toEqual([{ version: 1, query: "capabilities" }]);
+    },
+  );
 
   test.each([{ op: "event" }, { op: "continue" }])(
     "rejects the retired $op entry point",

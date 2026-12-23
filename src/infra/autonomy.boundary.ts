@@ -115,6 +115,7 @@ const deskSnapshot = z.strictObject({
     ),
 });
 const deskInput = z.strictObject({
+  deskProtocol: z.literal(1),
   parentThreadId: id,
   generation: id,
   taskId: id,
@@ -661,10 +662,9 @@ const deskReportMatches = (
       : (report.workerPayload ?? "null"),
   );
   if (!isObject(payload)) return false;
-  const source =
-    report.worker === null && isObject(payload.selfReport)
-      ? payload.selfReport
-      : payload;
+  if (report.worker === null && !isObject(payload.selfReport)) return false;
+  const source = report.worker === null ? payload.selfReport : payload;
+  if (!isObject(source)) return false;
   if (!Array.isArray(source.questions)) return snapshot.questions.length === 0;
   const questions: unknown[] = source.questions;
   return snapshot.questions.every((question) => {
@@ -1736,23 +1736,15 @@ export const beginWrite = <T>(
         event.revision !== event.currentRevision
       )
         return rejected("Desk task changed before transport write");
-      if (
-        !deskReportMatches(
-          db,
-          admission.parentThreadId,
-          deskSnapshot.parse(JSON.parse(event.snapshot)),
-        )
-      )
+      const snapshot = deskSnapshot.parse(JSON.parse(event.snapshot));
+      if (!deskReportMatches(db, admission.parentThreadId, snapshot))
         return rejected("report changed before transport write");
-      if (
-        Date.parse(deskSnapshot.parse(JSON.parse(event.snapshot)).expiresAt) <=
-        Date.now()
-      )
+      if (Date.parse(snapshot.expiresAt) <= Date.now())
         return rejected("Desk task expired before transport write");
       if (event.questionId !== null) {
-        const question = deskSnapshot
-          .parse(JSON.parse(event.snapshot))
-          .questions.find((item) => item.id === event.questionId);
+        const question = snapshot.questions.find(
+          (item) => item.id === event.questionId,
+        );
         if (!question || Date.parse(question.expiresAt) <= Date.now())
           return rejected("question expired before transport write");
       }
