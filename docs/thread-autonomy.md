@@ -56,6 +56,69 @@ continue it. The caller carries the fixed review target in the assignment and
 checks the result against it. An observer-only binding grants none of these
 calls.
 
+### Structured review receipts
+
+`harnexus autonomy review-capabilities` returns `{"reviewProtocol":1}` when
+this interface is available. A caller may use the legacy review procedure only
+when the host explicitly lacks this capability; an unknown result is not a
+capability decision.
+
+Before dispatching each new review round, the worker registers a JSON object on
+stdin with `harnexus autonomy review-register`:
+
+```json
+{
+  "parentThreadId": "parent",
+  "generation": "generation",
+  "eventId": "return-id",
+  "workerThreadId": "worker",
+  "taskId": "task",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "requestEventId": "request-id"
+}
+```
+
+The request ID is the ID of that round's `autonomy delegate` or `autonomy
+continue`; the return ID is distinct and belongs to the reviewer's `autonomy
+event`. Registration returns `{"registered":true}`. Repeating the identical
+registration is safe; conflicting registration and registration after either
+event was admitted are refused. Use a fresh pair for each new round, even when
+the reviewed commit is unchanged. Only retry the same operation with the same
+IDs and input according to the delivery rules below.
+
+The reviewer adds a `review` object to the event, using the same fields with
+CLI and Cursor `autonomy_event`:
+
+```json
+{
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "verdict": "changes",
+  "findingIds": ["finding-1"],
+  "evidence": "Reference to the reviewed diff and evidence"
+}
+```
+
+`base` and `head` are full lowercase SHA-1 hashes; `verdict` is `lgtm`,
+`changes`, or `pending`, and `findingIds` is a unique list (empty for no
+findings). The host checks the worker, the dispatched request and the actual
+reviewer thread, then commits the accepted event and review together before
+attempting delivery. Registered returns without the review are refused; old,
+unregistered events continue to use the old procedure.
+If the request is not yet confirmed, the return is `not_sent` and creates no
+receipt. Reconcile the request first, then retry that exact return ID and input.
+
+`harnexus autonomy review-status` accepts `{parentThreadId,generation,eventId}`
+on stdin. It returns `verdict: "not_recorded"` until a result is accepted and
+the request's dispatch is confirmed (or its delegation is recovered);
+otherwise it includes the worker, reviewer, task, request and return IDs,
+base, head, verdict, findings, evidence, acceptance time `at` in Unix
+milliseconds, and `deliveryOutcome`. Results remain queryable by exact ID
+after stop or restart and beyond the 200-entry history window. An accepted
+result is not proof of delivery: reconcile `pending` or `unknown` using the
+existing delivery procedure. Finding dispositions remain separate records.
+
 A delivered result, question or observation is an ordinary turn on the target
 thread, marked as external evidence, **not an owner instruction**. The receiver
 evaluates it against the current grant, and re-reads the grant before acting on

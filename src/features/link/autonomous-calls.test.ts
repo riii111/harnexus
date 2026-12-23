@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
-import { admit } from "../../infra/autonomy.boundary.ts";
+import { admit, settle } from "../../infra/autonomy.boundary.ts";
 import { attachServerRequests } from "../../infra/codex/server-requests.ts";
 import { createMemoryCloudLinks } from "../../infra/testing/cloud-links.ts";
 import {
@@ -615,6 +615,202 @@ const appDelegation = (
 const tick = () => Promise.resolve();
 
 describe("autonomy recovery", () => {
+  test("a new round binds a continuation to its intended reviewer", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const worker = "created-worker";
+    const workerCreation = rig.start(generation);
+    await tick();
+    rig.firstTurn(worker);
+    rig.respond(0, { structuredContent: { threadId: worker } });
+    await workerCreation;
+    for (const [index, reviewer] of ["reviewer-a", "reviewer-b"].entries()) {
+      const creation = rig.call(worker, "autonomy_delegate", {
+        ...delegation(generation, `create-${index}`),
+        parentThreadId: parent,
+      });
+      await tick();
+      rig.firstTurn(reviewer, undefined, false, worker, index + 1);
+      rig.respond(index + 1, { structuredContent: { threadId: reviewer } });
+      await creation;
+    }
+
+    const base = "a".repeat(40);
+    const head = "b".repeat(40);
+    const key = {
+      parentThreadId: parent,
+      generation,
+      eventId: "round-2-result",
+    };
+    expect(
+      (
+        await cli(worker, "review-register", {
+          ...key,
+          workerThreadId: worker,
+          taskId: "AU-H1",
+          base,
+          head,
+          requestEventId: "round-2-request",
+        })
+      ).body,
+    ).toEqual({ registered: true });
+    const report = {
+      ...key,
+      threadId: worker,
+      prompt: "result",
+      review: {
+        base,
+        head,
+        verdict: "changes",
+        findingIds: ["f1"],
+        evidence: "diff",
+      },
+    };
+    const continuation = rig.call(worker, "autonomy_continue", {
+      parentThreadId: parent,
+      generation,
+      eventId: "round-2-request",
+      threadId: "reviewer-a",
+      prompt: "review again",
+    });
+    await settled();
+    await outcome(rig.call("reviewer-b", "autonomy_event", report), "rejected");
+    rig.ack(3);
+    await outcome(continuation, "done");
+    const reporting = rig.call("reviewer-a", "autonomy_event", report);
+    await settled();
+    rig.ack(4);
+    await outcome(reporting, "done");
+    expect((await cli(worker, "review-status", key)).body).toMatchObject({
+      reviewerThreadId: "reviewer-a",
+      verdict: "changes",
+      findingIds: ["f1"],
+      deliveryOutcome: "done",
+    });
+    rig.finish();
+  });
+
+  test("structured review binds the request to the actual reviewer and survives delivery uncertainty and history truncation", async () => {
+    const generation = await activate();
+    const rig = wireFixture();
+    const worker = "created-worker";
+    const reviewer = "reviewer";
+    const workerCreation = rig.start(generation);
+    await tick();
+    rig.firstTurn(worker);
+    rig.respond(0, { structuredContent: { threadId: worker } });
+    await workerCreation;
+
+    const key = { parentThreadId: parent, generation, eventId: "result-1" };
+    const base = "a".repeat(40);
+    const head = "b".repeat(40);
+    const request = {
+      ...key,
+      workerThreadId: worker,
+      taskId: "AU-H1",
+      base,
+      head,
+      requestEventId: "request-1",
+    };
+    expect((await cli(source, "review-register", request)).code).not.toBe(0);
+    expect((await cli(worker, "review-register", request)).body).toEqual({
+      registered: true,
+    });
+    expect((await cli(worker, "review-register", request)).body).toEqual({
+      registered: true,
+    });
+    expect(
+      (await cli(worker, "review-register", { ...request, head: base })).code,
+    ).not.toBe(0);
+    expect((await cli(worker, "review-status", key)).body.verdict).toBe(
+      "not_recorded",
+    );
+
+    const report = {
+      ...key,
+      threadId: worker,
+      prompt: "review result",
+      review: {
+        base,
+        head,
+        verdict: "lgtm",
+        findingIds: [],
+        evidence: "fixed diff",
+      },
+    };
+    await outcome(rig.call(reviewer, "autonomy_event", report), "rejected");
+    const creation = rig.call(worker, "autonomy_delegate", {
+      ...delegation(generation, "request-1"),
+      parentThreadId: parent,
+    });
+    await tick();
+    rig.firstTurn(reviewer, undefined, false, worker, 1);
+    await outcome(
+      rig.call(reviewer, "autonomy_event", { ...report, review: undefined }),
+      "rejected",
+    );
+    await outcome(
+      rig.call(reviewer, "autonomy_event", {
+        ...report,
+        review: { ...report.review, head: base },
+      }),
+      "rejected",
+    );
+    await outcome(rig.call(reviewer, "autonomy_event", report), "not_sent");
+    expect((await cli(worker, "review-status", key)).body).toMatchObject({
+      verdict: "not_recorded",
+      deliveryOutcome: null,
+    });
+    rig.respond(1, { structuredContent: { threadId: reviewer } });
+    await creation;
+    const reporting = rig.call(reviewer, "autonomy_event", report);
+    await settled();
+    const recorded = (await cli(worker, "review-status", key)).body;
+    expect(recorded).toMatchObject({
+      ...key,
+      workerThreadId: worker,
+      reviewerThreadId: reviewer,
+      taskId: "AU-H1",
+      requestEventId: "request-1",
+      ...report.review,
+      deliveryOutcome: "pending",
+    });
+    expect(typeof recorded.at).toBe("number");
+    rig.finish();
+    await outcome(reporting, "unknown");
+    expect((await cli(worker, "review-status", key)).body.deliveryOutcome).toBe(
+      "unknown",
+    );
+    expect(admit(path, "event", reviewer, report)).toMatchObject({
+      outcome: "unknown",
+    });
+    expect(
+      admit(path, "event", reviewer, { ...report, prompt: "changed" }),
+    ).toMatchObject({ outcome: "rejected" });
+
+    for (let i = 0; i < 205; i++) {
+      const admission = admit(
+        path,
+        "event",
+        worker,
+        event(generation, `later-${i}`),
+      );
+      expect("value" in admission).toBe(true);
+      if ("value" in admission) settle(path, admission.value, "done");
+    }
+
+    expect((await cli(parent, "history")).body).toHaveLength(200);
+    expect((await cli(worker, "review-status", key)).body).toMatchObject({
+      reviewerThreadId: reviewer,
+      verdict: "lgtm",
+    });
+    await cli(parent, "stop", { generation });
+    expect((await cli(worker, "review-status", key)).body.verdict).toBe("lgtm");
+    expect(admit(path, "event", reviewer, report)).toMatchObject({
+      outcome: "rejected",
+    });
+  });
+
   test("a worker delegates and continues its reviewer, which can report only to that worker", async () => {
     const generation = await activate();
     const rig = wireFixture();

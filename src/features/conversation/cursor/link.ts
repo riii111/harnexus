@@ -95,6 +95,18 @@ export const cursorLink = ({
           threadId: { type: "string" },
           parentThreadId: { type: "string" },
           prompt: { type: "string" },
+          review: {
+            type: "object",
+            properties: {
+              base: { type: "string", pattern: "^[0-9a-f]{40}$" },
+              head: { type: "string", pattern: "^[0-9a-f]{40}$" },
+              verdict: { type: "string", enum: ["lgtm", "changes", "pending"] },
+              findingIds: { type: "array", items: { type: "string" } },
+              evidence: { type: "string" },
+            },
+            required: ["base", "head", "verdict", "findingIds", "evidence"],
+            additionalProperties: false,
+          },
           arguments: { type: "object", additionalProperties: true },
           model: { type: "string" },
           thinking: { type: "string" },
