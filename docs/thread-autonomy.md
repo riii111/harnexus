@@ -517,6 +517,11 @@ to the commands. Do not connect this interface to a live picker or scheduler.
 Submit the example with `harnexus autonomy reservation-propose < proposal.json`.
 Query with `reservation-status` and either `{ "operationId":
 "example-create-1" }` or `{ "reservationId": "example-reservation-1" }`.
+Use `reservation-get` with `{ "reservationId": "example-reservation-1" }`
+to read the current saved proposal, status, fixed `parentThreadId` and
+`generation` together. The parent and generation are null until established.
+Contradictory records return an unknown status instead of attaching another
+generation. A missing reservation returns `{ "error": "not_found" }`.
 A successful response contains both IDs, the host-generated `revision`, and a
 status. Submit a complete replacement with a new operation ID and the current
 revision as `expectedRevision`. Cancel with `reservation-cancel` and
@@ -549,3 +554,81 @@ started; a CLI-supplied parent or `idle` flag is not evidence of this. An
 unanswered provisioning attempt stays recorded and cannot be sent again. The
 current fixture does not implement provider-side lookup or recovery, and does
 not wire the adapters into the production CLI.
+
+### Reservation observations and operation decisions
+
+The host reads reservation candidates and preflight observations by invoking
+the registered executable `~/.config/harnexus/adapters/reservation-observe`
+without arguments and with identifiers on standard input. The executable and
+its directories must be owned by the local user, cannot be writable by others,
+and cannot be symbolic links. A missing or invalid executable leaves the
+observation unavailable. The candidate response must match the requested task
+and slot. A preflight response must match the reservation ID, revision and the candidate
+saved at confirmation. Its observation time cannot be in the future, and its
+validity interval is at most 30 seconds and must still be open. The host also
+compares the saved proposal with the approved reservation and rechecks the
+reservation and time after the external read. Failed or malformed reads do not
+permit a start. This reader does not itself start a reservation.
+
+The candidate request is `{ "kind": "candidate", "taskId": "...",
+"slotId": "..." }`; its response is `{ "candidate": { ... } }`. A candidate
+contains `taskId`, `identities`, `repositories`, `issues`, `operations`,
+`slotId`, `startsAt`, `endsAt`, `slotLimit` and `continuationLimit`. The two
+times are RFC3339 strings with a time zone.
+
+The preflight request is `{ "kind": "preflight", "taskId": "...", "slotId":
+"...", "reservationId": "...", "revision": "..." }`. The response contains
+the same `candidate`, `reservationId` and `revision`, plus `clear`,
+`observedAt` and `validUntil`. The last two are Unix milliseconds. A conflict
+returns `clear: false`; an unavailable or incomplete observation exits nonzero.
+
+For isolated integration tests, `harnexus autonomy reservation-permission`
+accepts `{ "sourceThreadId": "...", "operation": "...", "repository":
+"owner/repo" }` on standard input; `repository` may be null when the operation
+is unknown. The response is `{ "decision": "allowed" | "denied" |
+"not_reserved" | "unknown" }`. Parent and recorded descendant membership,
+the active generation, expiry, operation, repository and local time are
+checked in the host store. Unconfirmed descendants, ambiguous membership,
+invalid data and unavailable state are unknown. Once any reservation or
+unresolved parent creation exists, an unrecognized source is unknown: the
+existing records cannot prove that it is not an unrecorded descendant.
+
+This command does not authenticate its caller or classify commands. Its result
+alone is not authorization. Do not connect it to the general operation hook:
+unknown sources would also include ordinary work. Reserved execution remains
+disabled until a trusted execution context identifies the actual source and
+classifies every operation, including all descendants, without affecting the
+existing manual path.
+
+### Preparing a saved reservation
+
+On macOS, `reservation-prepare` takes `{ "reservationId": "...", "revision":
+"..." }` and asks the running bridge to prepare that saved version. The bridge
+reads the candidate from the registered adapter, checks it against the proposal, and presents the
+saved conditions in a dedicated window. Confirming the window invokes macOS
+owner authentication; the browser and command input cannot supply a decision.
+After confirmation the bridge starts a non-ephemeral app-server thread without
+a turn, records its ID, and checks its empty history before marking it ready.
+The parent currently uses the host user's home directory as its working
+directory; selecting and enforcing the target repository's working directory
+is still required before activation.
+
+A failed or unanswered confirmation or parent creation is unknown and must
+not be repeated automatically. The parent ID is retained if creation returned
+before a later check failed. The observed app-server version can read and
+resume an empty parent after restart, but its sidebar visibility and other
+versions have not been verified. The native window has been compiled, but its
+actual interaction and OS authentication have not been tested in this
+isolated workflow.
+
+A confirmed refusal returns `declined` from status, get and prepare for that
+version. It is distinct from an unanswered confirmation and cannot be
+confirmed again. A deliberate proposal change creates a new version; the
+declined version may also be cancelled.
+
+`reservation-notify` and `reservation-consume` are wired but return
+`unavailable`: reserved execution is statically disabled. It must stay
+disabled until a trusted execution profile enforces the restrictions for all
+operations and descendants, and the fixed parent's identity and idle state can
+be protected through the actual notification write. The host never derives
+permission to start from the timer or from these command inputs.

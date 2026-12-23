@@ -16,7 +16,7 @@ type ConfirmationResult = {
   revision: string;
   decision: "confirmed" | "declined";
 };
-type Confirmation = (request: {
+export type Confirmation = (request: {
   requestId: string;
   reservationId: string;
   revision: string;

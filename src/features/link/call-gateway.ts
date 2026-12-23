@@ -1,10 +1,22 @@
+import { userInfo } from "node:os";
+
 import { z } from "zod";
 
+import { withReservationStore } from "../../infra/autonomy.boundary.ts";
 import type { CloudLinkReservations } from "../../infra/cloud-links.ts";
+import { reservationParentProvisioner } from "../../infra/codex/reservation-parent.ts";
 import type {
   ServerRequest,
   ServerRequestError,
 } from "../../infra/codex/server-requests.ts";
+import {
+  notifyReservation,
+  RESERVED_EXECUTION_ENABLED,
+} from "../../infra/reservation-execution.boundary.ts";
+import { reservationHost } from "../../infra/reservation-host.boundary.ts";
+import { nativeReservationConfirmation } from "../../infra/reservation-native-confirmation.boundary.ts";
+import { reservationObservations } from "../../infra/reservation-observation.boundary.ts";
+import { prepareReservation } from "../../infra/reservation-prepare.boundary.ts";
 import { parseJson } from "../../lib/json.boundary.ts";
 import { isObject } from "../../lib/object.ts";
 import { createSerialQueue } from "../../lib/serial-queue.ts";
@@ -134,6 +146,7 @@ export const createCallGateway = ({
     }
 
     const { threadId, tool, arguments: args } = call.data;
+
     return run(threadId, tool, args);
   };
 
@@ -161,6 +174,53 @@ export const createCallGateway = ({
         message: `expected {"version":1,"query":"capabilities"} or {"version":1,"threadId","tool","arguments"} with tool one of ${TOOLS_V1.join(", ")}`,
       };
     const { threadId, tool, arguments: args } = call.data;
+
+    if (tool === "reservation_notify") {
+      if (!RESERVED_EXECUTION_ENABLED)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "done",
+          result: { status: "unavailable" },
+        };
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+      const result = await withReservationStore(autonomyStatePath, (db) =>
+        notifyReservation(
+          db,
+          args,
+          reservationHost(db),
+          request,
+          RESERVED_EXECUTION_ENABLED,
+        ),
+      );
+      return "value" in result
+        ? { version: PROTOCOL_VERSION, outcome: "done", result: result.value }
+        : { version: PROTOCOL_VERSION, ...result };
+    }
+
+    if (tool === "reservation_prepare") {
+      if (autonomyStatePath === undefined)
+        return {
+          version: PROTOCOL_VERSION,
+          outcome: "not_sent",
+          message: "autonomy unavailable on this bridge",
+        };
+      const observations = reservationObservations();
+      const result = await withReservationStore(autonomyStatePath, (db) =>
+        prepareReservation(db, args, {
+          candidate: observations.candidate,
+          confirm: nativeReservationConfirmation,
+          provision: reservationParentProvisioner(request, userInfo().homedir),
+        }),
+      );
+      return "value" in result
+        ? { version: PROTOCOL_VERSION, outcome: "done", result: result.value }
+        : { version: PROTOCOL_VERSION, ...result };
+    }
 
     if (tool === "send_to_ordinary_thread") {
       if (autonomyStatePath === undefined)
@@ -577,6 +637,8 @@ export const TOOLS_V1 = [
   "autonomy_send",
   "autonomy_delegate",
   "autonomy_desk",
+  "reservation_prepare",
+  "reservation_notify",
 ] as const;
 
 const ORDINARY_SEND = z.strictObject({

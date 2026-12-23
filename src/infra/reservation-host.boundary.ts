@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 
+import { reservationObservations } from "./reservation-observation.boundary.ts";
 import { reservationPolicy } from "./reservation-policy.ts";
 import type { Reservation } from "./reservation-state.ts";
 import {
@@ -21,6 +22,15 @@ type Host = {
   clock: () => Date;
   observe?: (reservation: Reservation) => Promise<Observation | null>;
 };
+
+export const reservationHost = (db: Database): Host => {
+  const observations = reservationObservations();
+  return {
+    clock: () => new Date(),
+    observe: (reservation) => observations.observe(db, reservation),
+  };
+};
+
 type Answer = { ok: true; generation: string } | { ok: false; reason: string };
 
 const withObservation = async <T extends { ok: boolean }>(
@@ -206,6 +216,70 @@ export const beginVerifiedNotification = async <T>(
         }
       })
       .immediate();
+  });
+};
+
+export const beginFencedReservationNotification = async <T>(
+  db: Database,
+  id: string,
+  revision: string,
+  host: Host,
+  send: (guardWrite: (write: () => void) => boolean) => T,
+): Promise<
+  | { ok: true; value: T; attempt: number; didWrite: () => boolean }
+  | { ok: false; reason: string }
+> => {
+  if (db.inTransaction) return { ok: false, reason: "outer_transaction" };
+  return withObservation(db, id, revision, host, (check) => {
+    const admitted = db
+      .transaction(() => {
+        const failure = check();
+        if (failure) return { ok: false, reason: failure } as const;
+        const status = reservationNotificationStatus(db, id, revision);
+        if (status?.outcome !== "pending")
+          return { ok: false, reason: "not_pending" } as const;
+        db.run(
+          "UPDATE reservation_notifications SET outcome='sending' WHERE id=? AND revision=? AND outcome='pending'",
+          [id, revision],
+        );
+        return { ok: true, attempt: status.attempt } as const;
+      })
+      .immediate();
+    if (!admitted.ok) return admitted;
+    let writeStarted = false;
+    const guardWrite = (write: () => void) =>
+      db
+        .transaction(() => {
+          if (writeStarted) return false;
+          const current = reservationNotificationStatus(db, id, revision);
+          if (
+            current?.outcome !== "sending" ||
+            current.attempt !== admitted.attempt
+          )
+            return false;
+          if (check()) {
+            db.run(
+              "UPDATE reservation_notifications SET outcome='not_sent' WHERE id=? AND revision=? AND attempt=? AND outcome='sending'",
+              [id, revision, admitted.attempt],
+            );
+            return false;
+          }
+
+          writeStarted = true;
+          write();
+          return true;
+        })
+        .immediate();
+    try {
+      return {
+        ok: true,
+        value: send(guardWrite),
+        attempt: admitted.attempt,
+        didWrite: () => writeStarted,
+      } as const;
+    } catch {
+      return { ok: false, reason: "delivery_unknown" } as const;
+    }
   });
 };
 
