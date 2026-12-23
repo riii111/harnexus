@@ -343,3 +343,29 @@ A registered name is not a credential. Registration, binding and the
 generation keep a stale or misdirected observer from waking a parent, and the
 inbox folder refuses other OS users. Code running as the same OS user can still
 register a name or send under one.
+
+## Scheduled reservations under development
+
+The reservation store is an isolated prototype; it is not connected to a CLI,
+the bridge, or a scheduler. It cannot approve a reservation or start a parent.
+The reservation ID, revision, fixed parent, main report task ID, grant, window,
+expiry, task identities and slot belong in the same host database as the parent
+registration. A revision cannot change its main task, and a parent belongs to
+one reservation. Issue `gh:org/repo#7` maps to report task ID `org/repo#7`;
+`manual:example` maps to `manual/example`.
+
+The host must serialize identity claims, slot consumption, parent generation and
+reservation consumption. Cancellation after consumption retains the claims
+until child activity is resolved. Crew's comparison inputs and results are not
+proof of approval or current observations.
+
+Before any execution path is connected, the host needs a trusted approval and
+parent-provisioning entry point, current trusted assignment and PR observations,
+and a host clock. Recheck the observation's validity, reservation revision,
+identity claims and time after external reads without holding the database lock
+during those reads. Defer when existing manual activity cannot be identified.
+Operation permissions must come from an explicit allowlist consistent with the
+approved target; merge is never permitted by a reservation. Hooks must enforce
+the night-time GitHub write restriction and identify the reserved parent and its
+children. Integration with manual start, stop and report registration follows
+H2; uncertain delivery must never restart through the old path.
