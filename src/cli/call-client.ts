@@ -46,7 +46,7 @@ const QUERY_TIMEOUT_MS = 10_000;
 
 export const reviewCapabilities = async (
   env: Record<string, string | undefined>,
-): Promise<{ reviewProtocol: 0 | 1 } | ClientAnswer> => {
+): Promise<{ reviewProtocol: 0 | 1; sendProtocol: 0 | 1 } | ClientAnswer> => {
   const socket = loadCallerSocket(env);
   if (socket.isErr())
     return { outcome: "invalid", message: socket.error.message };
@@ -76,7 +76,10 @@ export const reviewCapabilities = async (
       outcome: "unknown",
       message: "bridge capability response is not understood",
     };
-  return { reviewProtocol: offered.reviewProtocol === 1 ? 1 : 0 };
+  return {
+    reviewProtocol: offered.reviewProtocol === 1 ? 1 : 0,
+    sendProtocol: offered.operations.includes("autonomy_send") ? 1 : 0,
+  };
 };
 
 export const deskCapabilities = async (

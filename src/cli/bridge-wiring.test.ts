@@ -392,11 +392,9 @@ describe("connectClaudeThreads", () => {
         if (backing === "ack") setBackingState(nativeUnread);
         const report = {
           threadId: WORKER_A,
-          eventId: "final",
-          generation,
           prompt: "Final finding",
         };
-        expect(await call("child-1", "autonomy_event", report)).toMatchObject({
+        expect(await call("child-1", "autonomy_send", report)).toMatchObject({
           outcome: "done",
           acknowledgement: "tool_only",
         });

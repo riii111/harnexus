@@ -6,6 +6,7 @@ import {
   beginWrite,
   type Dispatch,
   recordFirstTurn,
+  resolveSend,
   settle,
 } from "../../infra/autonomy.boundary.ts";
 import type { ServerRequest } from "../../infra/codex/server-requests.ts";
@@ -144,4 +145,24 @@ export const autonomousCall = async (
         outcome: "unknown",
         message: "could not record delivery outcome; do not retry",
       };
+};
+
+export const autonomousSend = async (
+  path: string,
+  callerThreadId: string,
+  data: Record<string, unknown>,
+  run: (
+    tool: "create_thread" | "send_message_to_thread",
+    args: Record<string, unknown>,
+  ) => Promise<CallResult>,
+): Promise<CallResult> => {
+  const resolved = resolveSend(path, callerThreadId, data);
+  if (!("value" in resolved)) return resolved;
+  return autonomousCall(
+    path,
+    resolved.value.kind,
+    callerThreadId,
+    resolved.value.data,
+    run,
+  );
 };
