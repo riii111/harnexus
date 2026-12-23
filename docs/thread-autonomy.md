@@ -369,3 +369,28 @@ approved target; merge is never permitted by a reservation. Hooks must enforce
 the night-time GitHub write restriction and identify the reserved parent and its
 children. Integration with manual start, stop and report registration follows
 H2; uncertain delivery must never restart through the old path.
+
+### Reservation permission prototype
+
+The isolated policy uses the target levels `research`, `implementation` and
+`draft_pr`. The explicit operations are `research`, `implementation`,
+`draft_pr` and `github_write`. The target itself must be explicitly present;
+operations above that target, unknown operations, duplicates and `merge` are
+rejected. A target does not add lower-level operations. `draft_pr` also requires
+an explicit `github_write` grant. Only `draft_pr` and `github_write` represent
+GitHub writes, and both are refused from 22:00 inclusive to 05:00 exclusive in
+the host's local time. Scheduled starts are refused in that interval as well.
+
+The future hook contract must classify each actual operation and repository,
+reject unclassified commands and merge, and query the host with the source
+thread from a trusted execution context. The host must resolve reservation
+membership, the active parent and generation, the approved scope and the local
+time itself. A decision may be `allowed`, `denied`, `not_reserved`, or
+`unknown`; `not_reserved` requires a positive determination that the source is
+outside every reservation. Failure to resolve ancestry, state, scope, time or
+the operation yields `unknown`, never permission. Recheck immediately before
+each operation, including for children and after a stop or expiry. The broad
+`github_write` classification must not turn an unclassified or merge command
+into an allowed operation; the hook must separately recognize the actual write.
+This contract is not yet exposed by the host or hook, and the prototype's
+injected context is only an isolated test fixture.

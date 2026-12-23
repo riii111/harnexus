@@ -1,3 +1,5 @@
+import { validReservationPermissions } from "./reservation-policy.ts";
+
 export type Reservation = {
   id: string;
   revision: string;
@@ -43,7 +45,10 @@ export const checkConsumption = (
   const { startsAt, endsAt, expiresAt } = reservation;
   const { now, slot } = check;
   if (
-    !["research", "implementation", "draft_pr"].includes(reservation.target) ||
+    !validReservationPermissions(
+      reservation.target,
+      reservation.grant.operations,
+    ) ||
     ![startsAt, endsAt, expiresAt, now, slot.startsAt, slot.endsAt].every(
       Number.isSafeInteger,
     ) ||

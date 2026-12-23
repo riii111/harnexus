@@ -25,7 +25,7 @@ const reservation = (): Reservation => ({
     scope: "one issue",
     repositories: ["org/repo"],
     issues: ["org/repo#7"],
-    operations: ["research"],
+    operations: ["research", "implementation", "draft_pr", "github_write"],
   },
   startsAt: 100,
   endsAt: 200,
@@ -73,13 +73,31 @@ describe("reservation identity", () => {
 });
 
 describe("reservation store", () => {
+  test("rejects operations that do not authorize the target", () => {
+    const db = store();
+    const original = reservation();
+    const inconsistent = {
+      ...original,
+      grant: { ...original.grant, operations: ["research"] },
+    };
+    expect(
+      approveReservation(db, inconsistent, ["gh:org/repo#7"], null),
+    ).toEqual({ ok: false, reason: "invalid_reservation" });
+    expect(findReservation(db, "r1")).toBeNull();
+    expect(reserveManualIdentities(db, "other", ["gh:org/repo#7"])).toEqual({
+      ok: true,
+    });
+    db.close();
+  });
   test("serializes manual and reservation claims across aliases", () => {
     const db = store();
     expect(
-      approveReservation(db, reservation(), [
-        "gh:org/repo#7",
-        "manual:example",
-      ]),
+      approveReservation(
+        db,
+        reservation(),
+        ["gh:org/repo#7", "manual:example"],
+        null,
+      ),
     ).toEqual({ ok: true });
     expect(reserveManualIdentities(db, "other", ["manual:example"])).toEqual({
       ok: false,
@@ -90,10 +108,12 @@ describe("reservation store", () => {
       ok: true,
     });
     expect(
-      approveReservation(db, { ...reservation(), id: "r2", parent: "p2" }, [
-        "gh:org/repo#7",
-        "manual:example",
-      ]),
+      approveReservation(
+        db,
+        { ...reservation(), id: "r2", parent: "p2" },
+        ["gh:org/repo#7", "manual:example"],
+        null,
+      ),
     ).toEqual({ ok: false, reason: "occupied" });
     db.close();
   });
@@ -102,19 +122,21 @@ describe("reservation store", () => {
     const db = store();
     const first = reservation();
     expect(
-      approveReservation(db, first, ["gh:org/repo#7", "manual:old"]),
+      approveReservation(db, first, ["gh:org/repo#7", "manual:old"], null),
     ).toEqual({ ok: true });
     expect(
-      approveReservation(db, { ...first, revision: "v2" }, [
-        "gh:org/repo#7",
-        "manual:new",
-      ]),
+      approveReservation(
+        db,
+        { ...first, revision: "v2" },
+        ["gh:org/repo#7", "manual:new"],
+        "v1",
+      ),
     ).toEqual({ ok: true });
     expect(consumeReservation(db, "r1", check(), "gen", register)).toEqual({
       ok: false,
       reason: "identity_mismatch",
     });
-    expect(approveReservation(db, first, ["gh:org/repo#7"])).toEqual({
+    expect(approveReservation(db, first, ["gh:org/repo#7"], "v2")).toEqual({
       ok: false,
       reason: "revision_reused",
     });
@@ -131,19 +153,23 @@ describe("reservation store", () => {
   test("keeps one parent per reservation and the same task across revisions", () => {
     const db = store();
     const first = reservation();
-    expect(approveReservation(db, first, ["gh:org/repo#7"])).toEqual({
+    expect(approveReservation(db, first, ["gh:org/repo#7"], null)).toEqual({
       ok: true,
     });
     expect(
-      approveReservation(db, { ...first, id: "r2", taskId: "org/repo#8" }, [
-        "gh:org/repo#8",
-      ]),
+      approveReservation(
+        db,
+        { ...first, id: "r2", taskId: "org/repo#8" },
+        ["gh:org/repo#8"],
+        null,
+      ),
     ).toEqual({ ok: false, reason: "parent_occupied" });
     expect(
       approveReservation(
         db,
         { ...first, revision: "v2", taskId: "org/repo#8" },
         ["gh:org/repo#8"],
+        "v1",
       ),
     ).toEqual({ ok: false, reason: "task_changed" });
     expect(findReservation(db, "r1")).toEqual(first);
@@ -153,9 +179,39 @@ describe("reservation store", () => {
     db.close();
   });
 
+  test("rejects a stale update without restoring a longer deadline or changing claims", () => {
+    const db = store();
+    const first = reservation();
+    expect(
+      approveReservation(db, first, ["gh:org/repo#7", "manual:old"], null),
+    ).toEqual({ ok: true });
+    const shortened = { ...first, revision: "v2", expiresAt: 160 };
+    expect(
+      approveReservation(
+        db,
+        shortened,
+        ["gh:org/repo#7", "manual:current"],
+        "v1",
+      ),
+    ).toEqual({ ok: true });
+    const stale = { ...first, revision: "v3" };
+    expect(
+      approveReservation(db, stale, ["gh:org/repo#7", "manual:stale"], "v1"),
+    ).toEqual({ ok: false, reason: "revision_changed" });
+    expect(findReservation(db, "r1")).toEqual(shortened);
+    expect(reserveManualIdentities(db, "other", ["manual:current"])).toEqual({
+      ok: false,
+      reason: "occupied",
+    });
+    expect(reserveManualIdentities(db, "other", ["manual:stale"])).toEqual({
+      ok: true,
+    });
+    db.close();
+  });
+
   test("saves the parent generation and consumption in one transaction", () => {
     const db = store();
-    approveReservation(db, reservation(), ["gh:org/repo#7"]);
+    approveReservation(db, reservation(), ["gh:org/repo#7"], null);
     expect(() =>
       consumeReservation(db, "r1", check(), "gen", (db, r, gen) => {
         register(db, r, gen);
@@ -226,14 +282,14 @@ describe("reservation store", () => {
 
   test("shares the persisted slot capacity across reservations", () => {
     const db = store();
-    approveReservation(db, reservation(), ["gh:org/repo#7"]);
+    approveReservation(db, reservation(), ["gh:org/repo#7"], null);
     const other = {
       ...reservation(),
       id: "r2",
       parent: "p2",
       taskId: "org/repo#8",
     };
-    approveReservation(db, other, ["gh:org/repo#8"]);
+    approveReservation(db, other, ["gh:org/repo#8"], null);
     expect(consumeReservation(db, "r1", check(), "g1", register)).toEqual({
       ok: true,
     });
@@ -273,7 +329,7 @@ describe("reservation store", () => {
     },
   ])("refuses consumption with $name", ({ change, reason }) => {
     const db = store();
-    approveReservation(db, reservation(), ["gh:org/repo#7"]);
+    approveReservation(db, reservation(), ["gh:org/repo#7"], null);
     expect(
       consumeReservation(db, "r1", { ...check(), ...change }, "gen", register),
     ).toEqual({ ok: false, reason });

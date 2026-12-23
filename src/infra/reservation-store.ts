@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 
 import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
+import { validReservationPermissions } from "./reservation-policy.ts";
 import {
   cancelReservation,
   checkConsumption,
@@ -113,6 +114,7 @@ export const approveReservation = (
   db: Database,
   reservation: Reservation,
   rawIdentities: string[],
+  expectedRevision: string | null,
 ): Decision => {
   const keys = identities(rawIdentities);
   if (
@@ -121,8 +123,10 @@ export const approveReservation = (
     !reservation.parent.trim() ||
     !reservation.grant.purpose.trim() ||
     !reservation.grant.scope.trim() ||
-    reservation.grant.operations.length === 0 ||
-    reservation.grant.operations.some((operation) => !operation.trim()) ||
+    !validReservationPermissions(
+      reservation.target,
+      reservation.grant.operations,
+    ) ||
     reservation.grant.repositories.some((repo) => !repo.trim()) ||
     reservation.grant.issues.some((issue) => !issue.trim()) ||
     reservation.state.kind !== "approved" ||
@@ -133,6 +137,8 @@ export const approveReservation = (
   return db
     .transaction(() => {
       const previous = read(db, reservation.id);
+      if ((previous?.revision ?? null) !== expectedRevision)
+        return refuse("revision_changed");
       if (
         previous !== null &&
         (previous.state.kind !== "approved" ||
