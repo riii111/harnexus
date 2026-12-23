@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS reservation_notifications (
  id TEXT NOT NULL, revision TEXT NOT NULL, outcome TEXT NOT NULL,
  PRIMARY KEY(id, revision)
 );
+CREATE TABLE IF NOT EXISTS reservation_main_reports (
+ id TEXT PRIMARY KEY, parent TEXT NOT NULL, generation TEXT NOT NULL, taskId TEXT NOT NULL,
+ UNIQUE(parent, generation)
+);
 `;
 
 type Decision = { ok: true } | { ok: false; reason: string };
@@ -151,7 +155,7 @@ export const settleReservationNotification = (
   db
     .transaction(() => {
       const changed = db.run(
-        "UPDATE reservation_notifications SET outcome=? WHERE id=? AND revision=? AND outcome='pending'",
+        "UPDATE reservation_notifications SET outcome=? WHERE id=? AND revision=? AND outcome IN ('pending','sending')",
         [outcome, id, revision],
       );
       return changed.changes === 1
@@ -277,6 +281,12 @@ export const consumeReservation = (
       if (result !== "eligible") return refuse(result);
       if (!generation.trim()) return refuse("invalid_generation");
       register(db, reservation, generation);
+      db.run("INSERT INTO reservation_main_reports VALUES (?,?,?,?)", [
+        reservation.id,
+        reservation.parent,
+        generation,
+        reservation.taskId,
+      ]);
       db.run("UPDATE reservation_slots SET used=used+1 WHERE id=?", [
         reservation.slotId,
       ]);
@@ -323,6 +333,36 @@ export const cancelConsumedReservation = (
     .immediate();
 
 export const findReservation = read;
+
+export const manualConflictsWithReservation = (
+  db: Database,
+  repositories: string[],
+) => {
+  const records = db
+    .query<{ record: string }, []>("SELECT record FROM reservation_records")
+    .all();
+  for (const row of records) {
+    const reservation = JSON.parse(row.record) as Reservation;
+    if (
+      reservation.state.kind === "approved" ||
+      (reservation.state.kind === "cancelled" &&
+        reservation.state.generation === null)
+    )
+      continue;
+    if (
+      repositories.length === 0 ||
+      reservation.grant.repositories.length === 0 ||
+      repositories.some((repo) =>
+        reservation.grant.repositories.some(
+          (reserved) => reserved.toLowerCase() === repo.toLowerCase(),
+        ),
+      )
+    )
+      return true;
+  }
+
+  return false;
+};
 
 export const stopReservedParent = (
   db: Database,

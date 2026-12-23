@@ -15,7 +15,11 @@ import { dirname } from "node:path";
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
-import { RESERVATION_SCHEMA, stopReservedParent } from "./reservation-store.ts";
+import {
+  manualConflictsWithReservation,
+  RESERVATION_SCHEMA,
+  stopReservedParent,
+} from "./reservation-store.ts";
 
 const id = z.string().trim().min(1).max(256);
 const config = z.strictObject({
@@ -382,6 +386,11 @@ export const lifecycle = (
 
       if ((row?.generation ?? null) !== (previousGeneration ?? null))
         return rejected("registration changed; read status before starting");
+
+      if (manualConflictsWithReservation(db, settings.repositories))
+        return rejected(
+          "an unresolved reservation may overlap this manual registration",
+        );
 
       const expires =
         settings.expiresAt === null ? null : Date.parse(settings.expiresAt);
