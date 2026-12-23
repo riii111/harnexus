@@ -10,7 +10,7 @@ const inputSchema = z.strictObject({
   operation: z.string().trim().min(1).max(256),
   repository: z.string().trim().min(1).max(256).nullable(),
 });
-const reservationSchema = z.object({
+export const reservationSchema = z.object({
   id: z.string().min(1),
   revision: z.string().min(1),
   parent: z.string().min(1),

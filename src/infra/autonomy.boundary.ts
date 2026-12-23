@@ -332,12 +332,17 @@ export const lifecycle = (
     if (
       op === "reservation-propose" ||
       op === "reservation-cancel" ||
-      op === "reservation-status"
+      op === "reservation-status" ||
+      op === "reservation-get"
     )
       return {
         value: proposalOperation(
           db,
-          op.slice("reservation-".length) as "propose" | "cancel" | "status",
+          op.slice("reservation-".length) as
+            | "propose"
+            | "cancel"
+            | "status"
+            | "get",
           data,
         ),
       };

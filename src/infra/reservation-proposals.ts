@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
 import { isObject } from "../lib/object.ts";
 import { reservationKey, reservationTaskId } from "./reservation-identity.ts";
+import { reservationSchema } from "./reservation-permission.ts";
 import { validReservationPermissions } from "./reservation-policy.ts";
 import {
   cancelApprovedReservation,
@@ -206,9 +208,71 @@ const answer = (db: Database, operationId: string, row: Row) => ({
 
 export const proposalOperation = (
   db: Database,
-  op: "propose" | "cancel" | "status",
+  op: "propose" | "cancel" | "status" | "get",
   input: unknown,
 ): object => {
+  if (op === "get") {
+    const parsed = z.strictObject({ reservationId: id }).safeParse(input);
+    if (!parsed.success) return { error: "invalid" };
+    const row = current(db, parsed.data.reservationId);
+    if (!row) return { error: "not_found" };
+    const p = proposalSchema.safeParse(JSON.parse(row.proposal));
+    if (!p.success) return { error: "unknown" };
+    const response = {
+      reservationId: row.id,
+      revision: row.revision,
+      status: effectiveStatus(db, row),
+      proposal: p.data,
+      parentThreadId: null as string | null,
+      generation: null as string | null,
+    };
+    const stored = db
+      .query<{ parent: string; record: string }, [string]>(
+        "SELECT parent,record FROM reservation_records WHERE id=?",
+      )
+      .get(row.id);
+    if (!stored) return response;
+    const record = reservationSchema.safeParse(JSON.parse(stored.record));
+    if (
+      !record.success ||
+      record.data.id !== row.id ||
+      record.data.revision !== row.revision ||
+      record.data.parent !== stored.parent ||
+      record.data.taskId !== p.data.taskId ||
+      record.data.slotId !== p.data.slotId ||
+      record.data.target !== p.data.target ||
+      record.data.startsAt !== Date.parse(p.data.startsAt) ||
+      record.data.endsAt !== Date.parse(p.data.endsAt) ||
+      record.data.expiresAt !== Date.parse(p.data.expiresAt) ||
+      !isDeepStrictEqual(record.data.grant, p.data.grant)
+    )
+      return { ...response, status: "unknown" };
+    const state = record.data.state;
+    const generation =
+      state.kind === "consumed" || state.kind === "cancelled"
+        ? state.generation
+        : null;
+    if (generation !== null) {
+      const report = db
+        .query<
+          { parent: string; generation: string; taskId: string },
+          [string]
+        >(
+          "SELECT parent,generation,taskId FROM reservation_main_reports WHERE id=?",
+        )
+        .get(row.id);
+      if (
+        !report ||
+        report.parent !== stored.parent ||
+        report.generation !== generation ||
+        report.taskId !== p.data.taskId
+      )
+        return { ...response, status: "unknown" };
+    }
+
+    return { ...response, parentThreadId: stored.parent, generation };
+  }
+
   if (op === "status") {
     const parsed = status.safeParse(input);
     if (!parsed.success) return { error: "invalid" };

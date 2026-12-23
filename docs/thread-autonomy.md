@@ -517,6 +517,11 @@ to the commands. Do not connect this interface to a live picker or scheduler.
 Submit the example with `harnexus autonomy reservation-propose < proposal.json`.
 Query with `reservation-status` and either `{ "operationId":
 "example-create-1" }` or `{ "reservationId": "example-reservation-1" }`.
+Use `reservation-get` with `{ "reservationId": "example-reservation-1" }`
+to read the current saved proposal, status, fixed `parentThreadId` and
+`generation` together. The parent and generation are null until established.
+Contradictory records return an unknown status instead of attaching another
+generation. A missing reservation returns `{ "error": "not_found" }`.
 A successful response contains both IDs, the host-generated `revision`, and a
 status. Submit a complete replacement with a new operation ID and the current
 revision as `expectedRevision`. Cancel with `reservation-cancel` and

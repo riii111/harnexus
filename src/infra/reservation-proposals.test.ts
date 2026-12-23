@@ -66,6 +66,17 @@ test("proposal operations persist by version without approving or starting work"
     });
     expect(await run("propose", draft)).toEqual(first);
     expect(await run("status", { operationId: "op-1" })).toEqual(first);
+    expect(await run("get", { reservationId: "r-1" })).toEqual({
+      reservationId: "r-1",
+      revision: first.revision,
+      status: "awaiting_confirmation",
+      proposal: draft.proposal,
+      parentThreadId: null,
+      generation: null,
+    });
+    expect(await run("get", { reservationId: "missing" })).toEqual({
+      error: "not_found",
+    });
     expect(
       await run("propose", {
         ...draft,
@@ -401,6 +412,13 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     ...draft,
     proposal: p,
   }) as { revision: string };
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    revision: created.revision,
+    status: "awaiting_confirmation",
+    proposal: p,
+    parentThreadId: null,
+    generation: null,
+  });
   expect(
     await confirmReservationProposal(
       db,
@@ -426,6 +444,12 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
     ),
   ).toEqual({ status: "ready" });
   expect(findReservation(db, "r-1")?.parent).toBe("isolated-parent");
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    revision: created.revision,
+    status: "ready",
+    parentThreadId: "isolated-parent",
+    generation: null,
+  });
   const host = {
     clock: () => new Date(now),
     observe: async () => ({
@@ -537,6 +561,25 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
   expect(
     proposalOperation(db, "status", { reservationId: "r-1" }),
   ).toMatchObject({ status: "consumed" });
+  const consumed = proposalOperation(db, "get", { reservationId: "r-1" });
+  const generation = (consumed as { generation: string }).generation;
+  expect(consumed).toMatchObject({
+    revision: updated.revision,
+    status: "consumed",
+    parentThreadId: "isolated-parent",
+    generation: expect.any(String),
+  });
+  db.run(
+    "UPDATE reservation_main_reports SET generation='wrong' WHERE id='r-1'",
+  );
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    status: "unknown",
+    parentThreadId: null,
+    generation: null,
+  });
+  db.run("UPDATE reservation_main_reports SET generation=? WHERE id='r-1'", [
+    generation,
+  ]);
   db.run("INSERT INTO registrations VALUES (?,?,1,?,NULL)", [
     "unrelated",
     "other-generation",
@@ -549,6 +592,12 @@ test("trusted fixtures provision one idle parent and connect it to H4 consumptio
       revision: updated.revision,
     }),
   ).toMatchObject({ status: "stopped" });
+  expect(proposalOperation(db, "get", { reservationId: "r-1" })).toMatchObject({
+    revision: updated.revision,
+    parentThreadId: "isolated-parent",
+    generation,
+    status: "stopped",
+  });
   expect(
     db
       .query("SELECT active FROM registrations WHERE threadId='unrelated'")
