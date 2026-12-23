@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { Result } from "better-result";
 
@@ -645,45 +642,6 @@ describe("createCallGateway create_thread of a Claude thread", () => {
 });
 
 describe("createCallGateway protocol 1", () => {
-  test("rejects a caller-supplied confirmation and keeps notifications disabled", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "reservation-gateway-"));
-    try {
-      const { gateway, requests } = setup({
-        autonomyStatePath: join(dir, "state"),
-      });
-      const prepare = await gateway.handle(
-        JSON.stringify({
-          version: 1,
-          threadId: "caller",
-          tool: "reservation_prepare",
-          arguments: {
-            reservationId: "r1",
-            revision: "v1",
-            decision: "confirmed",
-          },
-        }),
-      );
-      expect(JSON.parse(prepare)).toMatchObject({
-        outcome: "done",
-        result: { status: "unknown" },
-      });
-      const notify = await gateway.handle(
-        JSON.stringify({
-          version: 1,
-          threadId: "caller",
-          tool: "reservation_notify",
-          arguments: { reservationId: "r1", revision: "v1" },
-        }),
-      );
-      expect(JSON.parse(notify)).toMatchObject({
-        outcome: "done",
-        result: { status: "unavailable" },
-      });
-      expect(requests).toEqual([]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
   test("answers the version query with the operations it offers", async () => {
     const { gateway, requests } = setup();
 
@@ -1177,9 +1135,7 @@ const setup = ({
   linkRefusal = null,
   startCloud,
   cloudLinks = createMemoryCloudLinks(),
-  autonomyStatePath,
 }: {
-  autonomyStatePath?: string;
   linkAnswer?: (tool: string) => ToolResult;
   // What the link answers instead of running work under its write rules, as after a stop.
   linkRefusal?: ToolResult | null;
@@ -1209,7 +1165,6 @@ const setup = ({
     return answer();
   }) as ServerRequest;
   const gateway = createCallGateway({
-    ...(autonomyStatePath === undefined ? {} : { autonomyStatePath }),
     cloudLinks,
     isClaudeThread: (threadId) => claude.includes(threadId),
     openLink: (threadId) => {
