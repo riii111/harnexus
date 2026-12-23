@@ -25,14 +25,38 @@ const config = z.strictObject({
 const start = config.extend({ previousGeneration: id.nullable().optional() });
 const stop = z.strictObject({ generation: id.nullable() });
 const bind = z.strictObject({ generation: id, sourceThreadId: id });
+const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const review = z.strictObject({
+  base: sha,
+  head: sha,
+  verdict: z.enum(["lgtm", "changes", "pending"]),
+  findingIds: z
+    .array(id)
+    .max(1000)
+    .refine((ids) => new Set(ids).size === ids.length),
+  evidence: z.string().trim().min(1).max(64000),
+});
+const reviewKey = z.strictObject({
+  parentThreadId: id,
+  generation: id,
+  eventId: id,
+});
+const reviewRegistration = reviewKey.extend({
+  workerThreadId: id,
+  taskId: id,
+  base: sha,
+  head: sha,
+  requestEventId: id,
+});
 const delivery = z.strictObject({
   threadId: id,
   parentThreadId: id.optional(),
   generation: id,
   eventId: id,
   prompt: z.string().trim().min(1).max(64000),
+  review: review.optional(),
 });
-const continuation = delivery.extend({
+const continuation = delivery.omit({ review: true }).extend({
   model: id.optional(),
   thinking: id.optional(),
 });
@@ -71,7 +95,7 @@ type Admission = Signature & {
   marker?: string;
 };
 type ErrorAnswer = {
-  outcome: "rejected" | "invalid" | "tool_error" | "unknown";
+  outcome: "rejected" | "invalid" | "tool_error" | "unknown" | "not_sent";
   message: string;
 };
 type Answer<T> = { value: T } | ErrorAnswer;
@@ -116,6 +140,17 @@ CREATE TABLE IF NOT EXISTS delegate_handoffs (
  parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL, child TEXT,
  PRIMARY KEY(parent, generation, eventId),
  UNIQUE(parent, generation, child)
+);
+CREATE TABLE IF NOT EXISTS review_requests (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ worker TEXT NOT NULL, taskId TEXT NOT NULL, base TEXT NOT NULL, head TEXT NOT NULL,
+ requestEventId TEXT NOT NULL, requestKind TEXT, target TEXT, dispatched INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(parent, generation, eventId), UNIQUE(parent, generation, requestEventId)
+);
+CREATE TABLE IF NOT EXISTS review_results (
+ parent TEXT NOT NULL, generation TEXT NOT NULL, eventId TEXT NOT NULL,
+ reviewer TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL,
+ PRIMARY KEY(parent, generation, eventId)
 );
 CREATE TABLE IF NOT EXISTS pending_auto_reads (
  threadId TEXT PRIMARY KEY, latest TEXT NOT NULL, turns TEXT NOT NULL,
@@ -209,6 +244,9 @@ export const lifecycle = (
     const row = registration(db, threadId);
     const status = () =>
       row ? describe(row) : { threadId, active: false, generation: null };
+
+    if (op === "review-register" || op === "review-status")
+      return reviewOperation(db, op, threadId, data);
 
     if (op === "status") return { value: status() };
     if (op === "history") {
@@ -504,6 +542,133 @@ const delegatedBy = (
   `)
     .get(parent, generation, child, caller) !== null;
 
+type ReviewRequest = {
+  worker: string;
+  taskId: string;
+  base: string;
+  head: string;
+  requestEventId: string;
+  requestKind: string | null;
+  target: string | null;
+  dispatched: number;
+};
+
+const findReviewRequest = (db: Database, key: DeliveryKey) =>
+  db
+    .query<ReviewRequest, DeliveryKey>(
+      "SELECT worker,taskId,base,head,requestEventId,requestKind,target,dispatched FROM review_requests WHERE parent=? AND generation=? AND eventId=?",
+    )
+    .get(...key);
+
+const reviewOperation = (
+  db: Database,
+  op: string,
+  caller: string,
+  data: unknown,
+): Answer<unknown> => {
+  const parsed = (
+    op === "review-register" ? reviewRegistration : reviewKey
+  ).safeParse(data);
+  if (!parsed.success) return invalid("invalid review registration or lookup");
+  const { parentThreadId: parent, generation, eventId } = parsed.data;
+  const key: DeliveryKey = [parent, generation, eventId];
+  const existing = findReviewRequest(db, key);
+
+  if (op === "review-status") {
+    if (!existing)
+      return {
+        value: {
+          parentThreadId: parent,
+          generation,
+          eventId,
+          verdict: "not_recorded",
+        },
+      };
+    const result = db
+      .query<{ reviewer: string; result: string; at: number }, DeliveryKey>(
+        "SELECT reviewer,result,at FROM review_results WHERE parent=? AND generation=? AND eventId=?",
+      )
+      .get(...key);
+    const receipt = readReceipt(db, key);
+    const requestReceipt = readReceipt(db, [
+      parent,
+      generation,
+      existing.requestEventId,
+    ]);
+    const confirmed =
+      requestReceipt && ["done", "recovered"].includes(requestReceipt.outcome);
+    return {
+      value: {
+        parentThreadId: parent,
+        generation,
+        eventId,
+        workerThreadId: existing.worker,
+        taskId: existing.taskId,
+        base: existing.base,
+        head: existing.head,
+        requestEventId: existing.requestEventId,
+        ...((!result || !confirmed) && { verdict: "not_recorded" }),
+        deliveryOutcome: receipt?.outcome ?? null,
+        ...(result &&
+          confirmed && {
+            reviewerThreadId: result.reviewer,
+            ...JSON.parse(result.result),
+            at: result.at,
+          }),
+      },
+    };
+  }
+
+  const request = reviewRegistration.safeParse(data);
+  if (!request.success) return invalid("invalid review registration");
+  const { workerThreadId, taskId, base, head, requestEventId } = request.data;
+  if (!isActiveGrant(db, key)) return rejected("inactive or stale generation");
+  if (
+    caller !== workerThreadId ||
+    !delegatedBy(db, parent, generation, caller, parent)
+  )
+    return rejected(
+      "caller is not the registered worker delegated by this parent",
+    );
+  if (eventId === requestEventId)
+    return invalid("request and return event IDs must differ");
+  if (existing) {
+    if (
+      existing.worker !== caller ||
+      existing.taskId !== taskId ||
+      existing.base !== base ||
+      existing.head !== head ||
+      existing.requestEventId !== requestEventId
+    )
+      return rejected(
+        "review event ID already registered with different details",
+      );
+    return { value: { registered: true } };
+  }
+
+  if (
+    readReceipt(db, key) ||
+    readReceipt(db, [parent, generation, requestEventId])
+  )
+    return rejected(
+      "review registration must precede both request and return events",
+    );
+  // Check both identifiers before insertion so a return cannot alias another request.
+  if (
+    db
+      .query(
+        "SELECT 1 FROM review_requests WHERE parent=? AND generation=? AND (requestEventId IN (?,?) OR eventId IN (?,?))",
+      )
+      .get(parent, generation, eventId, requestEventId, eventId, requestEventId)
+  )
+    return rejected("review request or return event ID already registered");
+  db.run(
+    "INSERT INTO review_requests(parent,generation,eventId,worker,taskId,base,head,requestEventId) VALUES (?,?,?,?,?,?,?,?)",
+    [...key, caller, taskId, base, head, requestEventId],
+  );
+  return { value: { registered: true } };
+};
+
 const recoverChild = (
   db: Database,
   caller: string,
@@ -651,6 +816,64 @@ export const admit = (
       }
     }
 
+    const registeredReview = findReviewRequest(db, key);
+    const reviewRequest = db
+      .query<ReviewRequest, DeliveryKey>(
+        "SELECT worker,taskId,base,head,requestEventId,requestKind,target,dispatched FROM review_requests WHERE parent=? AND generation=? AND requestEventId=?",
+      )
+      .get(...key);
+    if (
+      reviewRequest &&
+      (kind === "event" || reviewRequest.worker !== callerThreadId)
+    )
+      return rejected("review request event reserved for its worker");
+    if (registeredReview) {
+      if (
+        kind !== "event" ||
+        targetThreadId !== registeredReview.worker ||
+        !("review" in body) ||
+        !body.review
+      )
+        return rejected(
+          "registered review requires a structured reviewer return",
+        );
+      const requestReceipt = readReceipt(db, [
+        parentThreadId,
+        generation,
+        registeredReview.requestEventId,
+      ]);
+      const expectedReviewer =
+        registeredReview.requestKind === "delegate"
+          ? requestReceipt?.child
+          : registeredReview.target;
+      if (
+        !registeredReview.dispatched ||
+        !requestReceipt ||
+        !["pending", "unknown", "done", "recovered"].includes(
+          requestReceipt.outcome,
+        ) ||
+        requestReceipt.caller !== registeredReview.worker ||
+        requestReceipt.kind !== registeredReview.requestKind ||
+        expectedReviewer !== callerThreadId
+      )
+        return rejected(
+          "review request has not been dispatched to this reviewer",
+        );
+      if (
+        body.review.base !== registeredReview.base ||
+        body.review.head !== registeredReview.head
+      )
+        return rejected("review base or head differs from registered request");
+      if (!["done", "recovered"].includes(requestReceipt.outcome))
+        return {
+          outcome: "not_sent",
+          message:
+            "review request delivery is not confirmed; reconcile it before retrying this exact return",
+        };
+    } else if (kind === "event" && "review" in body && body.review) {
+      return rejected("structured review event was not registered");
+    }
+
     const prior = readReceipt(db, key);
     if (prior) {
       if (
@@ -724,6 +947,22 @@ export const admit = (
       ]);
     }
 
+    if (reviewRequest) {
+      db.run(
+        "UPDATE review_requests SET requestKind=?,target=? WHERE parent=? AND generation=? AND requestEventId=?",
+        [kind, targetThreadId, ...key],
+      );
+    }
+
+    if (registeredReview && "review" in body && body.review) {
+      db.run("INSERT OR IGNORE INTO review_results VALUES (?,?,?,?,?,?)", [
+        ...key,
+        callerThreadId,
+        JSON.stringify(body.review),
+        Date.now(),
+      ]);
+    }
+
     return {
       value: {
         parentThreadId,
@@ -784,6 +1023,11 @@ export const settle = (
     }
 
     updateOutcome(db, key, outcome);
+    if (outcome === "not_sent")
+      db.run(
+        "UPDATE review_requests SET dispatched=0 WHERE parent=? AND generation=? AND requestEventId=?",
+        key,
+      );
     if (outcome !== "done") return { value: {} };
     const ack = successAck(admission.kind);
     if (!isDelegate) return { value: { acknowledgement: ack } };
@@ -810,6 +1054,10 @@ export const beginWrite = <T>(
         "INSERT OR IGNORE INTO delegate_handoffs VALUES (?,?,?,NULL)",
         key,
       );
+    db.run(
+      "UPDATE review_requests SET dispatched=1 WHERE parent=? AND generation=? AND requestEventId=?",
+      key,
+    );
     return { value: send() };
   });
 

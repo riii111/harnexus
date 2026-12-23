@@ -1,11 +1,11 @@
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
-import { callV1, EXIT, exitOf } from "./call-client.ts";
+import { callV1, EXIT, exitOf, reviewCapabilities } from "./call-client.ts";
 import type { CommandRun } from "./harnexus-command.ts";
 
 export const AUTONOMY_USAGE =
-  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD\n";
+  "  harnexus autonomy start|stop|bind|recover|event|continue|delegate|review-register|review-status < JSON\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities\n";
 
 const failed = (outcome: string, message: string): CommandRun => ({
   code: exitOf(outcome),
@@ -40,21 +40,36 @@ export const runAutonomy = async (
       "event",
       "continue",
       "delegate",
+      "review-register",
+      "review-status",
+      "review-capabilities",
     ].includes(op)
   )
     return failed("invalid", AUTONOMY_USAGE);
 
-  const caller = deps.env.CODEX_THREAD_ID;
-  const thread = target ?? caller ?? "";
-  if (op !== "list" && thread.trim() === "")
-    return failed("invalid", "missing CODEX_THREAD_ID or query target");
+  if (op === "review-capabilities") {
+    const answer = await reviewCapabilities(deps.env);
+    return "reviewProtocol" in answer
+      ? { code: EXIT.done, stdout: JSON.stringify(answer) + "\n", stderr: "" }
+      : failed(answer.outcome, answer.message ?? "capability query failed");
+  }
 
+  const caller = deps.env.CODEX_THREAD_ID?.trim() || undefined;
   const input =
     lookup || op === "list"
       ? {}
       : parseJson(await deps.readStdin()).unwrapOr(null);
   if (!isObject(input))
     return failed("invalid", "expected one JSON object on stdin");
+
+  const thread =
+    target ??
+    caller ??
+    (op === "review-status" && typeof input.parentThreadId === "string"
+      ? input.parentThreadId
+      : "");
+  if (op !== "list" && thread.trim() === "")
+    return failed("invalid", "missing CODEX_THREAD_ID or query target");
 
   if (op === "event" || op === "continue" || op === "delegate") {
     const answer = await callV1(deps.env, {
