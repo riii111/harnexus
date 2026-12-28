@@ -78,20 +78,15 @@ If none appear, run `harnexus cursor models --json` and `harnexus doctor`.
 
 ### Extra ChatGPT accounts
 
-Keep using `harnexus open-app` for your usual account.
-To add a separate work account, install Xcode Command Line Tools and run:
+To use another ChatGPT account in a separate profile:
 
-```sh
-harnexus profile add work
-```
+1. Add a profile (requires Xcode Command Line Tools):
 
-Drag **Work** from `~/Applications/Harnexus` to the Dock and sign in.
-Choose a Dock icon and theme in ChatGPT for each account.
-The launcher keeps the standard ChatGPT icon. Hover over it to see its name.
+   ```sh
+   harnexus profile add work
+   ```
 
-Each profile has its own history and settings. All share your Mac files and skills.
-Local apps running as you can create and message threads in named profiles.
-`harnexus call --profile work` fails if Work is closed.
+2. Drag **Work** from `~/Applications/Harnexus` to the Dock, then open it and sign in.
 
 ### In-app browser
 
