@@ -5,11 +5,15 @@ import { parseProcesses } from "../features/diagnostics/doctor-report.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
 import { clearLegacyLaunchd } from "../infra/setup/launchd.boundary.ts";
 import {
-  isAppRunning,
+  runningApps,
   openArguments,
   openEnvironment,
 } from "../infra/setup/open-app-plan.ts";
-import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
+import {
+  defaultEnvironment,
+  profileEnvironment,
+  profileOption,
+} from "../infra/setup/profile.ts";
 import {
   loadCallSocketPath,
   loadLogPath,
@@ -25,7 +29,9 @@ const APP = resolve(
 const flags = process.argv.slice(2);
 const name = profileOption(flags);
 const profile = name && profileEnvironment(homedir(), name);
-const env = { ...process.env, ...profile };
+const env = profile
+  ? { ...process.env, ...profile }
+  : defaultEnvironment(homedir(), process.env);
 const mode = flags.includes("--standard") ? "standard" : "harnexus";
 
 const paths = {
@@ -62,6 +68,26 @@ if (cleared.value.kept.length > 0)
     `Kept ${cleared.value.kept.join(", ")}, which another tool registered with launchd.\n`,
   );
 
+const listed = await readCommandOutput("/bin/ps", [
+  "-ww",
+  "-axo",
+  "pid=,ppid=,command=",
+]);
+if (listed.isErr()) {
+  process.stderr.write(
+    "harnexus: cannot list processes to see whether the app runs\n",
+  );
+  process.exit(1);
+}
+
+const running = runningApps(parseProcesses(listed.value), APP, homedir());
+if (!profile && running === "default") {
+  process.stderr.write(
+    `harnexus: quit ${APP} first, since it reads its environment only when it starts\n`,
+  );
+  process.exit(1);
+}
+
 const problem = await findProblem();
 if (problem !== null) {
   process.stderr.write(`harnexus: ${problem}\n`);
@@ -83,7 +109,7 @@ if (profile) {
 
 const opened = await runCommand(
   "/usr/bin/open",
-  openArguments(paths, mode, env),
+  openArguments(paths, mode, env, running === "named"),
   openEnvironment(mode, env),
 );
 if (opened.isErr() || opened.value.status !== 0) {
@@ -100,16 +126,6 @@ process.stdout.write(
 );
 
 async function findProblem() {
-  const listed = await readCommandOutput("/bin/ps", [
-    "-axo",
-    "pid=,ppid=,command=",
-  ]);
-  if (listed.isErr())
-    return "cannot list processes to see whether the app runs";
-  if (!profile && isAppRunning(parseProcesses(listed.value), APP)) {
-    return `quit ${APP} first, since it reads its environment only when it starts`;
-  }
-
   if (mode === "standard") return null;
   // The bridge and the launcher refuse a relative path where nobody sees it, so it is refused here first.
   const permissionMode = loadPermissionMode(env);
