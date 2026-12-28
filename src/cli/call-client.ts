@@ -86,6 +86,7 @@ export const reviewCapabilities = async (
 export const callV1 = async (
   env: Record<string, string | undefined>,
   call: { threadId: string; tool: string; arguments: Record<string, unknown> },
+  profile?: string,
 ): Promise<ClientAnswer> => {
   // Older bridges may still advertise this operation to generic callers.
   if (call.tool === "autonomy_desk")
@@ -109,7 +110,11 @@ export const callV1 = async (
     return {
       outcome: "not_sent",
       message: `${path}: ${query.error.code ?? query.error.message}${
-        NOT_LISTENING.has(query.error.code ?? "") ? CLOSED_HINT : ""
+        NOT_LISTENING.has(query.error.code ?? "")
+          ? profile
+            ? `; run harnexus open-app --profile ${profile}`
+            : CLOSED_HINT
+          : ""
       }`,
     };
   const offered = parseJson(query.value).unwrapOr(null);

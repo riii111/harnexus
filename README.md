@@ -76,6 +76,19 @@ To select a team, use `harnexus cursor login --team-id ID` instead.
 Run `harnexus open-app` and choose a Cursor model in a new chat.
 If none appear, run `harnexus cursor models --json` and `harnexus doctor`.
 
+### Personal and work accounts
+
+Keep both ChatGPT accounts open on one Mac.
+With Xcode Command Line Tools installed, run `harnexus install-launchers`.
+Drag the green **Personal** and blue **Work** apps from `~/Applications/Harnexus` to the Dock.
+
+Sign in to each profile and choose different themes to tell the windows apart.
+Each starts with its own history and settings. Both can access your Mac files and shared skills.
+
+Local apps running as you can create and message threads in either profile.
+Use `harnexus call --profile work` or `--profile personal` to target one account.
+Calls fail if that profile is closed.
+
 ### In-app browser
 
 Ask a local Claude chat to check a page in the in-app browser.
@@ -110,6 +123,8 @@ HARNEXUS_PERMISSION_MODE=default harnexus open-app
 
 harnexus is experimental and expects the app at `/Applications/ChatGPT.app`.
 Set `HARNEXUS_APP_PATH` if yours is elsewhere.
+
+If the launchers stop working after an upgrade, move `~/Applications/Harnexus` aside and run `harnexus install-launchers` again.
 
 If Claude is missing or a chat will not start, quit the app completely and run `harnexus open-app` again.
 

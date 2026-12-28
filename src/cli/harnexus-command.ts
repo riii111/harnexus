@@ -1,7 +1,12 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
 import { parseOptions } from "../lib/args.boundary.ts";
 import { readRegularTextFile } from "../lib/fs.boundary.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
+import { runCommand } from "../lib/process.boundary.ts";
 import { AUTONOMY_USAGE, runAutonomy } from "./autonomy-command.ts";
 import { type ClientAnswer, callV1, EXIT, exitOf } from "./call-client.ts";
 import { OBSERVER_USAGE, STATE_USAGE } from "./command-usage.ts";
@@ -17,12 +22,13 @@ type Deps = {
 const NAME = "harnexus";
 
 const USAGE = `usage:
-  ${NAME} open-app [--standard]
+  ${NAME} open-app [--standard | --profile personal|work]
+  ${NAME} install-launchers
   ${NAME} doctor
   ${NAME} feedback [--since TIME] [--until TIME]
   ${NAME} cloud (--link SESSION_OR_URL | --prompt-file FILE) [--project PROJECT_ID] [--title TITLE] [--model MODEL] [--thinking THINKING]
   ${NAME} cursor login [--team-id ID] | models --json | logout
-  ${NAME} call < REQUEST_JSON
+  ${NAME} call [--profile personal|work] < REQUEST_JSON
 ${AUTONOMY_USAGE}${OBSERVER_USAGE}${STATE_USAGE}`;
 
 // Exit statuses follow the call outcome, so 2 (never sent, safe to send again) is told apart from 3 (unknown, never send again).
@@ -33,6 +39,34 @@ export const runHarnexus = async (
   const [command, ...rest] = argv;
   if (command === "-h" || command === "--help")
     return { code: 0, stdout: USAGE, stderr: "" };
+  if (command === "install-launchers" && rest.length === 0) {
+    const home = homedir();
+    const installed = await runCommand(
+      "/usr/bin/swift",
+      [
+        join(import.meta.dir, "../infra/setup/install.swift"),
+        join(home, "Applications"),
+        process.execPath,
+        join(import.meta.dir, "harnexus.ts"),
+        profileEnvironment(home, "personal").CODEX_ELECTRON_USER_DATA_PATH,
+        profileEnvironment(home, "work").CODEX_ELECTRON_USER_DATA_PATH,
+      ],
+      deps.env,
+      120000,
+    );
+    return installed.isOk()
+      ? {
+          code: installed.value.status,
+          stdout: installed.value.stdout,
+          stderr: installed.value.stderr,
+        }
+      : {
+          code: 1,
+          stdout: "",
+          stderr: `harnexus: ${installed.error.message}\n`,
+        };
+  }
+
   if (command === "cursor") {
     const { runCursor } = await import("./cursor-command.ts");
     return runCursor(rest, deps.env);
@@ -76,7 +110,12 @@ const callerOf = (env: Record<string, string | undefined>) => {
 
 // Sends one call socket request read from stdin; the thread defaults to the one the command runs in.
 const call = async (args: readonly string[], deps: Deps) => {
-  if (args.length > 0) return usageError("call takes its request on stdin");
+  const name = profileOption(args);
+  if (args.length && !name)
+    return usageError("expected --profile personal|work");
+  const env = name
+    ? { ...deps.env, ...profileEnvironment(homedir(), name) }
+    : deps.env;
   const parsed = parseJson((await deps.readStdin()).trim()).unwrapOr(null);
   if (!isObject(parsed) || typeof parsed.tool !== "string")
     return usageError('expected {"tool","arguments"[,"threadId"]} on stdin');
@@ -87,11 +126,15 @@ const call = async (args: readonly string[], deps: Deps) => {
   const toolArgs = parsed.arguments ?? {};
   if (!isObject(toolArgs)) return usageError("arguments must be an object");
   return answered(
-    await callV1(deps.env, {
-      threadId,
-      tool: parsed.tool,
-      arguments: toolArgs,
-    }),
+    await callV1(
+      env,
+      {
+        threadId,
+        tool: parsed.tool,
+        arguments: toolArgs,
+      },
+      name,
+    ),
     "call",
   );
 };
