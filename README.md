@@ -82,12 +82,12 @@ Keep using `harnexus open-app` for your usual account.
 To add a separate work account, install Xcode Command Line Tools and run:
 
 ```sh
-harnexus profile add work --color blue
+harnexus profile add work
 ```
 
 Drag **Work** from `~/Applications/Harnexus` to the Dock and sign in.
-Choose a different theme to tell the windows apart.
-Repeat with another name and color for each extra account.
+Choose a Dock icon and theme in ChatGPT for each account.
+The launcher keeps the standard ChatGPT icon. Hover over it to see its name.
 
 Each profile has its own history and settings. All share your Mac files and skills.
 Local apps running as you can create and message threads in named profiles.

@@ -1,47 +1,6 @@
-import AppKit
+import Foundation
 
 let files = FileManager.default
-
-func makeIcon(_ name: String, color: String, at resources: URL) throws {
-    let gradient: NSGradient
-    switch color {
-    case "green": gradient = NSGradient(starting: .systemMint, ending: NSColor(srgbRed: 0, green: 0.49, blue: 0.24, alpha: 1))!
-    case "purple": gradient = NSGradient(starting: .systemPurple, ending: .systemIndigo)!
-    case "orange": gradient = NSGradient(starting: .systemOrange, ending: .systemRed)!
-    default: gradient = NSGradient(starting: .systemCyan, ending: .systemIndigo)!
-    }
-    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".iconset")
-    try files.createDirectory(at: directory, withIntermediateDirectories: false)
-    defer { try? files.removeItem(at: directory) }
-    for points in [16, 32, 128, 256, 512] {
-        for scale in [1, 2] {
-            let pixels = points * scale
-            let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels,
-                pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
-            let factor = CGFloat(pixels) / 512
-            NSGraphicsContext.current!.cgContext.scaleBy(x: factor, y: factor)
-            let tile = NSBezierPath(roundedRect: NSRect(x: 42, y: 42, width: 428, height: 428),
-                xRadius: 100, yRadius: 100)
-            gradient.draw(in: tile, angle: -90)
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 265, weight: .heavy),
-                .foregroundColor: NSColor.white
-            ]
-            let letter = String(name.prefix(1)) as NSString
-            let size = letter.size(withAttributes: attributes)
-            letter.draw(at: NSPoint(x: 256 - size.width / 2, y: 260 - size.height / 2),
-                withAttributes: attributes)
-            NSGraphicsContext.current = nil
-            let suffix = scale == 2 ? "@2x" : ""
-            let url = directory.appendingPathComponent("icon_\(points)x\(points)\(suffix).png")
-            try image.representation(using: .png, properties: [:])!.write(to: url)
-        }
-    }
-    try run("/usr/bin/iconutil", ["-c", "icns", directory.path, "-o",
-        resources.appendingPathComponent("Icon.icns").path])
-}
 
 func run(_ executable: String, _ arguments: [String]) throws {
     let task = Process()
@@ -76,7 +35,11 @@ func install() throws {
     let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     try run("/usr/bin/swiftc", [source.appendingPathComponent("Launcher.swift").path,
         "-o", macOS.appendingPathComponent("Launcher").path])
-    try makeIcon(name, color: args[5], at: resources)
+    let chatGPT = Bundle(path: args[5])
+    if let file = chatGPT?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+       let icon = chatGPT?.url(forResource: (file as NSString).deletingPathExtension, withExtension: "icns") {
+        try files.copyItem(at: icon, to: resources.appendingPathComponent("Icon.icns"))
+    }
     let info = [
         "CFBundleName": name, "CFBundlePackageType": "APPL", "CFBundleExecutable": "Launcher",
         "CFBundleIdentifier": "io.github.riii111.harnexus." + profile, "CFBundleIconFile": "Icon.icns",

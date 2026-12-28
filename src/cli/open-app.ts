@@ -9,7 +9,11 @@ import {
   openArguments,
   openEnvironment,
 } from "../infra/setup/open-app-plan.ts";
-import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
+import {
+  defaultEnvironment,
+  profileEnvironment,
+  profileOption,
+} from "../infra/setup/profile.ts";
 import {
   loadCallSocketPath,
   loadLogPath,
@@ -25,7 +29,9 @@ const APP = resolve(
 const flags = process.argv.slice(2);
 const name = profileOption(flags);
 const profile = name && profileEnvironment(homedir(), name);
-const env = { ...process.env, ...profile };
+const env = profile
+  ? { ...process.env, ...profile }
+  : defaultEnvironment(homedir(), process.env);
 const mode = flags.includes("--standard") ? "standard" : "harnexus";
 
 const paths = {

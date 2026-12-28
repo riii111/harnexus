@@ -27,8 +27,7 @@ describe("harnexus profile add", () => {
   test.each([
     { name: "path traversal", args: ["../work"] },
     { name: "a case alias", args: ["Work"] },
-    { name: "an unknown color", args: ["work", "--color", "grey"] },
-    { name: "a missing color", args: ["work", "--color"] },
+    { name: "multiple profiles", args: ["work", "sandbox"] },
   ])("rejects $name before running the installer", async ({ args }) => {
     const run = await harnexus(["profile", "add", ...args], {
       env: { HOME: dir },

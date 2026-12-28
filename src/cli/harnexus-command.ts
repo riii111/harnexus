@@ -1,11 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import {
-  launcherOptions,
-  profileEnvironment,
-  profileOption,
-} from "../infra/setup/profile.ts";
+import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
 import { parseOptions } from "../lib/args.boundary.ts";
 import { readRegularTextFile } from "../lib/fs.boundary.ts";
 import { parseJson } from "../lib/json.boundary.ts";
@@ -27,7 +23,7 @@ const NAME = "harnexus";
 
 const USAGE = `usage:
   ${NAME} open-app [--standard | --profile NAME]
-  ${NAME} profile add NAME [--color blue|green|purple|orange]
+  ${NAME} profile add NAME
   ${NAME} doctor
   ${NAME} feedback [--since TIME] [--until TIME]
   ${NAME} cloud (--link SESSION_OR_URL | --prompt-file FILE) [--project PROJECT_ID] [--title TITLE] [--model MODEL] [--thinking THINKING]
@@ -44,12 +40,11 @@ export const runHarnexus = async (
   if (command === "-h" || command === "--help")
     return { code: 0, stdout: USAGE, stderr: "" };
   if (command === "profile") {
-    const options = launcherOptions(rest);
-    if (!options)
+    const name = profileOption(rest, "add");
+    if (!name)
       return usageError(
-        "expected profile add NAME [--color blue|green|purple|orange] (use 1-24 lowercase letters, digits or hyphens, starting with a letter)",
+        "expected profile add NAME (use 1-24 lowercase letters, digits or hyphens, starting with a letter)",
       );
-    const { name, color } = options;
     const home = homedir();
     const installed = await runCommand(
       "/usr/bin/swift",
@@ -59,7 +54,7 @@ export const runHarnexus = async (
         process.execPath,
         join(import.meta.dir, "harnexus.ts"),
         name,
-        color,
+        deps.env.HARNEXUS_APP_PATH || "/Applications/ChatGPT.app",
         profileEnvironment(home, name).CODEX_ELECTRON_USER_DATA_PATH,
       ],
       deps.env,

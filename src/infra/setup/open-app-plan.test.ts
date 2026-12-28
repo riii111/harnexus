@@ -6,7 +6,7 @@ import {
   openEnvironment,
   splitVariables,
 } from "./open-app-plan.ts";
-import { profileEnvironment } from "./profile.ts";
+import { defaultEnvironment, profileEnvironment } from "./profile.ts";
 
 describe("openArguments", () => {
   test.each([{ name: "personal" as const }, { name: "work" as const }])(
@@ -81,6 +81,27 @@ describe("splitVariables", () => {
         HARNEXUS_BUN_PATH: "/bun",
       }),
     ).toEqual({ owned: ["HARNEXUS_BUN_PATH"], foreign: ["CODEX_CLI_PATH"] });
+  });
+});
+
+describe("defaultEnvironment", () => {
+  test("leaves inherited profile data and its socket out of a normal launch", () => {
+    const home = "/Users/me";
+    const inherited = profileEnvironment(home, "work");
+
+    const env = defaultEnvironment(home, {
+      ...inherited,
+      HARNEXUS_LOG_PATH: "/var/tmp/custom.log",
+      PATH: "/bin",
+    });
+
+    expect(openEnvironment("harnexus", env)).toEqual({
+      HARNEXUS_LOG_PATH: "/var/tmp/custom.log",
+      PATH: "/bin",
+    });
+    expect(openArguments(PATHS, "harnexus", env).join(" ")).not.toContain(
+      "profiles/work",
+    );
   });
 });
 

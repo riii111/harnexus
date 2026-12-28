@@ -1,20 +1,36 @@
 import { join } from "node:path";
 
-export const profileOption = (args: readonly string[]) => {
+export const profileOption = (
+  args: readonly string[],
+  option: "--profile" | "add" = "--profile",
+) => {
   const [flag, name] = args;
-  return args.length === 2 && flag === "--profile" && validName(name)
+  return args.length === 2 && flag === option && validName(name)
     ? name
     : undefined;
 };
 
-export const launcherOptions = (args: readonly string[]) => {
-  const [action, name, flag, color = "blue"] = args;
-  if (action !== "add" || !validName(name)) return null;
-  if (args.length !== 2 && (args.length !== 4 || flag !== "--color"))
-    return null;
-  return ["blue", "green", "purple", "orange"].includes(color)
-    ? { name, color }
-    : null;
+export const defaultEnvironment = (
+  home: string,
+  inherited: Record<string, string | undefined>,
+) => {
+  const env = { ...inherited };
+  const prefix = profilesDirectory(home) + "/";
+  const namedState = env.HARNEXUS_STATE_PATH?.startsWith(prefix);
+  // A terminal opened by a named profile inherits its paths and socket opt-in.
+  for (const key of [
+    "CODEX_HOME",
+    "CODEX_ELECTRON_USER_DATA_PATH",
+    "HARNEXUS_STATE_PATH",
+    "HARNEXUS_LOG_PATH",
+    "HARNEXUS_CALL_SOCKET",
+  ]) {
+    if (env[key]?.startsWith(prefix)) delete env[key];
+  }
+
+  if (namedState && env.HARNEXUS_CALL_SOCKET === "on")
+    delete env.HARNEXUS_CALL_SOCKET;
+  return env;
 };
 
 export const profileEnvironment = (home: string, profile: string) => {
