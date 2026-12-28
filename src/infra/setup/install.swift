@@ -19,6 +19,13 @@ func run(_ executable: String, _ arguments: [String]) throws {
 
 func install() throws {
     let args = CommandLine.arguments
+    guard let chatGPT = Bundle(path: args[5]),
+          let file = chatGPT.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+          let icon = chatGPT.url(forResource: (file as NSString).deletingPathExtension, withExtension: "icns") else {
+        throw NSError(domain: "Harnexus", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Cannot find the ChatGPT icon at \(args[5]). Check HARNEXUS_APP_PATH."
+        ])
+    }
     let applications = URL(fileURLWithPath: args[1])
     try files.createDirectory(at: applications, withIntermediateDirectories: true)
     let stage = applications.appendingPathComponent("." + UUID().uuidString)
@@ -35,11 +42,7 @@ func install() throws {
     let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     try run("/usr/bin/swiftc", [source.appendingPathComponent("Launcher.swift").path,
         "-o", macOS.appendingPathComponent("Launcher").path])
-    let chatGPT = Bundle(path: args[5])
-    if let file = chatGPT?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
-       let icon = chatGPT?.url(forResource: (file as NSString).deletingPathExtension, withExtension: "icns") {
-        try files.copyItem(at: icon, to: resources.appendingPathComponent("Icon.icns"))
-    }
+    try files.copyItem(at: icon, to: resources.appendingPathComponent("Icon.icns"))
     let info = [
         "CFBundleName": name, "CFBundlePackageType": "APPL", "CFBundleExecutable": "Launcher",
         "CFBundleIdentifier": "io.github.riii111.harnexus." + profile, "CFBundleIconFile": "Icon.icns",
