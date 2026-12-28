@@ -124,6 +124,8 @@ HARNEXUS_PERMISSION_MODE=default harnexus open-app
 harnexus is experimental and expects the app at `/Applications/ChatGPT.app`.
 Set `HARNEXUS_APP_PATH` if yours is elsewhere.
 
+If the launchers stop working after an upgrade, move `~/Applications/Harnexus` aside and run `harnexus install-launchers` again.
+
 If Claude is missing or a chat will not start, quit the app completely and run `harnexus open-app` again.
 
 Run diagnostics:

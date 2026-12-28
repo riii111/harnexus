@@ -9,8 +9,9 @@ import {
 import { profileEnvironment } from "./profile.ts";
 
 describe("openArguments", () => {
-  test("starts separate app instances with matching Electron, Codex and bridge paths", () => {
-    for (const name of ["personal", "work"] as const) {
+  test.each([{ name: "personal" as const }, { name: "work" as const }])(
+    "starts $name with matching Electron, Codex and bridge paths",
+    ({ name }) => {
       const profile = profileEnvironment("/Users/Test User", name);
       const root = `/Users/Test User/.local/state/harnexus/profiles/${name}`;
 
@@ -22,8 +23,8 @@ describe("openArguments", () => {
       expect(args).toContain(`HARNEXUS_STATE_PATH=${root}/threads.json`);
       expect(args).toContain("HARNEXUS_CALL_SOCKET=on");
       expect(args.slice(-2)).toEqual(["--args", `--user-data-dir=${root}/app`]);
-    }
-  });
+    },
+  );
 
   test("opens the app with the launcher as its Codex CLI and the paths the launcher needs", () => {
     const args = openArguments(PATHS, "harnexus", {});
