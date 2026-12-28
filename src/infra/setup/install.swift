@@ -2,7 +2,14 @@ import AppKit
 
 let files = FileManager.default
 
-func makeIcon(_ name: String, at resources: URL) throws {
+func makeIcon(_ name: String, color: String, at resources: URL) throws {
+    let gradient: NSGradient
+    switch color {
+    case "green": gradient = NSGradient(starting: .systemMint, ending: NSColor(srgbRed: 0, green: 0.49, blue: 0.24, alpha: 1))!
+    case "purple": gradient = NSGradient(starting: .systemPurple, ending: .systemIndigo)!
+    case "orange": gradient = NSGradient(starting: .systemOrange, ending: .systemRed)!
+    default: gradient = NSGradient(starting: .systemCyan, ending: .systemIndigo)!
+    }
     let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".iconset")
     try files.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: directory) }
@@ -17,9 +24,7 @@ func makeIcon(_ name: String, at resources: URL) throws {
             NSGraphicsContext.current!.cgContext.scaleBy(x: factor, y: factor)
             let tile = NSBezierPath(roundedRect: NSRect(x: 42, y: 42, width: 428, height: 428),
                 xRadius: 100, yRadius: 100)
-            let green = NSColor(srgbRed: 0, green: 0.49, blue: 0.24, alpha: 1)
-            NSGradient(starting: name == "Personal" ? .systemMint : .systemCyan,
-                ending: name == "Personal" ? green : .systemIndigo)!.draw(in: tile, angle: -90)
+            gradient.draw(in: tile, angle: -90)
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 265, weight: .heavy),
                 .foregroundColor: NSColor.white
@@ -60,32 +65,29 @@ func install() throws {
     let stage = applications.appendingPathComponent("." + UUID().uuidString)
     try files.createDirectory(at: stage, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: stage) }
-    let binary = stage.appendingPathComponent("Launcher")
+    let profile = args[4]
+    let name = profile.capitalized
+    let app = stage.appendingPathComponent(name + ".app")
+    let contents = app.appendingPathComponent("Contents")
+    let resources = contents.appendingPathComponent("Resources")
+    let macOS = contents.appendingPathComponent("MacOS")
+    try files.createDirectory(at: resources, withIntermediateDirectories: true)
+    try files.createDirectory(at: macOS, withIntermediateDirectories: true)
     let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    try run("/usr/bin/swiftc", [source.appendingPathComponent("Launcher.swift").path, "-o", binary.path])
-    let folder = stage.appendingPathComponent("Harnexus")
-    for (name, data) in [("Personal", args[4]), ("Work", args[5])] {
-        let profile = name.lowercased()
-        let app = folder.appendingPathComponent(name + ".app")
-        let contents = app.appendingPathComponent("Contents")
-        let resources = contents.appendingPathComponent("Resources")
-        let macOS = contents.appendingPathComponent("MacOS")
-        try files.createDirectory(at: resources, withIntermediateDirectories: true)
-        try files.createDirectory(at: macOS, withIntermediateDirectories: true)
-        try files.copyItem(at: binary, to: macOS.appendingPathComponent("Launcher"))
-        try makeIcon(name, at: resources)
-        let info = [
-            "CFBundleName": name, "CFBundlePackageType": "APPL", "CFBundleExecutable": "Launcher",
-            "CFBundleIdentifier": "io.github.riii111.harnexus." + profile, "CFBundleIconFile": "Icon.icns",
-            "Profile": profile, "ProfileData": data, "BunPath": args[2], "CLIPath": args[3]
-        ]
-        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
-        try plist.write(to: contents.appendingPathComponent("Info.plist"))
-        try run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
-    }
-    let destination = applications.appendingPathComponent("Harnexus")
-    try files.moveItem(at: folder, to: destination)
-    print("Drag Personal and Work from \(destination.path) to the Dock.")
+    try run("/usr/bin/swiftc", [source.appendingPathComponent("Launcher.swift").path,
+        "-o", macOS.appendingPathComponent("Launcher").path])
+    try makeIcon(name, color: args[5], at: resources)
+    let info = [
+        "CFBundleName": name, "CFBundlePackageType": "APPL", "CFBundleExecutable": "Launcher",
+        "CFBundleIdentifier": "io.github.riii111.harnexus." + profile, "CFBundleIconFile": "Icon.icns",
+        "Profile": profile, "ProfileData": args[6], "BunPath": args[2], "CLIPath": args[3]
+    ]
+    let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+    try plist.write(to: contents.appendingPathComponent("Info.plist"))
+    try run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
+    let destination = applications.appendingPathComponent(app.lastPathComponent)
+    try files.moveItem(at: app, to: destination)
+    print("Drag \(destination.path) to the Dock.")
 }
 
 do {

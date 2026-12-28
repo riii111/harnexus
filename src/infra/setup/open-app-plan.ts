@@ -1,5 +1,7 @@
 import { basename } from "node:path";
 
+import { isProfileCommand } from "./profile.ts";
+
 type OpenAppPaths = {
   app: string;
   launcher: string;
@@ -31,8 +33,9 @@ export const openArguments = (
   paths: OpenAppPaths,
   mode: "harnexus" | "standard",
   env: Record<string, string | undefined>,
+  otherProfileRunning = false,
 ) => [
-  ...(paths.profile ? ["-n"] : []),
+  ...(paths.profile || otherProfileRunning ? ["-n"] : []),
   "-a",
   paths.app,
   ...(mode === "standard"
@@ -85,12 +88,20 @@ export const openEnvironment = (
   );
 };
 
-export const isAppRunning = <T extends { command: string }>(
-  processes: readonly T[],
+export const runningApps = (
+  processes: readonly { command: string }[],
   app: string,
+  home: string,
 ) => {
   const binary = `${app}/Contents/MacOS/`;
-  return processes.some(({ command }) => command.startsWith(binary));
+  let named = false;
+  for (const { command } of processes) {
+    if (!command.startsWith(binary)) continue;
+    if (!isProfileCommand(command, app, home)) return "default";
+    named = true;
+  }
+
+  return named ? "named" : "none";
 };
 
 const PASSED_ENV = APP_ENV_NAMES.slice(3);

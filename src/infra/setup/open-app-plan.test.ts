@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  isAppRunning,
+  runningApps,
   openArguments,
   openEnvironment,
   splitVariables,
@@ -109,34 +109,52 @@ describe("openEnvironment", () => {
   });
 });
 
-describe("isAppRunning", () => {
+describe("runningApps", () => {
+  test("opens a fresh default instance alongside profiles but still detects an existing default", () => {
+    const command = PATHS.app + "/Contents/MacOS/ChatGPT";
+    const home = "/Users/Test User";
+    const data = profileEnvironment(
+      home,
+      "side-project",
+    ).CODEX_ELECTRON_USER_DATA_PATH;
+    const profile = { command: `${command} --user-data-dir=${data}` };
+
+    const running = runningApps([profile], PATHS.app, home);
+
+    expect(running).toBe("named");
+    expect(openArguments(PATHS, "harnexus", {}, running === "named")).toContain(
+      "-n",
+    );
+    expect(runningApps([profile, { command }], PATHS.app, home)).toBe(
+      "default",
+    );
+  });
+
   test.each([
     {
       name: "the app's own binary",
       command: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
-      expected: true,
+      expected: "default",
     },
     {
       name: "a helper left under Contents/Frameworks",
       command:
         "/Applications/ChatGPT.app/Contents/Frameworks/Codex Helper (Renderer).app/Contents/MacOS/Codex Helper (Renderer)",
-      expected: false,
+      expected: "none",
     },
     {
       name: "the bundled Codex CLI",
       command:
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server",
-      expected: false,
+      expected: "none",
     },
     {
       name: "a process that only names the app",
       command: "/bin/zsh -c open /Applications/ChatGPT.app/Contents/MacOS/x",
-      expected: false,
+      expected: "none",
     },
   ])("tells the app runs from $name as $expected", ({ command, expected }) => {
-    expect(
-      isAppRunning([{ pid: 1, ppid: 1, command }], "/Applications/ChatGPT.app"),
-    ).toBe(expected);
+    expect(runningApps([{ command }], PATHS.app, "/Users/me")).toBe(expected);
   });
 });
 

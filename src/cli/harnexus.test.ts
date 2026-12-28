@@ -23,6 +23,22 @@ test("open-app receives its options without the subcommand", async () => {
   expect(run.code).toBe(1);
 });
 
+describe("harnexus profile add", () => {
+  test.each([
+    { name: "path traversal", args: ["../work"] },
+    { name: "a case alias", args: ["Work"] },
+    { name: "an unknown color", args: ["work", "--color", "grey"] },
+    { name: "a missing color", args: ["work", "--color"] },
+  ])("rejects $name before running the installer", async ({ args }) => {
+    const run = await harnexus(["profile", "add", ...args], {
+      env: { HOME: dir },
+    });
+
+    expect(run.code).toBe(5);
+    expect(run.stderr).toContain("expected profile add");
+  });
+});
+
 test("feedback validates the time window before collecting diagnostics", async () => {
   const run = await harnexus(["feedback", "--since", "1h", "--until", "2h"]);
   expect(run.stderr).toContain("--since must come before --until");
@@ -192,7 +208,7 @@ describe("harnexus autonomy", () => {
 
 describe("harnexus call", () => {
   test("routes a call only to its profile and never falls back to an inherited socket", async () => {
-    const work = join(dir, ".local/state/harnexus/profiles/work");
+    const work = join(dir, ".local/state/harnexus/profiles/client-2");
     await mkdir(work, { recursive: true });
     const received = await fakeBridge(
       (line) =>
@@ -210,13 +226,13 @@ describe("harnexus call", () => {
     };
 
     const stopped = await harnexus(["call", "--profile", "personal"], options);
-    const invalid = await harnexus(["call", "--profile", "other"], options);
+    const invalid = await harnexus(["call", "--profile", "../work"], options);
     expect(stopped.code).toBe(2);
     expect(stopped.stderr).toContain("open-app --profile personal");
     expect(invalid.code).toBe(5);
     expect(received).toEqual([]);
 
-    const running = await harnexus(["call", "--profile", "work"], {
+    const running = await harnexus(["call", "--profile", "client-2"], {
       ...options,
       env: { HOME: dir },
     });

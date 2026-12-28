@@ -1,7 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
+import {
+  launcherOptions,
+  profileEnvironment,
+  profileOption,
+} from "../infra/setup/profile.ts";
 import { parseOptions } from "../lib/args.boundary.ts";
 import { readRegularTextFile } from "../lib/fs.boundary.ts";
 import { parseJson } from "../lib/json.boundary.ts";
@@ -22,13 +26,13 @@ type Deps = {
 const NAME = "harnexus";
 
 const USAGE = `usage:
-  ${NAME} open-app [--standard | --profile personal|work]
-  ${NAME} install-launchers
+  ${NAME} open-app [--standard | --profile NAME]
+  ${NAME} profile add NAME [--color blue|green|purple|orange]
   ${NAME} doctor
   ${NAME} feedback [--since TIME] [--until TIME]
   ${NAME} cloud (--link SESSION_OR_URL | --prompt-file FILE) [--project PROJECT_ID] [--title TITLE] [--model MODEL] [--thinking THINKING]
   ${NAME} cursor login [--team-id ID] | models --json | logout
-  ${NAME} call [--profile personal|work] < REQUEST_JSON
+  ${NAME} call [--profile NAME] < REQUEST_JSON
 ${AUTONOMY_USAGE}${OBSERVER_USAGE}${STATE_USAGE}`;
 
 // Exit statuses follow the call outcome, so 2 (never sent, safe to send again) is told apart from 3 (unknown, never send again).
@@ -39,17 +43,24 @@ export const runHarnexus = async (
   const [command, ...rest] = argv;
   if (command === "-h" || command === "--help")
     return { code: 0, stdout: USAGE, stderr: "" };
-  if (command === "install-launchers" && rest.length === 0) {
+  if (command === "profile") {
+    const options = launcherOptions(rest);
+    if (!options)
+      return usageError(
+        "expected profile add NAME [--color blue|green|purple|orange] (use 1-24 lowercase letters, digits or hyphens, starting with a letter)",
+      );
+    const { name, color } = options;
     const home = homedir();
     const installed = await runCommand(
       "/usr/bin/swift",
       [
         join(import.meta.dir, "../infra/setup/install.swift"),
-        join(home, "Applications"),
+        join(home, "Applications", "Harnexus"),
         process.execPath,
         join(import.meta.dir, "harnexus.ts"),
-        profileEnvironment(home, "personal").CODEX_ELECTRON_USER_DATA_PATH,
-        profileEnvironment(home, "work").CODEX_ELECTRON_USER_DATA_PATH,
+        name,
+        color,
+        profileEnvironment(home, name).CODEX_ELECTRON_USER_DATA_PATH,
       ],
       deps.env,
       120000,
@@ -111,8 +122,7 @@ const callerOf = (env: Record<string, string | undefined>) => {
 // Sends one call socket request read from stdin; the thread defaults to the one the command runs in.
 const call = async (args: readonly string[], deps: Deps) => {
   const name = profileOption(args);
-  if (args.length && !name)
-    return usageError("expected --profile personal|work");
+  if (args.length && !name) return usageError("expected --profile NAME");
   const env = name
     ? { ...deps.env, ...profileEnvironment(homedir(), name) }
     : deps.env;
