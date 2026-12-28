@@ -35,24 +35,6 @@ Start a new chat in your project and choose a Claude model.
 To switch back, quit the app completely and reopen it from the Dock or Finder.
 Your chats stay in place.
 
-## Use two ChatGPT accounts on one Mac
-
-To keep personal and work chats separate, run `harnexus install-launchers` with the Xcode Command Line Tools installed.
-Drag the green **Personal** and blue **Work** apps from `~/Applications/Harnexus` to the Dock.
-Open each launcher, sign in once and choose distinct light and dark themes in Appearance so you can tell the windows apart.
-The running ChatGPT apps keep their usual icons.
-If you move or upgrade harnexus, move the old launcher folder aside and reinstall the launchers.
-
-You can also run `harnexus open-app --profile personal` or `harnexus open-app --profile work`.
-Both profiles start fresh and leave your usual ChatGPT data alone.
-Each stores its own login data, Codex history, MCP settings and harnexus thread records under `~/.local/state/harnexus/profiles/`.
-Your macOS account still has access to both profiles and shares files including `~/.agents/skills`.
-Profile support relies on unofficial ChatGPT launch options.
-
-Opening a named profile enables a local socket that lets processes running as you create and message threads.
-Use `harnexus call --profile work < request.json` or substitute `personal`.
-If that profile is offline, the call fails without contacting another profile.
-
 ## How it works
 
 ![The Codex App connects through harnexus to the bundled Codex app-server and the Claude Agent SDK. Claude can use the app-server to create and message another chat.](docs/harnexus.svg)
@@ -93,6 +75,19 @@ To select a team, use `harnexus cursor login --team-id ID` instead.
 
 Run `harnexus open-app` and choose a Cursor model in a new chat.
 If none appear, run `harnexus cursor models --json` and `harnexus doctor`.
+
+### Personal and work accounts
+
+Keep both ChatGPT accounts open on one Mac.
+With Xcode Command Line Tools installed, run `harnexus install-launchers`.
+Drag the green **Personal** and blue **Work** apps from `~/Applications/Harnexus` to the Dock.
+
+Sign in to each profile and choose different themes to tell the windows apart.
+Each starts with its own history and settings. Both can access your Mac files and shared skills.
+
+Local apps running as you can create and message threads in either profile.
+Use `harnexus call --profile work` or `--profile personal` to target one account.
+Calls fail if that profile is closed.
 
 ### In-app browser
 
