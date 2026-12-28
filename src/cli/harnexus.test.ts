@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let dir: string;
@@ -9,7 +8,7 @@ let server: Server | null;
 
 beforeEach(async () => {
   // The real path, since the command reports the directory it runs in as the system resolves it.
-  dir = await realpath(await mkdtemp(join(tmpdir(), "harnexus-cli-")));
+  dir = await realpath(await mkdtemp("/tmp/harnexus-cli-"));
   server = null;
 });
 
@@ -192,6 +191,40 @@ describe("harnexus autonomy", () => {
 });
 
 describe("harnexus call", () => {
+  test("routes a call only to its profile and never falls back to an inherited socket", async () => {
+    const work = join(dir, ".local/state/harnexus/profiles/work");
+    await mkdir(work, { recursive: true });
+    const received = await fakeBridge(
+      (line) =>
+        isQuery(line)
+          ? CAPABILITIES
+          : JSON.stringify({ version: 1, outcome: "done", result: {} }),
+      join(work, "call.sock"),
+    );
+    const options = {
+      env: { HOME: dir, HARNEXUS_CALL_SOCKET: join(work, "call.sock") },
+      stdin: JSON.stringify({
+        tool: "read_thread",
+        arguments: { threadId: "t" },
+      }),
+    };
+
+    const stopped = await harnexus(["call", "--profile", "personal"], options);
+    const invalid = await harnexus(["call", "--profile", "other"], options);
+    expect(stopped.code).toBe(2);
+    expect(stopped.stderr).toContain("open-app --profile personal");
+    expect(invalid.code).toBe(5);
+    expect(received).toEqual([]);
+
+    const running = await harnexus(["call", "--profile", "work"], {
+      ...options,
+      env: { HOME: dir },
+    });
+
+    expect(running.code).toBe(0);
+    expect(received).toHaveLength(2);
+  });
+
   test("refuses a retired operation even if an older bridge offers it", async () => {
     const received = await fakeBridge(() =>
       JSON.stringify({
@@ -476,7 +509,10 @@ const CAPABILITIES = JSON.stringify({
 const isQuery = (line: string) => line.includes('"query"');
 
 // A bridge that answers each line with the given text, or drops the connection unanswered when it gives null.
-const fakeBridge = async (answer: (line: string) => string | null) => {
+const fakeBridge = async (
+  answer: (line: string) => string | null,
+  path = socketPath(),
+) => {
   const received: unknown[] = [];
   server = createServer((socket: Socket) => {
     let buffer = "";
@@ -491,7 +527,7 @@ const fakeBridge = async (answer: (line: string) => string | null) => {
       else socket.end(`${text}\n`);
     });
   });
-  await new Promise<void>((resolve) => server?.listen(socketPath(), resolve));
+  await new Promise<void>((resolve) => server?.listen(path, resolve));
   return received;
 };
 

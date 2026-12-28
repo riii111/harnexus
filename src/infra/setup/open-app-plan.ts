@@ -5,12 +5,17 @@ type OpenAppPaths = {
   launcher: string;
   codex: string;
   bun: string;
+  profile?: { CODEX_HOME: string; CODEX_ELECTRON_USER_DATA_PATH: string };
 };
 
 export const appEnvironment = (
   paths: OpenAppPaths,
   env: Record<string, string | undefined>,
 ): Record<string, string> => ({
+  ...(paths.profile && {
+    CODEX_HOME: paths.profile.CODEX_HOME,
+    CODEX_ELECTRON_USER_DATA_PATH: paths.profile.CODEX_ELECTRON_USER_DATA_PATH,
+  }),
   CODEX_CLI_PATH: paths.launcher,
   HARNEXUS_CODEX_PATH: paths.codex,
   HARNEXUS_BUN_PATH: paths.bun,
@@ -27,6 +32,7 @@ export const openArguments = (
   mode: "harnexus" | "standard",
   env: Record<string, string | undefined>,
 ) => [
+  ...(paths.profile ? ["-n"] : []),
   "-a",
   paths.app,
   ...(mode === "standard"
@@ -35,6 +41,12 @@ export const openArguments = (
         "--env",
         `${key}=${value}`,
       ])),
+  ...(paths.profile
+    ? [
+        "--args",
+        `--user-data-dir=${paths.profile.CODEX_ELECTRON_USER_DATA_PATH}`,
+      ]
+    : []),
 ];
 
 export const APP_ENV_NAMES = [

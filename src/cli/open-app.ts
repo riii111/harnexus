@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { parseProcesses } from "../features/diagnostics/doctor-report.ts";
@@ -8,24 +9,28 @@ import {
   openArguments,
   openEnvironment,
 } from "../infra/setup/open-app-plan.ts";
+import { profileEnvironment, profileOption } from "../infra/setup/profile.ts";
 import {
   loadCallSocketPath,
   loadLogPath,
   loadPermissionMode,
   loadStatePath,
 } from "../lib/config.ts";
-import { checkAccess } from "../lib/fs.boundary.ts";
+import { checkAccess, prepareDirectory } from "../lib/fs.boundary.ts";
 import { readCommandOutput, runCommand } from "../lib/process.boundary.ts";
 
-// Opens the app with harnexus for this launch only, or with --standard as the app normally runs; either way the app must be quit first, since it reads its environment only at start.
 const APP = resolve(
   process.env.HARNEXUS_APP_PATH || "/Applications/ChatGPT.app",
 );
 const flags = process.argv.slice(2);
+const name = profileOption(flags);
+const profile = name && profileEnvironment(homedir(), name);
+const env = { ...process.env, ...profile };
 const mode = flags.includes("--standard") ? "standard" : "harnexus";
 
 const paths = {
   app: APP,
+  ...(profile && { profile }),
   launcher: join(REPO, "bin", "harnexus-codex"),
   codex:
     process.env.HARNEXUS_CODEX_PATH ||
@@ -33,7 +38,7 @@ const paths = {
   bun: process.execPath,
 };
 
-const unknown = flags.filter((flag) => flag !== "--standard");
+const unknown = profile ? [] : flags.filter((flag) => flag !== "--standard");
 if (unknown.length > 0) {
   process.stderr.write(`harnexus: unknown option ${unknown.join(" ")}\n`);
   process.exit(1);
@@ -63,10 +68,23 @@ if (problem !== null) {
   process.exit(1);
 }
 
+if (profile) {
+  for (const path of [
+    profile.CODEX_HOME,
+    profile.CODEX_ELECTRON_USER_DATA_PATH,
+  ]) {
+    const prepared = await prepareDirectory(path);
+    if (prepared.isErr()) {
+      process.stderr.write(`harnexus: ${prepared.error.message}\n`);
+      process.exit(1);
+    }
+  }
+}
+
 const opened = await runCommand(
   "/usr/bin/open",
-  openArguments(paths, mode, process.env),
-  openEnvironment(mode, process.env),
+  openArguments(paths, mode, env),
+  openEnvironment(mode, env),
 );
 if (opened.isErr() || opened.value.status !== 0) {
   process.stderr.write(`harnexus: cannot open ${APP}\n`);
@@ -74,9 +92,11 @@ if (opened.isErr() || opened.value.status !== 0) {
 }
 
 process.stdout.write(
-  mode === "standard"
-    ? `Opened ${APP} without harnexus. Run harnexus doctor to see that no bridge is left running.\n`
-    : `Opened ${APP} with harnexus until it quits; opened from the Dock or Finder it runs as usual. Run harnexus doctor to check the setup.\n`,
+  profile
+    ? `Opened ${APP} with the ${name} profile.\n`
+    : mode === "standard"
+      ? `Opened ${APP} without harnexus. Run harnexus doctor to see that no bridge is left running.\n`
+      : `Opened ${APP} with harnexus until it quits; opened from the Dock or Finder it runs as usual. Run harnexus doctor to check the setup.\n`,
 );
 
 async function findProblem() {
@@ -86,19 +106,19 @@ async function findProblem() {
   ]);
   if (listed.isErr())
     return "cannot list processes to see whether the app runs";
-  if (isAppRunning(parseProcesses(listed.value), APP)) {
+  if (!profile && isAppRunning(parseProcesses(listed.value), APP)) {
     return `quit ${APP} first, since it reads its environment only when it starts`;
   }
 
   if (mode === "standard") return null;
   // The bridge and the launcher refuse a relative path where nobody sees it, so it is refused here first.
-  const permissionMode = loadPermissionMode(process.env);
+  const permissionMode = loadPermissionMode(env);
   if (permissionMode.isErr()) return permissionMode.error.message;
-  const state = loadStatePath(process.env);
+  const state = loadStatePath(env);
   if (state.isErr()) return state.error.message;
-  const log = loadLogPath(process.env, state.value);
+  const log = loadLogPath(env, state.value);
   if (log.isErr()) return log.error.message;
-  const socket = loadCallSocketPath(process.env, state.value);
+  const socket = loadCallSocketPath(env, state.value);
   if (socket.isErr()) return socket.error.message;
   if (!isAbsolute(paths.codex)) {
     return "HARNEXUS_CODEX_PATH must be an absolute path";

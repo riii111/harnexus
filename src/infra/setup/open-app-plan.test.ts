@@ -6,8 +6,25 @@ import {
   openEnvironment,
   splitVariables,
 } from "./open-app-plan.ts";
+import { profileEnvironment } from "./profile.ts";
 
 describe("openArguments", () => {
+  test("starts separate app instances with matching Electron, Codex and bridge paths", () => {
+    for (const name of ["personal", "work"] as const) {
+      const profile = profileEnvironment("/Users/Test User", name);
+      const root = `/Users/Test User/.local/state/harnexus/profiles/${name}`;
+
+      const args = openArguments({ ...PATHS, profile }, "harnexus", profile);
+
+      expect(args).toContain("-n");
+      expect(args).toContain(`CODEX_HOME=${root}/codex`);
+      expect(args).toContain(`CODEX_ELECTRON_USER_DATA_PATH=${root}/app`);
+      expect(args).toContain(`HARNEXUS_STATE_PATH=${root}/threads.json`);
+      expect(args).toContain("HARNEXUS_CALL_SOCKET=on");
+      expect(args.slice(-2)).toEqual(["--args", `--user-data-dir=${root}/app`]);
+    }
+  });
+
   test("opens the app with the launcher as its Codex CLI and the paths the launcher needs", () => {
     const args = openArguments(PATHS, "harnexus", {});
 
