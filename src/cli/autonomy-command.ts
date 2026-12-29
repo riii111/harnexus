@@ -1,12 +1,5 @@
-import { dirname, isAbsolute } from "node:path";
+import { isAbsolute } from "node:path";
 
-import { z } from "zod";
-
-import {
-  OBSERVER_NAME,
-  observerSource,
-} from "../features/link/observer-gateway.ts";
-import { readObserverSetting } from "../infra/observer-inbox.boundary.ts";
 import { loadStatePath } from "../lib/config.ts";
 import { parseJson } from "../lib/json.boundary.ts";
 import { isObject } from "../lib/object.ts";
@@ -146,18 +139,16 @@ export const runAutonomy = async (
   if (path.isErr()) return failed("invalid", path.error.message);
 
   const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
+  const grant =
+    op === "start"
+      ? await (
+          await import("./observer-policy.ts")
+        ).observerForStart(path.value, deps.cwd)
+      : undefined;
   const result =
     op === "origin"
       ? origin(path.value, thread)
-      : lifecycle(
-          path.value,
-          op,
-          thread,
-          input,
-          op === "start"
-            ? await observerForStart(path.value, deps.cwd)
-            : undefined,
-        );
+      : lifecycle(path.value, op, thread, input, grant);
   return "value" in result
     ? {
         code: EXIT.done,
@@ -165,47 +156,4 @@ export const runAutonomy = async (
         stderr: "",
       }
     : failed(result.outcome, result.message);
-};
-
-const policy = z.strictObject({
-  observer: OBSERVER_NAME,
-  root: z.string().refine(isAbsolute),
-  owner: z.string().regex(/^[a-zA-Z0-9-]+$/),
-});
-
-const observerForStart = async (state: string, cwd: string) => {
-  const file = readAutonomyRequest(state + ".observer.json");
-  if (file.isErr()) return;
-  const rule = policy.safeParse(parseJson(file.value).unwrapOr(null)).data;
-  if (!rule || dirname(cwd) !== rule.root || cwd === rule.root) return;
-  const setting = await readObserverSetting(dirname(state));
-  if (
-    setting.isErr() ||
-    !setting.value.enabled ||
-    !setting.value.observers.includes(rule.observer)
-  )
-    return;
-
-  const owned = (name: string) => {
-    const [owner, repo, extra] = name.split("/");
-    return (
-      owner === rule.owner &&
-      extra === undefined &&
-      repo !== undefined &&
-      repo !== "." &&
-      repo !== ".." &&
-      /^[a-zA-Z0-9_.-]+$/.test(repo)
-    );
-  };
-
-  return (repositories: string[], issues: string[]) =>
-    repositories.length > 0 &&
-    repositories.every(owned) &&
-    issues.every(
-      (issue) =>
-        /#[1-9][0-9]*$/.test(issue) &&
-        owned(issue.slice(0, issue.lastIndexOf("#"))),
-    )
-      ? observerSource(rule.observer)
-      : undefined;
 };
