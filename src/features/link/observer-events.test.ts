@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
@@ -189,6 +189,47 @@ describe("observer events through the inbox", () => {
     chmodSync(file, 0o644);
     await register("unsafe");
     expect(visible()).toEqual({ value: [] });
+  });
+
+  test("limits the workspace, targets and issue references to listed repositories", async () => {
+    await setUp();
+    const policy = (repositories: string[]) =>
+      writeFileSync(
+        path + ".observer.json",
+        JSON.stringify({
+          observer: "dot",
+          root: dirname(dir),
+          owner: "demo",
+          repositories,
+        }),
+        { mode: 0o600 },
+      );
+    const register = async (
+      thread: string,
+      target = "app",
+      issue = "tasks",
+    ) => {
+      const result = await harnexus(
+        ["autonomy", "start"],
+        {
+          ...settings,
+          repositories: ["demo/" + target],
+          issues: ["demo/" + issue + "#2"],
+        },
+        thread,
+      );
+      expect(result.code).toBe(0);
+    };
+
+    policy(["app", "tasks"]);
+    await register("outside");
+    policy([basename(dir), "app", "tasks"]);
+    await register("inside");
+    await register("unlisted-target", "other");
+    await register("unlisted-issue", "app", "other");
+    expect(parentsOf(path, "observer:dot")).toEqual({
+      value: [expect.objectContaining({ threadId: "inside" })],
+    });
   });
 
   test("lists only the active parents whose current generation bound the observer", async () => {
