@@ -7,7 +7,11 @@ import { guardUnavailableCursor } from "../features/conversation/unavailable-cur
 import { readBridgeIdentity } from "../features/diagnostics/bridge-identity.ts";
 import { REPO } from "../features/diagnostics/repo.ts";
 import { createObserverGateway } from "../features/link/observer-gateway.ts";
-import { observerMayReadChild, parentsOf } from "../infra/autonomy.boundary.ts";
+import {
+  observerMayReadChild,
+  parentsOf,
+  observerWorkers,
+} from "../infra/autonomy.boundary.ts";
 import { createCloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { cloudCli, sweepCloudLogs } from "../infra/claude/cloud.ts";
 import {
@@ -483,6 +487,8 @@ async function openObserverInbox(
     createObserverGateway({
       readSetting,
       parents: (source) => parentsOf(statePath, source),
+      workers: (source, parent, generation) =>
+        observerWorkers(statePath, source, parent, generation),
       deliver,
       authorizeProgress: (source, args) =>
         observerMayReadChild(
