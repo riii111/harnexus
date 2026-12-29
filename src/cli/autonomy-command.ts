@@ -19,6 +19,7 @@ const failed = (outcome: string, message: string): CommandRun => ({
 export const runAutonomy = async (
   argv: readonly string[],
   deps: {
+    cwd: string;
     env: Record<string, string | undefined>;
     readStdin: () => Promise<string>;
   },
@@ -138,10 +139,16 @@ export const runAutonomy = async (
   if (path.isErr()) return failed("invalid", path.error.message);
 
   const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
+  const grant =
+    op === "start"
+      ? await (
+          await import("./observer-policy.ts")
+        ).observerForStart(path.value, deps.cwd)
+      : undefined;
   const result =
     op === "origin"
       ? origin(path.value, thread)
-      : lifecycle(path.value, op, thread, input);
+      : lifecycle(path.value, op, thread, input, grant);
   return "value" in result
     ? {
         code: EXIT.done,
