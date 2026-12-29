@@ -303,6 +303,29 @@ switching the inbox off, refuses its requests at once.
 
 ### Permit it on a parent
 
+To allow a registered observer on new generations automatically, put a
+regular file owned by your account with mode `0600` beside the state file.
+Append `.observer.json` to its name (by default
+`~/.local/state/harnexus/threads.json.observer.json`).
+
+```json
+{
+  "observer": "dot",
+  "root": "/absolute/path/to/my-projects",
+  "owner": "example"
+}
+```
+
+Only use a dedicated directory for one account. Start from a direct child
+of that directory. The CLI checks the physical working directory and the
+declared repository and issue names, not Git remotes or the contents of
+free text. Include at least one repository (`example/app`). Every repository
+and issue reference (`example/tasks#12`) must belong to the configured owner.
+The inbox must be enabled and the observer registered at start time.
+If a check fails, the parent can still start without an automatic grant.
+Removing the file affects future generations. Unregister the observer to
+block delivery immediately, including for existing grants.
+
 The parent binds the observer's source to its current generation, as it binds
 any other source:
 

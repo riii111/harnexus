@@ -251,6 +251,10 @@ export const lifecycle = (
   op: string,
   threadId: string,
   data: unknown,
+  observerForStart?: (
+    repositories: string[],
+    issues: string[],
+  ) => string | undefined,
 ): Answer<unknown> =>
   withStore<unknown>(statePath, (db) => {
     if (op === "list") {
@@ -323,6 +327,16 @@ export const lifecycle = (
         serialized,
         expires,
       ]);
+      const observer = observerForStart?.(
+        settings.repositories,
+        settings.issues,
+      );
+      if (observer)
+        db.run("INSERT INTO sources VALUES (?,?,?,0)", [
+          threadId,
+          generation,
+          observer,
+        ]);
       return { value: { threadId, active: true, generation, ...settings } };
     }
 

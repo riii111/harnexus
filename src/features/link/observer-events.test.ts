@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
@@ -151,6 +151,46 @@ const until = async (check: () => boolean) => {
 };
 
 describe("observer events through the inbox", () => {
+  test("grants only new generations within the private observer policy", async () => {
+    await setUp();
+    const file = path + ".observer.json";
+    const grant = { observer: "dot", root: dirname(dir), owner: "demo" };
+    const input = {
+      ...settings,
+      repositories: ["demo/app", "demo/lib"],
+      issues: ["demo/tasks#1"],
+    };
+    const register = async (thread: string, changes: object = {}) => {
+      const answer = await harnexus(
+        ["autonomy", "start"],
+        { ...input, ...changes },
+        thread,
+      );
+      expect(answer.code).toBe(0);
+      return answer.body.generation;
+    };
+
+    const visible = () => parentsOf(path, "observer:dot");
+    writeFileSync(file, JSON.stringify(grant), { mode: 0o600 });
+    const generation = await register("parent");
+    expect(visible()).toEqual({
+      value: [expect.objectContaining({ threadId: "parent", generation })],
+    });
+    expect((await stop("parent", generation)).code).toBe(0);
+    await register("parent", {
+      previousGeneration: generation,
+      repositories: ["demo/app", "other/lib"],
+    });
+    await register("mixed", { issues: ["other/tasks#1"] });
+    await register("empty", { repositories: [] });
+    writeFileSync(file, JSON.stringify({ ...grant, root: dir }));
+    await register("outside");
+    writeFileSync(file, JSON.stringify(grant));
+    chmodSync(file, 0o644);
+    await register("unsafe");
+    expect(visible()).toEqual({ value: [] });
+  });
+
   test("lists only the active parents whose current generation bound the observer", async () => {
     await setUp();
     await openBridge();
