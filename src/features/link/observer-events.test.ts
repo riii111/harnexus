@@ -12,7 +12,14 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
-import { parentsOf } from "../../infra/autonomy.boundary.ts";
+import {
+  admit,
+  beginWrite,
+  lifecycle,
+  settle,
+  parentsOf,
+  observerWorkers,
+} from "../../infra/autonomy.boundary.ts";
 import { attachServerRequests } from "../../infra/codex/server-requests.ts";
 import {
   readObserverSetting,
@@ -73,6 +80,8 @@ const openBridge = async (isClaudeThread = (_: string) => false) => {
     createObserverGateway({
       readSetting: async () => (await readObserverSetting(dir)).unwrap(),
       parents: (source) => parentsOf(path, source),
+      workers: (source, parent, generation) =>
+        observerWorkers(path, source, parent, generation),
       deliver: calls.deliverObserved,
     }).handle,
     { root: dir, pollMs: 5 },
@@ -490,3 +499,99 @@ describe("observer events through the inbox", () => {
 });
 
 const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args]);
+
+describe("Dot worker advice", () => {
+  const prepare = async (auto = true) => {
+    await setUp();
+    const { sent, ack } = await openBridge();
+    const started = lifecycle(
+      path,
+      "start",
+      "parent",
+      settings,
+      auto ? () => "observer:dot" : undefined,
+    );
+    if (!("value" in started)) expect.unreachable(started.message);
+    const generation = (started.value as { generation: string }).generation;
+    if (!auto) await bind("parent", generation);
+    const delegated = admit(path, "delegate", "parent", {
+      generation,
+      eventId: "launch",
+      arguments: { prompt: "measure" },
+    });
+    if (!("value" in delegated)) expect.unreachable(delegated.message);
+    beginWrite(path, delegated.value, () => {});
+    settle(path, delegated.value, "done", "worker");
+    const report = {
+      parentThreadId: "parent",
+      generation,
+      taskId: "T",
+      workerThreadId: "worker",
+    };
+    expect(
+      lifecycle(path, "report-write", "parent", {
+        ...report,
+        eventId: "register",
+        expectedRevision: 0,
+        payload: { goal: "Measure CI", private: "hidden" },
+      }),
+    ).toHaveProperty("value");
+    const query = { threadId: "parent", generation };
+    const list = async () =>
+      (await harnexus(["observer", "workers", "dot"], query)).body;
+    const advice = {
+      ...event("parent", generation),
+      worker: { taskId: "T", revision: 1 },
+    };
+    return { sent, ack, report, list, advice, generation };
+  };
+
+  const send = async (body: object) =>
+    (await harnexus(["observer", "event", "dot"], body)).body.outcome;
+
+  test("only the assigned worker receives the finding, even on a parent retry", async () => {
+    const { sent, ack, list, advice, generation } = await prepare();
+    expect(await list()).toEqual({
+      outcome: "done",
+      workers: [{ taskId: "T", revision: 1, goal: "Measure CI" }],
+    });
+    const delivery = send(advice);
+    await until(() => sent.length > 0);
+    expect(sent[0]?.params.arguments.threadId).toBe("worker");
+    expect(sent[0]?.params.arguments.prompt).toContain("Optional local advice");
+    ack(0);
+    expect(await delivery).toBe("done");
+    expect(await send(event("parent", generation))).toBe("rejected");
+    expect(
+      await send({
+        ...advice,
+        eventId: "other",
+        worker: { taskId: "X", revision: 1 },
+      }),
+    ).toBe("rejected");
+    await stop("parent", generation);
+    expect(await send({ ...advice, eventId: "late" })).toBe("rejected");
+    expect(sent).toHaveLength(1);
+  });
+  test("a completed report fences even an already queued send", async () => {
+    const { advice, report, list } = await prepare();
+    const queued = admit(path, "event", "observer:dot", advice);
+    if (!("value" in queued)) expect.unreachable(queued.message);
+    lifecycle(path, "report-write", "worker", {
+      ...report,
+      expectedRevision: 1,
+      eventId: "finish",
+      payload: { complete: true },
+    });
+    expect(
+      beginWrite(path, queued.value, () => expect.unreachable()),
+    ).toHaveProperty("outcome", "rejected");
+    expect(await list()).toEqual({ outcome: "done", workers: [] });
+    expect(await send({ ...advice, eventId: "again" })).toBe("rejected");
+  });
+  test("manual parent bindings grant no worker access", async () => {
+    const { list, advice } = await prepare(false);
+    expect(await list()).toEqual({ outcome: "done", workers: [] });
+    expect(await send(advice)).toBe("rejected");
+  });
+});

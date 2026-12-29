@@ -45,6 +45,7 @@ const NAMED = new Set([
   "parents",
   "event",
   "progress",
+  "workers",
 ]);
 
 // Sets up the observer inbox for this state folder and asks a running bridge through it.

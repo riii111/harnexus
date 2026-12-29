@@ -15,10 +15,10 @@ export const observerSource = (name: string) =>
 type Answer = { outcome: string; [key: string]: unknown };
 type ObserverEvent = z.infer<typeof EVENT>;
 
-// Answers the observer inbox with a registered observer's parents and delivers its events to them; no other request reaches a thread.
 export const createObserverGateway = ({
   readSetting,
   parents,
+  workers,
   deliver,
   authorizeProgress,
   readProgress,
@@ -30,6 +30,11 @@ export const createObserverGateway = ({
   }>;
   parents: (
     source: string,
+  ) => { value: readonly object[] } | { outcome: string; message: string };
+  workers?: (
+    source: string,
+    parent: string,
+    generation: string,
   ) => { value: readonly object[] } | { outcome: string; message: string };
   deliver: (source: string, event: ObserverEvent) => Promise<Answer>;
   authorizeProgress?: (
@@ -75,6 +80,17 @@ export const createObserverGateway = ({
       };
     }
 
+    if (request.data.operation === "workers") {
+      const { threadId, generation } = request.data.arguments;
+      const found = workers?.(source, threadId, generation);
+      return {
+        version: OBSERVER_PROTOCOL_VERSION,
+        ...(found && "value" in found
+          ? { outcome: "done", workers: found.value }
+          : (found ?? { outcome: "rejected" })),
+      };
+    }
+
     if (request.data.operation === "progress") {
       const args = request.data.arguments;
       const allowed = authorizeProgress?.(source, args);
@@ -110,7 +126,7 @@ export const createObserverGateway = ({
   return { handle: async (line: string) => JSON.stringify(await handle(line)) };
 };
 
-const OPERATIONS = ["parents", "event", "progress"] as const;
+const OPERATIONS = ["parents", "event", "progress", "workers"] as const;
 const PROGRESS = z.strictObject({
   threadId: z.string().trim().min(1).max(256),
   generation: z.string().trim().min(1).max(256),
@@ -129,9 +145,18 @@ const EVENT = z.strictObject({
   generation: z.string(),
   eventId: z.string(),
   prompt: z.string(),
+  worker: z
+    .strictObject({ taskId: z.string(), revision: z.number().int().positive() })
+    .optional(),
 });
 
 const REQUEST = z.discriminatedUnion("operation", [
+  z.strictObject({
+    version: z.literal(OBSERVER_PROTOCOL_VERSION),
+    operation: z.literal("workers"),
+    observer: OBSERVER_NAME,
+    arguments: PROGRESS.omit({ childThreadId: true }),
+  }),
   z.strictObject({
     version: z.literal(OBSERVER_PROTOCOL_VERSION),
     operation: z.literal("parents"),
