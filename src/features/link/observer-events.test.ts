@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  realpathSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  chmodSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runHarnexus } from "../../cli/harnexus-command.ts";
@@ -23,7 +30,7 @@ let path: string;
 let close: (() => void) | undefined;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "harnexus-observer-events-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "harnexus-observer-events-")));
   path = join(dir, "threads.json");
 });
 
@@ -90,11 +97,13 @@ const harnexus = async (
   argv: string[],
   body: object = {},
   thread = "run-1",
+  codexHome = join(dir, "codex"),
 ) => {
   const run = await runHarnexus(argv, {
     env: {
       HARNEXUS_STATE_PATH: path,
       CODEX_THREAD_ID: thread,
+      CODEX_HOME: codexHome,
       HARNEXUS_CALL_SOCKET: "off",
     },
     cwd: dir,
@@ -154,7 +163,14 @@ describe("observer events through the inbox", () => {
   test("grants only new generations within the private observer policy", async () => {
     await setUp();
     const file = path + ".observer.json";
-    const grant = { observer: "dot", root: dirname(dir), owner: "demo" };
+    const grant = {
+      observer: "dot",
+      root: dirname(dir),
+      owner: "demo",
+      codexHome: join(dir, "codex"),
+    };
+    git("init", "-q");
+    git("remote", "add", "origin", "https://github.com/demo/app.git");
     const input = {
       ...settings,
       repositories: ["demo/app", "demo/lib"],
@@ -176,6 +192,12 @@ describe("observer events through the inbox", () => {
     expect(visible()).toEqual({
       value: [expect.objectContaining({ threadId: "parent", generation })],
     });
+    const change = await harnexus(
+      ["autonomy", "start"],
+      { ...input, observer: false },
+      "parent",
+    );
+    expect(change.body.outcome).toBe("rejected");
     expect((await stop("parent", generation)).code).toBe(0);
     await register("parent", {
       previousGeneration: generation,
@@ -191,42 +213,49 @@ describe("observer events through the inbox", () => {
     expect(visible()).toEqual({ value: [] });
   });
 
-  test("limits the workspace, targets and issue references to listed repositories", async () => {
+  test("grants a new checkout only in the matching environment", async () => {
     await setUp();
-    const policy = (repositories: string[]) =>
-      writeFileSync(
-        path + ".observer.json",
-        JSON.stringify({
-          observer: "dot",
-          root: dirname(dir),
-          owner: "demo",
-          repositories,
-        }),
-        { mode: 0o600 },
-      );
+    const file = path + ".observer.json";
+    const grant = {
+      observer: "dot",
+      root: dirname(dir),
+      owner: "demo",
+      codexHome: join(dir, "codex"),
+    };
     const register = async (
       thread: string,
-      target = "app",
-      issue = "tasks",
+      home = grant.codexHome,
+      changes: object = {},
     ) => {
       const result = await harnexus(
         ["autonomy", "start"],
-        {
-          ...settings,
-          repositories: ["demo/" + target],
-          issues: ["demo/" + issue + "#2"],
-        },
+        { ...settings, repositories: ["demo/new"], ...changes },
         thread,
+        home,
       );
       expect(result.code).toBe(0);
     };
 
-    policy(["app", "tasks"]);
-    await register("outside");
-    policy([basename(dir), "app", "tasks"]);
+    writeFileSync(file, JSON.stringify(grant), { mode: 0o600 });
+    git("init", "-q");
+    await register("unknown");
+    git("remote", "add", "origin", "git@github.com:other/new.git");
+    await register("foreign");
+    git("remote", "set-url", "origin", "git@github.com:demo/new.git");
     await register("inside");
-    await register("unlisted-target", "other");
-    await register("unlisted-issue", "app", "other");
+    await register("wrong-profile", join(dir, "other"));
+    await register("opted-out", grant.codexHome, { observer: false });
+    writeFileSync(file, JSON.stringify({ ...grant, repositories: [] }));
+    await register("legacy");
+    writeFileSync(file, JSON.stringify(grant));
+    git(
+      "remote",
+      "set-url",
+      "--push",
+      "origin",
+      "https://github.com/other/new.git",
+    );
+    await register("mixed-push");
     expect(parentsOf(path, "observer:dot")).toEqual({
       value: [expect.objectContaining({ threadId: "inside" })],
     });
@@ -459,3 +488,5 @@ describe("observer events through the inbox", () => {
     expect(app.sent).toHaveLength(0);
   });
 });
+
+const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args]);
