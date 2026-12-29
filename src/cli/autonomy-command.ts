@@ -140,10 +140,10 @@ export const runAutonomy = async (
 
   const { lifecycle, origin } = await import("../infra/autonomy.boundary.ts");
   const grant =
-    op === "start"
+    op === "start" && input.observer !== false
       ? await (
           await import("./observer-policy.ts")
-        ).observerForStart(path.value, deps.cwd)
+        ).observerForStart(path.value, deps.cwd, deps.env)
       : undefined;
   const result =
     op === "origin"

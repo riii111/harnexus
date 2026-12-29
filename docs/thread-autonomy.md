@@ -312,18 +312,26 @@ Append `.observer.json` to its name (by default
 {
   "observer": "dot",
   "root": "/absolute/path/to/my-projects",
+  "codexHome": "/absolute/path/to/.codex",
   "owner": "example"
 }
 ```
 
-Only use a dedicated directory for one account. Start from a direct child
-of that directory. The CLI checks the physical working directory and the
-declared repository and issue names, not Git remotes or the contents of
-free text. Include at least one repository (`example/app`). Every repository
-and issue reference (`example/tasks#12`) must belong to the configured owner.
-To narrow access within an owner, add `"repositories":["app","tasks"]`.
-The directory name under the root, all target repository names and all issue
-repository names must be listed. An empty list permits none.
+Use a separate state file, Codex home and checkout directory for each environment.
+Start from a standalone Git checkout directly under the configured root.
+The CLI checks the effective Codex home, the checkout location and all Git
+remotes, including push URLs. It requires an origin and GitHub HTTPS or SSH
+URLs belonging to the configured owner. It makes no network requests.
+Declare at least one repository (`example/app`). All repositories and issue
+references (`example/tasks#12`) must belong to that owner.
+
+To migrate, verify these boundaries, add `codexHome` and remove the
+`repositories` list. Old policy files grant no automatic access.
+New checkouts need no edits. The CLI cannot classify free text or distinguish
+accounts sharing all these boundaries. To skip automatic observation for one
+generation, include `"observer":false` in its start request. Stop an existing
+generation before changing its grant. Manual bindings remain separate.
+
 The inbox must be enabled and the observer registered at start time.
 If a check fails, the parent can still start without an automatic grant.
 Removing the file affects future generations. Unregister the observer to

@@ -24,7 +24,10 @@ const config = z.strictObject({
   issues: z.array(id).max(100).default([]),
   expiresAt: z.iso.datetime().nullable().default(null),
 });
-const start = config.extend({ previousGeneration: id.nullable().optional() });
+const start = config.extend({
+  previousGeneration: id.nullable().optional(),
+  observer: z.literal(false).optional(),
+});
 const stop = z.strictObject({ generation: id.nullable() });
 const bind = z.strictObject({ generation: id, sourceThreadId: id });
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
@@ -302,9 +305,22 @@ export const lifecycle = (
       const parsed = start.safeParse(data);
       if (!parsed.success) return invalid("invalid autonomy configuration");
 
-      const { previousGeneration, ...settings } = parsed.data;
+      const {
+        previousGeneration,
+        observer: observation,
+        ...settings
+      } = parsed.data;
       const serialized = JSON.stringify(settings);
       if (row?.active === 1) {
+        if (
+          observation === false &&
+          db
+            .query(
+              "SELECT 1 FROM sources WHERE parent=? AND generation=? AND source GLOB 'observer:*'",
+            )
+            .get(threadId, row.generation)
+        )
+          return rejected("stop before restarting without an observer");
         return row.config === serialized
           ? { value: status() }
           : rejected(
@@ -327,10 +343,10 @@ export const lifecycle = (
         serialized,
         expires,
       ]);
-      const observer = observerForStart?.(
-        settings.repositories,
-        settings.issues,
-      );
+      const observer =
+        observation === false
+          ? undefined
+          : observerForStart?.(settings.repositories, settings.issues);
       if (observer)
         db.run("INSERT INTO sources VALUES (?,?,?,0)", [
           threadId,
