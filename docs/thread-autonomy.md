@@ -321,6 +321,9 @@ of that directory. The CLI checks the physical working directory and the
 declared repository and issue names, not Git remotes or the contents of
 free text. Include at least one repository (`example/app`). Every repository
 and issue reference (`example/tasks#12`) must belong to the configured owner.
+To narrow access within an owner, add `"repositories":["app","tasks"]`.
+The directory name under the root, all target repository names and all issue
+repository names must be listed. An empty list permits none.
 The inbox must be enabled and the observer registered at start time.
 If a check fails, the parent can still start without an automatic grant.
 Removing the file affects future generations. Unregister the observer to
