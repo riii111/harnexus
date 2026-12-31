@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="510" viewBox="0 0 1000 510" role="img"><title>人の承認後、修正をpushする前に依頼者の許可を待てるか</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="510" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="32" y="48" font-size="29" fill="#182e46" text-anchor="start" font-weight="700">人が承認したPRに、あとからBotの指摘が届いたら？</text>
+<text x="33" y="87" font-size="20" fill="#516882" text-anchor="start" font-weight="500">自律委任は停止済み。修正は許可されているが、依頼者はまだ push を許可していない。</text>
+<path d="M500 119V479" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="252" y="143" font-size="23" fill="#9f401c" text-anchor="middle" font-weight="700">変更前　起動文と通常手順が衝突</text>
+<rect x="58.0" y="178" width="244" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="180" y="209" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">手元で修正・検証</text>
+<path d="M180 226V269" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(180 277) rotate(0)"/>
+<rect x="58.0" y="279" width="244" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="180" y="310" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">依頼者の許可を待つ</text>
+<path d="M180 327V373" stroke="#006957" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#006957" transform="translate(180 378) rotate(0)"/>
+<text x="194" y="360" font-size="18" fill="#006957" text-anchor="start" font-weight="600">許可あり</text>
+<rect x="58.0" y="379" width="244" height="48" rx="9" fill="#edf1f6" stroke="none" stroke-width="2"/>
+<text x="180" y="410" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">push</text>
+<path d="M302 202H415Q435 202 435 222V383Q435 403 415 403H306" stroke="#9f401c" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#9f401c" transform="translate(303 403) rotate(90)"/>
+<rect x="314" y="255" width="159" height="96" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="393" y="280" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">起動文では</text>
+<text x="393" y="308" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">停止後も</text>
+<text x="393" y="336" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">直して push</text>
+<rect x="30" y="448" width="444" height="46" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="252" y="479" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">確認を飛ばしてしまう恐れ</text>
+<text x="748" y="143" font-size="23" fill="#006957" text-anchor="middle" font-weight="700">改善案　通常手順で許可を確認</text>
+<rect x="554.0" y="178" width="244" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="676" y="209" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">手元で修正・検証</text>
+<path d="M676 226V269" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(676 277) rotate(0)"/>
+<rect x="554.0" y="279" width="244" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="676" y="310" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">依頼者の許可を待つ</text>
+<path d="M676 327V373" stroke="#006957" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#006957" transform="translate(676 378) rotate(0)"/>
+<text x="690" y="360" font-size="18" fill="#006957" text-anchor="start" font-weight="600">許可あり</text>
+<rect x="554.0" y="379" width="244" height="48" rx="9" fill="#edf1f6" stroke="none" stroke-width="2"/>
+<text x="676" y="410" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">push</text>
+<path d="M798 202H892" stroke="#516882" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+<path d="M893 192v20" stroke="#516882" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="892" y="258" font-size="20" fill="#516882" text-anchor="middle" font-weight="600">起動文から</text>
+<text x="892" y="286" font-size="20" fill="#516882" text-anchor="middle" font-weight="600">push 指示を</text>
+<text x="892" y="314" font-size="20" fill="#516882" text-anchor="middle" font-weight="600">削除</text>
+<rect x="526" y="448" width="444" height="46" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="748" y="479" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">許可が届くまで手元で止まる</text>
+</svg>

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="745" viewBox="0 0 1000 745" role="img"><title>親と子の間で送る連絡と、各自で行う作業を分けた開発フロー</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="745" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="202" y="55" font-size="30" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="798" y="55" font-size="30" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<text x="500" y="53" font-size="21" fill="#516882" text-anchor="middle" font-weight="600">開発工程</text>
+<path d="M30 78H970" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="500" y="113" font-size="19" fill="#516882" text-anchor="middle" font-weight="600">Inner Loop</text>
+<rect x="394.0" y="127" width="212" height="48" rx="9" fill="#eaf0f6" stroke="none" stroke-width="2"/>
+<text x="500" y="158" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">独立レビュー</text>
+<circle cx="68" cy="151" r="27" fill="#9f401c"/><text x="68" y="159" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<text x="123" y="159" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">子の履歴で再開を確認</text>
+<circle cx="664" cy="151" r="27" fill="#006957"/><text x="664" y="159" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<text x="719" y="159" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">修正・再レビュー依頼</text>
+<text x="500" y="235" font-size="19" fill="#516882" text-anchor="middle" font-weight="600">Outer Loop</text>
+<path d="M500 182V204" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(500 212) rotate(0)"/>
+<rect x="394.0" y="248" width="212" height="48" rx="9" fill="#eaf0f6" stroke="none" stroke-width="2"/>
+<text x="500" y="279" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">PR 作成</text>
+<circle cx="68" cy="272" r="27" fill="#9f401c"/><text x="68" y="280" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<text x="123" y="280" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">PR の URL を転記</text>
+<rect x="628" y="249" width="72" height="46" rx="11" fill="#006957" stroke="none" stroke-width="2"/>
+<text x="664" y="280" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">CLI</text>
+<text x="719" y="280" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">PR を照合・登録</text>
+<path d="M500 302V325" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(500 333) rotate(0)"/>
+<rect x="394.0" y="340" width="212" height="48" rx="9" fill="#eaf0f6" stroke="none" stroke-width="2"/>
+<text x="500" y="371" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">CI 待ち</text>
+<circle cx="68" cy="364" r="27" fill="#9f401c"/><text x="68" y="372" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<circle cx="336" cy="364" r="27" fill="#516882"/><text x="336" y="372" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<path d="M103 370H301" stroke="#9f401c" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#9f401c" transform="translate(98 370) rotate(90)"/>
+<text x="202" y="354" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="650">経過を報告</text>
+<circle cx="664" cy="364" r="27" fill="#006957"/><text x="664" y="372" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<text x="719" y="372" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">CI を監視し、進捗を記録</text>
+<path d="M500 394V417" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(500 425) rotate(0)"/>
+<rect x="394.0" y="432" width="212" height="48" rx="9" fill="#eaf0f6" stroke="none" stroke-width="2"/>
+<text x="500" y="463" font-size="23" fill="#182e46" text-anchor="middle" font-weight="700">マージ待ち</text>
+<circle cx="68" cy="456" r="27" fill="#9f401c"/><text x="68" y="464" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<text x="123" y="464" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">マージ結果を再照会</text>
+<rect x="628" y="433" width="72" height="46" rx="11" fill="#006957" stroke="none" stroke-width="2"/>
+<text x="664" y="464" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">CLI</text>
+<text x="719" y="464" font-size="23" fill="#182e46" text-anchor="start" font-weight="600">マージ結果を再照会</text>
+<rect x="394.0" y="543" width="212" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="500" y="574" font-size="23" fill="#20518a" text-anchor="middle" font-weight="700">再接続後</text>
+<circle cx="68" cy="567" r="27" fill="#20518a"/><text x="68" y="575" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<circle cx="336" cy="567" r="27" fill="#516882"/><text x="336" y="575" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<path d="M103 573H301" stroke="#20518a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#20518a" transform="translate(306 573) rotate(-90)"/>
+<text x="202" y="557" font-size="21" fill="#20518a" text-anchor="middle" font-weight="650">続行を依頼</text>
+<circle cx="664" cy="567" r="27" fill="#20518a"/><text x="664" y="575" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<circle cx="932" cy="567" r="27" fill="#516882"/><text x="932" y="575" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<path d="M699 573H897" stroke="#20518a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#20518a" transform="translate(902 573) rotate(-90)"/>
+<text x="798" y="557" font-size="21" fill="#20518a" text-anchor="middle" font-weight="650">再開が必要なら依頼</text>
+<rect x="394.0" y="631" width="212" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="500" y="662" font-size="23" fill="#20518a" text-anchor="middle" font-weight="700">範囲外の修正</text>
+<circle cx="68" cy="655" r="27" fill="#20518a"/><text x="68" y="663" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<circle cx="336" cy="655" r="27" fill="#516882"/><text x="336" y="663" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<path d="M103 661H301" stroke="#20518a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#20518a" transform="translate(98 661) rotate(90)"/>
+<text x="202" y="645" font-size="21" fill="#20518a" text-anchor="middle" font-weight="650">分担を相談</text>
+<circle cx="664" cy="655" r="27" fill="#20518a"/><text x="664" y="663" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">親</text>
+<circle cx="932" cy="655" r="27" fill="#516882"/><text x="932" y="663" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">子</text>
+<path d="M699 661H897" stroke="#20518a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#20518a" transform="translate(694 661) rotate(90)"/>
+<text x="798" y="645" font-size="21" fill="#20518a" text-anchor="middle" font-weight="650">分担を相談</text>
+<path d="M31 507H969" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 7"/>
+<text x="500" y="724" font-size="19" fill="#516882" text-anchor="middle" font-weight="500">横の矢印は、親（統括AI）と子（担当AI）の間の連絡を示す。</text>
+</svg>
