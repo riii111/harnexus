@@ -120,6 +120,7 @@ type Admission = Signature & {
 type ErrorAnswer = {
   outcome: "rejected" | "invalid" | "tool_error" | "unknown" | "not_sent";
   message: string;
+  reason?: "report_revision_conflict";
 };
 type Answer<T> = { value: T } | ErrorAnswer;
 
@@ -775,7 +776,10 @@ const reportOperation = (
   }
 
   if ((current?.revision ?? 0) !== expectedRevision)
-    return rejected("report revision changed");
+    return {
+      ...rejected("report revision changed"),
+      reason: "report_revision_conflict",
+    };
 
   const revision = expectedRevision + 1;
   const previousPayload =

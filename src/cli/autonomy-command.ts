@@ -149,11 +149,14 @@ export const runAutonomy = async (
     op === "origin"
       ? origin(path.value, thread)
       : lifecycle(path.value, op, thread, input, grant);
-  return "value" in result
-    ? {
-        code: EXIT.done,
-        stdout: JSON.stringify(result.value) + "\n",
-        stderr: "",
-      }
-    : failed(result.outcome, result.message);
+  if ("value" in result)
+    return {
+      code: EXIT.done,
+      stdout: JSON.stringify(result.value) + "\n",
+      stderr: "",
+    };
+  return {
+    ...failed(result.outcome, result.message),
+    stdout: JSON.stringify(result) + "\n",
+  };
 };
