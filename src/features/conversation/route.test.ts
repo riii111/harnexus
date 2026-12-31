@@ -2708,6 +2708,40 @@ describe("a Claude thread with a running turn", () => {
 });
 
 describe("turn changes from the server", () => {
+  test("marks an overlapping resume only until the earlier native starts answer", async () => {
+    const starts: Record<string, unknown>[] = [];
+    const { router } = setup([], {
+      observeProgress: (method, params) => {
+        if (method === "turn/start")
+          starts.push(params as Record<string, unknown>);
+      },
+    });
+    const request = (id: number) =>
+      encode({
+        id,
+        method: "turn/start",
+        params: {
+          threadId: "th-codex",
+          turnTrigger: "resume_interrupted_task",
+          input: [],
+        },
+      });
+    await router.fromApp(request(1));
+    await router.fromApp(request(2));
+    await router.fromServer(
+      encode({ id: 1, error: { code: -1, message: "rejected" } }),
+    );
+    await router.fromServer(
+      encode({ id: 2, error: { code: -1, message: "rejected" } }),
+    );
+    await router.fromApp(request(3));
+    expect(starts.map((start) => start.overlapping)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+  });
+
   test("passes a resume request, actual turn start and matching response to the observer", async () => {
     const seen: [string, unknown][] = [];
     const { router } = setup([], {
@@ -2739,6 +2773,7 @@ describe("turn changes from the server", () => {
           input: [],
           requestId: 1,
           bridge: false,
+          overlapping: false,
         },
       ],
       ["turn/started", { threadId: "th-codex", turn: { id: "turn" } }],

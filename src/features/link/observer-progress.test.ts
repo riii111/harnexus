@@ -138,6 +138,117 @@ describe("observer progress through the CLI and inbox", () => {
     });
   });
 
+  test("observes a later resume after an ordinary request steers an active turn", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "old" },
+    });
+    rig.progress.observe("turn/start", {
+      threadId: "child",
+      requestId: 1,
+      bridge: false,
+      turnTrigger: "app_tool_send_message",
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 1,
+      turnId: "old",
+    });
+    rig.progress.observe("turn/completed", {
+      threadId: "child",
+      turn: { id: "old" },
+    });
+    rig.progress.observe("turn/start", {
+      threadId: "child",
+      requestId: 2,
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 2,
+      turnId: "turn",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: "resume_interrupted_task",
+    });
+  });
+
+  test("does not associate an accepted turn with a different start notification", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    rig.progress.observe("turn/start", {
+      threadId: "child",
+      requestId: 1,
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 1,
+      turnId: "different",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+  });
+
+  test("observes a later unambiguous resume after overlapping requests settle", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    const start = {
+      threadId: "child",
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    };
+    rig.progress.observe("turn/start", { ...start, requestId: 1 });
+    rig.progress.observe("turn/start", {
+      ...start,
+      requestId: 2,
+      overlapping: true,
+    });
+    rig.progress.observe("turn/rejected", { threadId: "child", requestId: 1 });
+    rig.progress.observe("turn/rejected", { threadId: "child", requestId: 2 });
+    rig.progress.observe("turn/start", { ...start, requestId: 3 });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 3,
+      turnId: "turn",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: "resume_interrupted_task",
+    });
+  });
+
   test("does not carry an observed resume into a later generation of the same child", async () => {
     const rig = await openRig();
     const input = {

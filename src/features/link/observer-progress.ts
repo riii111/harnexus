@@ -31,6 +31,7 @@ export const createObserverProgress = (
       grants: readonly { parent: string; generation: string }[];
       started?: string;
       accepted?: string;
+      invalidated?: boolean;
     }
   >();
   const resumed = new Map<
@@ -40,40 +41,30 @@ export const createObserverProgress = (
       grants: readonly { parent: string; generation: string }[];
     }
   >();
-  const ambiguous = new Set<string>();
-  let observationFull = false;
   const observe = (method: string, params: unknown) => {
     if (!isObject(params) || typeof params.threadId !== "string") return;
     const thread = params.threadId;
     if (method === "turn/start") {
       resumed.delete(thread);
-      const overlapping = pending.has(thread);
-      pending.delete(thread);
-      if (overlapping) {
-        if (ambiguous.size >= 1024) observationFull = true;
-        else ambiguous.add(thread);
-      }
+      const previous = pending.get(thread);
+      if (previous) previous.invalidated = true;
 
       if (
-        !observationFull &&
-        !ambiguous.has(thread) &&
+        !previous &&
+        params.overlapping !== true &&
         params.bridge === false &&
+        params.turnTrigger === "resume_interrupted_task" &&
         (typeof params.requestId === "string" ||
-          typeof params.requestId === "number")
+          typeof params.requestId === "number") &&
+        pending.size < 1024
       ) {
-        if (pending.size >= 1024) {
-          observationFull = true;
-          pending.clear();
-          return;
+        const currentGrants = grants(thread);
+        if (currentGrants.length > 0) {
+          pending.set(thread, {
+            requestId: params.requestId,
+            grants: currentGrants,
+          });
         }
-
-        pending.set(thread, {
-          requestId: params.requestId,
-          grants:
-            params.turnTrigger === "resume_interrupted_task"
-              ? grants(thread)
-              : [],
-        });
       }
 
       return;
@@ -88,6 +79,11 @@ export const createObserverProgress = (
       }
 
       candidate.accepted = params.turnId;
+      if (!candidate.started && live.get(thread)?.turnId === params.turnId) {
+        pending.delete(thread);
+        return;
+      }
+
       match();
       return;
     }
@@ -100,8 +96,7 @@ export const createObserverProgress = (
       resumed.delete(thread);
       if (candidate) {
         if (candidate.started && candidate.started !== params.turn.id) {
-          pending.delete(thread);
-          ambiguous.add(thread);
+          candidate.invalidated = true;
         } else {
           candidate.started = params.turn.id;
           match();
@@ -112,6 +107,15 @@ export const createObserverProgress = (
       live.set(thread, { turnId: params.turn.id, token: randomUUID() });
       return;
     }
+
+    if (
+      method === "turn/completed" &&
+      candidate &&
+      isObject(params.turn) &&
+      (params.turn.id === candidate.started ||
+        params.turn.id === candidate.accepted)
+    )
+      pending.delete(thread);
 
     const current = live.get(thread);
     if (!current) return;
@@ -130,7 +134,8 @@ export const createObserverProgress = (
     function match() {
       if (!candidate?.started || !candidate.accepted) return;
       pending.delete(thread);
-      if (candidate.started !== candidate.accepted) return;
+      if (candidate.invalidated || candidate.started !== candidate.accepted)
+        return;
       if (resumed.size >= 1024)
         resumed.delete(resumed.keys().next().value ?? "");
       resumed.set(thread, {

@@ -517,8 +517,13 @@ export const createRouter = ({
         ...params,
         requestId: request.id,
         bridge: claude,
+        overlapping:
+          threadId !== undefined &&
+          [...nativeStarts.values()].includes(threadId),
       };
       observeProgress?.("turn/start", observedStart);
+      if (!claude && threadId !== undefined && (turnChanged || observeProgress))
+        nativeStarts.set(request.id, threadId);
       const startingRead = turnChanged?.("turn/start", observedStart);
       if (startingRead instanceof Promise)
         return startingRead.then(() => beginTurn());
@@ -528,8 +533,6 @@ export const createRouter = ({
         if (!claude) {
           if (threadId !== undefined) {
             newThreads.delete(threadId);
-            if (turnChanged || observeProgress)
-              nativeStarts.set(request.id, threadId);
           }
 
           return line;
