@@ -378,6 +378,25 @@ generation keep a stale or misdirected observer from waking a parent, and the
 inbox folder refuses other OS users. Code running as the same OS user can still
 register a name or send under one.
 
+### Check a worker after reconnecting
+
+After reconnecting, use the same parent, generation and child as for a progress
+check:
+
+```sh
+printf '%s\n' '{"threadId":"<parent>","generation":"<generation>","childThreadId":"<child>"}' | harnexus observer reconnect dot
+```
+
+The answer includes the latest turn's progress and `resumeTrigger`. The value
+`resume_interrupted_task` means that this bridge observed a resume request,
+its accepted response and the matching turn start while the child belonged to
+that generation. `null` means the evidence was unavailable, not that the turn
+started normally. The evidence is held in memory and disappears on bridge
+restart or a later turn. Concurrent or ambiguous starts also yield `null`.
+The observation does not identify the previous turn, why it stopped, whether a
+person stopped it, or whether work should continue. Check the work report and
+other evidence before deciding what to do. Ordinary `progress` is unchanged.
+
 ### Route Dot findings
 
 Update the CLI and bridge together, quit the app when safe, reopen it with

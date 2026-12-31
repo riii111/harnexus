@@ -45,6 +45,7 @@ const NAMED = new Set([
   "parents",
   "event",
   "progress",
+  "reconnect",
   "workers",
 ]);
 
@@ -58,7 +59,7 @@ export const runObserver = async (
   },
 ): Promise<CommandRun> => {
   const run = await runObserverCommand(argv, deps);
-  if (argv[0] !== "progress") return run;
+  if (argv[0] !== "progress" && argv[0] !== "reconnect") return run;
   const answer = parseJson(run.stdout).unwrapOr(null);
   if (isObject(answer) && answer.outcome === "done") {
     if (
@@ -70,7 +71,10 @@ export const runObserver = async (
         String(answer.status),
       ) &&
       (answer.progressToken === null ||
-        typeof answer.progressToken === "string")
+        typeof answer.progressToken === "string") &&
+      (argv[0] !== "reconnect" ||
+        answer.resumeTrigger === null ||
+        answer.resumeTrigger === "resume_interrupted_task")
     )
       return done({
         childThreadId: answer.childThreadId,
@@ -78,6 +82,7 @@ export const runObserver = async (
         turnId: answer.turnId,
         status: answer.status,
         progressToken: answer.progressToken,
+        ...(argv[0] === "reconnect" && { resumeTrigger: answer.resumeTrigger }),
       });
     return progressFailure("tool_error");
   }
@@ -155,7 +160,8 @@ const runObserverCommand = async (
   const { enabled, observers } = setting.value;
   const known = { enabled, inbox: beacon.value?.inbox ?? null };
   if (op === "status") return done({ ...known, observers });
-  if (!enabled && op === "progress") return progressFailure("rejected");
+  if (!enabled && (op === "progress" || op === "reconnect"))
+    return progressFailure("rejected");
   if (!enabled)
     return failed(
       "not_sent",
@@ -210,7 +216,7 @@ const runObserverCommand = async (
     known,
   );
   if (
-    op === "progress" &&
+    (op === "progress" || op === "reconnect") &&
     "answer" in asked &&
     asked.answer.outcome === "not_sent"
   )
