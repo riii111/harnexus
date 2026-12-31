@@ -513,11 +513,13 @@ export const createRouter = ({
         return null;
       }
 
-      const startingRead = turnChanged?.("turn/start", {
+      const observedStart = {
         ...params,
         requestId: request.id,
         bridge: claude,
-      });
+      };
+      observeProgress?.("turn/start", observedStart);
+      const startingRead = turnChanged?.("turn/start", observedStart);
       if (startingRead instanceof Promise)
         return startingRead.then(() => beginTurn());
       return beginTurn();
@@ -526,7 +528,8 @@ export const createRouter = ({
         if (!claude) {
           if (threadId !== undefined) {
             newThreads.delete(threadId);
-            if (turnChanged) nativeStarts.set(request.id, threadId);
+            if (turnChanged || observeProgress)
+              nativeStarts.set(request.id, threadId);
           }
 
           return line;
@@ -1250,13 +1253,20 @@ export const createRouter = ({
     if (threadId !== undefined) {
       nativeStarts.delete(id);
       const turn = isObject(message.result) ? message.result.turn : null;
-      if (isObject(turn) && typeof turn.id === "string")
-        void turnChanged?.("turn/accepted", {
+      if (isObject(turn) && typeof turn.id === "string") {
+        const accepted = {
           threadId,
           requestId: id,
           turnId: turn.id,
-        });
-      else void turnChanged?.("turn/rejected", { threadId, requestId: id });
+        };
+        observeProgress?.("turn/accepted", accepted);
+        void turnChanged?.("turn/accepted", accepted);
+      } else {
+        const rejected = { threadId, requestId: id };
+        observeProgress?.("turn/rejected", rejected);
+        void turnChanged?.("turn/rejected", rejected);
+      }
+
       return line;
     }
 

@@ -45,6 +45,7 @@ import { createDelegationWatch } from "../features/link/delegations.ts";
 import { createObserverProgress } from "../features/link/observer-progress.ts";
 import { createProjectedReadState } from "../features/link/projected-read-state.ts";
 import type { AutoReadEvent } from "../features/link/turn-auto-read.ts";
+import { childAutonomyGrants } from "../infra/autonomy.boundary.ts";
 import type { CloudCheckouts } from "../infra/claude/cloud-checkouts.ts";
 import { startCloudSession } from "../infra/claude/cloud-new.boundary.ts";
 import {
@@ -165,6 +166,11 @@ export const connectClaudeThreads = ({
   const observerProgress = createObserverProgress(
     request,
     threads.isBridgeThread,
+    (child) => {
+      if (!autonomyStatePath) return [];
+      const result = childAutonomyGrants(autonomyStatePath, child);
+      return "value" in result ? result.value : [];
+    },
   );
   const projectedReadState =
     autonomyStatePath === undefined

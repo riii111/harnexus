@@ -22,6 +22,7 @@ export const createObserverGateway = ({
   deliver,
   authorizeProgress,
   readProgress,
+  readReconnect,
 }: {
   // Asked for every request, so switching the inbox off or removing an observer holds without reopening the app.
   readSetting: () => Promise<{
@@ -42,6 +43,11 @@ export const createObserverGateway = ({
     args: Progress,
   ) => { value: boolean } | { outcome: string; message: string };
   readProgress?: (child: string) => Promise<Answer>;
+  readReconnect?: (
+    child: string,
+    parent: string,
+    generation: string,
+  ) => Promise<Answer>;
 }) => {
   const handle = async (line: string): Promise<object> => {
     const setting = await readSetting();
@@ -91,7 +97,10 @@ export const createObserverGateway = ({
       };
     }
 
-    if (request.data.operation === "progress") {
+    if (
+      request.data.operation === "progress" ||
+      request.data.operation === "reconnect"
+    ) {
       const args = request.data.arguments;
       const allowed = authorizeProgress?.(source, args);
       if (!allowed || !("value" in allowed) || !allowed.value)
@@ -101,7 +110,9 @@ export const createObserverGateway = ({
             ? allowed
             : { outcome: "rejected" }),
         };
-      const result = (await readProgress?.(args.childThreadId)) ?? {
+      const result = (await (request.data.operation === "reconnect"
+        ? readReconnect?.(args.childThreadId, args.threadId, args.generation)
+        : readProgress?.(args.childThreadId))) ?? {
         outcome: "tool_error",
       };
       const again = await readSetting();
@@ -126,7 +137,13 @@ export const createObserverGateway = ({
   return { handle: async (line: string) => JSON.stringify(await handle(line)) };
 };
 
-const OPERATIONS = ["parents", "event", "progress", "workers"] as const;
+const OPERATIONS = [
+  "parents",
+  "event",
+  "progress",
+  "workers",
+  "reconnect",
+] as const;
 const PROGRESS = z.strictObject({
   threadId: z.string().trim().min(1).max(256),
   generation: z.string().trim().min(1).max(256),
@@ -171,6 +188,12 @@ const REQUEST = z.discriminatedUnion("operation", [
   z.strictObject({
     version: z.literal(OBSERVER_PROTOCOL_VERSION),
     operation: z.literal("progress"),
+    observer: OBSERVER_NAME,
+    arguments: PROGRESS,
+  }),
+  z.strictObject({
+    version: z.literal(OBSERVER_PROTOCOL_VERSION),
+    operation: z.literal("reconnect"),
     observer: OBSERVER_NAME,
     arguments: PROGRESS,
   }),

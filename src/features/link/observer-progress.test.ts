@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import {
   admit,
   beginWrite,
+  childAutonomyGrants,
   lifecycle,
   observerMayReadChild,
   parentsOf,
@@ -34,6 +35,172 @@ afterEach(() => {
 });
 
 describe("observer progress through the CLI and inbox", () => {
+  test("returns an observed resume only for its accepted started turn and current grant", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    const start = {
+      threadId: "child",
+      requestId: 7,
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    };
+    rig.progress.observe("turn/start", start);
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 7,
+      turnId: "turn",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      turnId: "turn",
+      resumeTrigger: "resume_interrupted_task",
+    });
+    expect(await rig.query(input)).not.toHaveProperty("resumeTrigger");
+    expect(await rig.reconnect({ ...input, generation: "stale" })).toEqual({
+      outcome: "rejected",
+    });
+    expect(
+      await rig.reconnect({ ...input, childThreadId: "stranger" }),
+    ).toEqual({ outcome: "rejected" });
+    rig.progress.observe("turn/start", {
+      ...start,
+      requestId: 8,
+      turnTrigger: "composer",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+  });
+
+  test("does not treat rejected, steered, mismatched or overlapping requests as a resume", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    const start = {
+      threadId: "child",
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    };
+    rig.progress.observe("turn/start", { ...start, requestId: 1 });
+    rig.progress.observe("turn/rejected", { threadId: "child", requestId: 1 });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+    rig.progress.observe("turn/start", { ...start, requestId: 2 });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 2,
+      turnId: "turn",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+    rig.progress.observe("turn/start", { ...start, requestId: 3 });
+    rig.progress.observe("turn/start", { ...start, requestId: 4 });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 4,
+      turnId: "turn",
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+  });
+
+  test("does not carry an observed resume into a later generation of the same child", async () => {
+    const rig = await openRig();
+    const input = {
+      threadId: "parent",
+      generation: rig.generation,
+      childThreadId: "child",
+    };
+    rig.progress.observe("turn/start", {
+      threadId: "child",
+      requestId: 1,
+      bridge: false,
+      turnTrigger: "resume_interrupted_task",
+    });
+    rig.progress.observe("turn/accepted", {
+      threadId: "child",
+      requestId: 1,
+      turnId: "turn",
+    });
+    rig.progress.observe("turn/started", {
+      threadId: "child",
+      turn: { id: "turn" },
+    });
+    expect(await rig.reconnect(input)).toMatchObject({
+      resumeTrigger: "resume_interrupted_task",
+    });
+    expect(
+      "value" in
+        lifecycle(statePath, "stop", "parent", { generation: rig.generation }),
+    ).toBe(true);
+    const next = lifecycle(statePath, "start", "parent", {
+      purpose: "test",
+      scope: "test",
+      repositories: [],
+      previousGeneration: rig.generation,
+    });
+    if (!("value" in next)) expect.unreachable("start failed");
+    const generation = (next.value as { generation: string }).generation;
+    expect(
+      "value" in
+        lifecycle(statePath, "bind", "parent", {
+          generation,
+          sourceThreadId: "observer:dot",
+        }),
+    ).toBe(true);
+    const admission = admit(statePath, "delegate", "parent", {
+      generation,
+      eventId: "new",
+      arguments: {},
+    });
+    if (!("value" in admission)) expect.unreachable("admission failed");
+    expect("value" in beginWrite(statePath, admission.value, () => true)).toBe(
+      true,
+    );
+    expect("value" in settle(statePath, admission.value, "done", "child")).toBe(
+      true,
+    );
+    expect(await rig.reconnect({ ...input, generation })).toMatchObject({
+      outcome: "done",
+      resumeTrigger: null,
+    });
+    expect(await rig.reconnect(input)).toEqual({ outcome: "rejected" });
+  });
+
   test("returns only authorized progress, keeps tokens stable, and advances on activity", async () => {
     const rig = await openRig();
     const input = {
@@ -278,7 +445,14 @@ const openRig = async (autoReply = true, fail = false) => {
     frames.push(JSON.parse(chunk.toString()));
     if (autoReply) reply();
   });
-  const progress = createObserverProgress(host.request, () => false);
+  const progress = createObserverProgress(
+    host.request,
+    () => false,
+    (child) => {
+      const result = childAutonomyGrants(statePath, child);
+      return "value" in result ? result.value : [];
+    },
+  );
   const inbox = await serveObserverInbox(
     dir,
     createObserverGateway({
@@ -294,6 +468,7 @@ const openRig = async (autoReply = true, fail = false) => {
           args.childThreadId,
         ),
       readProgress: progress.read,
+      readReconnect: progress.reconnect,
     }).handle,
     { root: dir, pollMs: 5 },
   );
@@ -311,5 +486,6 @@ const openRig = async (autoReply = true, fail = false) => {
       rmSync(join(inbox.unwrap().inbox, "requests"), { recursive: true }),
     requests: () => frames.length,
     query: (body: object) => cli(["observer", "progress", "dot"], body),
+    reconnect: (body: object) => cli(["observer", "reconnect", "dot"], body),
   };
 };

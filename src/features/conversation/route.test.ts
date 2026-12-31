@@ -2708,6 +2708,44 @@ describe("a Claude thread with a running turn", () => {
 });
 
 describe("turn changes from the server", () => {
+  test("passes a resume request, actual turn start and matching response to the observer", async () => {
+    const seen: [string, unknown][] = [];
+    const { router } = setup([], {
+      observeProgress: (method, params) => seen.push([method, params]),
+    });
+    const start = encode({
+      id: 1,
+      method: "turn/start",
+      params: {
+        threadId: "th-codex",
+        turnTrigger: "resume_interrupted_task",
+        input: [],
+      },
+    });
+    const notification = encode({
+      method: "turn/started",
+      params: { threadId: "th-codex", turn: { id: "turn" } },
+    });
+    const response = encode({ id: 1, result: { turn: { id: "turn" } } });
+    expect(await router.fromApp(start)).toEqual(start);
+    expect(await router.fromServer(notification)).toEqual(notification);
+    expect(await router.fromServer(response)).toEqual(response);
+    expect(seen).toEqual([
+      [
+        "turn/start",
+        {
+          threadId: "th-codex",
+          turnTrigger: "resume_interrupted_task",
+          input: [],
+          requestId: 1,
+          bridge: false,
+        },
+      ],
+      ["turn/started", { threadId: "th-codex", turn: { id: "turn" } }],
+      ["turn/accepted", { threadId: "th-codex", requestId: 1, turnId: "turn" }],
+    ]);
+  });
+
   test("correlates native turn responses and forwards late receipts without changing wire messages", async () => {
     const seen: [string, unknown][] = [];
     const { router } = setup([], {
@@ -3565,12 +3603,14 @@ const setup = (
     mainThread = CODEX_MAIN_TURNS,
     cloudThreads = [],
     turnChanged,
+    observeProgress,
     cursorModels,
     cursorThreads = [],
     cursorHistory,
   }: {
     cloudThreads?: string[];
     turnChanged?: (method: string, params: unknown) => unknown;
+    observeProgress?: (method: string, params: unknown) => void;
     cursorModels?: Parameters<typeof createRouter>[0]["cursorModels"];
     cursorThreads?: string[];
     cursorHistory?: Parameters<typeof createSideChats>[0]["cursorHistory"];
@@ -3659,6 +3699,7 @@ const setup = (
   });
   const router = createRouter({
     ...(turnChanged !== undefined && { turnChanged }),
+    ...(observeProgress !== undefined && { observeProgress }),
     turns: {
       adoptFork: (threadId, thread, sourceId) => {
         calls.push(["adoptFork", threadId, thread, sourceId]);

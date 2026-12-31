@@ -425,6 +425,7 @@ async function withClaude(relay: {
     statePath.value,
     callGateway.deliverObserved,
     observerProgress.read,
+    observerProgress.reconnect,
   );
   const appRewriter = createLineRewriter(router.fromApp);
   const serverRewriter = createLineRewriter(router.fromServer);
@@ -474,6 +475,9 @@ async function openObserverInbox(
   readProgress: NonNullable<
     Parameters<typeof createObserverGateway>[0]["readProgress"]
   >,
+  readReconnect: NonNullable<
+    Parameters<typeof createObserverGateway>[0]["readReconnect"]
+  >,
 ) {
   const stateDir = dirname(statePath);
   const readSetting = async () =>
@@ -499,6 +503,7 @@ async function openObserverInbox(
           args.childThreadId,
         ),
       readProgress,
+      readReconnect,
     }).handle,
   );
   // A failure only leaves the inbox closed; the app and its threads work as before.

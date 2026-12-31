@@ -574,6 +574,32 @@ export const observerMayReadChild = (
     return { value: true };
   });
 
+export const childAutonomyGrants = (path: string, child: string) =>
+  withStore(path, (db) => ({
+    value: db
+      .query<{ parent: string; generation: string; caller: string }, [string]>(
+        `SELECT h.parent,h.generation,d.caller FROM delegate_handoffs h
+         JOIN deliveries d USING (parent,generation,eventId)
+         JOIN sources s ON s.parent=h.parent AND s.generation=h.generation AND s.source=h.child
+         WHERE h.child=? AND s.child=1 AND d.kind='delegate'
+         AND d.outcome IN ('done','recovered')`,
+      )
+      .all(child)
+      .filter(
+        (row) =>
+          isActiveGrant(db, [row.parent, row.generation, ""]) &&
+          (row.caller === row.parent ||
+            delegatedBy(
+              db,
+              row.parent,
+              row.generation,
+              row.caller,
+              row.parent,
+            )),
+      )
+      .map(({ parent, generation }) => ({ parent, generation })),
+  }));
+
 type DeliveryKey = [parent: string, generation: string, eventId: string];
 type Receipt = {
   caller: string;

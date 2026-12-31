@@ -34,7 +34,7 @@ describe("observer gateway", () => {
     expect(answer).toEqual({
       version: 2,
       outcome: "done",
-      operations: ["parents", "event", "progress", "workers"],
+      operations: ["parents", "event", "progress", "workers", "reconnect"],
     });
   });
 
