@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="453" viewBox="0 0 1000 453" role="img"><title>CI 待ちの間、親にも同じ結果を追わせる？</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="453" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">CI 待ちの間、親にも同じ結果を追わせる？</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V428" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="53.5" y="144" width="103" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="105" y="175" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">親</text>
+<path d="M105 194V354" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+<rect x="343.5" y="144" width="103" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="395" y="175" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">担当</text>
+<path d="M395 194V354" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+<rect x="553.5" y="144" width="103" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="605" y="175" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">親</text>
+<path d="M605 194V354" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+<rect x="843.5" y="144" width="103" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="895" y="175" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">担当</text>
+<path d="M895 194V354" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+<path d="M395 229H112" stroke="#9f401c" stroke-width="2.7" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#9f401c" transform="translate(105 229) rotate(90)"/>
+<text x="250" y="218" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="650">待機中と報告</text>
+<rect x="36.0" y="265" width="138" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="105" y="296" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">CI を監視</text>
+<rect x="326.0" y="265" width="138" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="395" y="296" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">CI を監視</text>
+<text x="250" y="338" font-size="20" fill="#516882" text-anchor="middle" font-weight="500">誰が再試行するか調整</text>
+<rect x="823.5" y="201" width="143" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="895" y="232" font-size="20" fill="#006957" text-anchor="middle" font-weight="700">CI を監視</text>
+<rect x="805.5" y="277" width="179" height="70" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="895" y="307" font-size="19" fill="#006957" text-anchor="middle" font-weight="550">許可済みなら</text>
+<text x="895" y="334" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">担当が再試行</text>
+<rect x="527.0" y="202" width="156" height="48" rx="9" fill="#f1f4f6" stroke="none" stroke-width="2"/>
+<text x="605" y="233" font-size="20" fill="#516882" text-anchor="middle" font-weight="700">報告なし</text>
+<rect x="31" y="376" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="412" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">親と担当が二重に待つ</text>
+<rect x="531" y="376" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="412" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">判断が必要な時だけ親に相談</text>
+</svg>

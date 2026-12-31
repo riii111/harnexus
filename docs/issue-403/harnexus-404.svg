@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="409" viewBox="0 0 1000 409" role="img"><title>作業報告を保存できたか、呼び出し側で見分けられる？</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="409" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">作業報告を保存できたか、呼び出し側で見分けられる？</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V384" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="42.0" y="154" width="192" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="138" y="185" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">版の競合で拒否</text>
+<rect x="266.0" y="154" width="192" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="362" y="185" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">応答が途絶</text>
+<rect x="542.0" y="154" width="192" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="638" y="185" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">版の競合で拒否</text>
+<rect x="766.0" y="154" width="192" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="862" y="185" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">応答が途絶</text>
+<path d="M138 203V231H362V203" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M250 231V252" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(250 257) rotate(0)"/>
+<rect x="133.0" y="260" width="234" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="291" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">どちらも結果不明</text>
+<path d="M638 203V242" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(638 247) rotate(0)"/>
+<path d="M862 203V242" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(862 247) rotate(0)"/>
+<rect x="541.0" y="250" width="194" height="70" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="638" y="280" font-size="19" fill="#006957" text-anchor="middle" font-weight="550">版の競合</text>
+<text x="638" y="307" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">未保存が確定</text>
+<rect x="765.0" y="250" width="194" height="70" rx="10" fill="#eff3f7" stroke="none" stroke-width="2"/>
+<text x="862" y="280" font-size="19" fill="#182e46" text-anchor="middle" font-weight="550">応答なし</text>
+<text x="862" y="307" font-size="21" fill="#182e46" text-anchor="middle" font-weight="700">結果は不明</text>
+<rect x="31" y="332" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="368" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">再試行してよいか分からない</text>
+<rect x="531" y="332" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="368" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">競合だけ最新版と照合できる</text>
+</svg>

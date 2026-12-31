@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="413" viewBox="0 0 1000 413" role="img"><title>再接続直後に応答が終了。作業も終わった？</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="413" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">再接続直後に応答が終了。作業も終わった？</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V388" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="38.0" y="163" width="124" height="48" rx="9" fill="#f1f4f6" stroke="none" stroke-width="2"/>
+<text x="100" y="194" font-size="21" fill="#516882" text-anchor="middle" font-weight="700">中断</text>
+<rect x="188.0" y="163" width="124" height="48" rx="9" fill="#f1f4f6" stroke="none" stroke-width="2"/>
+<text x="250" y="194" font-size="21" fill="#516882" text-anchor="middle" font-weight="700">再接続</text>
+<rect x="338.0" y="163" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="400" y="194" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">応答終了</text>
+<path d="M165 187H181" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(186 187) rotate(-90)"/>
+<path d="M315 187H331" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(336 187) rotate(-90)"/>
+<path d="M400 214V248" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(400 253) rotate(0)"/>
+<rect x="50.0" y="258" width="400" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="289" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">照会結果は「応答終了」だけ</text>
+<rect x="538.0" y="163" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="600" y="194" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">中断</text>
+<rect x="688.0" y="163" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="750" y="194" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">再接続</text>
+<rect x="838.0" y="163" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="900" y="194" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">応答終了</text>
+<path d="M665 187H681" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(686 187) rotate(-90)"/>
+<path d="M815 187H831" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(836 187) rotate(-90)"/>
+<path d="M600 215V231H900V215" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M750 231V248" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(750 253) rotate(0)"/>
+<rect x="545.0" y="258" width="410" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="289" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">記録があれば中断と再開理由も表示</text>
+<rect x="31" y="336" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="372" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">直前に中断した経緯が見えない</text>
+<rect x="531" y="336" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="372" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">作業が残っていないか調べられる</text>
+</svg>

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="430" viewBox="0 0 1000 430" role="img"><title>担当が新しい Draft PR を監視に登録した後</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="430" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">担当が新しい Draft PR を監視に登録した後</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V405" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="90.0" y="153" width="320" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="250" y="184" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">監視先に URL が残る</text>
+<path d="M250 202V231" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(250 236) rotate(0)"/>
+<rect x="87.5" y="239" width="325" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="270" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親が同じ URL を拾い直す</text>
+<path d="M250 289V308" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(250 313) rotate(0)"/>
+<text x="250" y="337" font-size="22" fill="#182e46" text-anchor="middle" font-weight="600">作業報告に転記</text>
+<rect x="572.5" y="153" width="355" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="750" y="184" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">CLI が許可条件と PR を照合</text>
+<path d="M750 202 V226 M638 226 H862" stroke="#516882" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M638 226V245" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(638 250) rotate(0)"/>
+<path d="M862 226V245" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(862 250) rotate(0)"/>
+<rect x="541.0" y="252" width="194" height="70" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="638" y="282" font-size="19" fill="#006957" text-anchor="middle" font-weight="550">条件に合う１件</text>
+<text x="638" y="309" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">登録候補に</text>
+<rect x="765.0" y="252" width="194" height="70" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="862" y="282" font-size="19" fill="#20518a" text-anchor="middle" font-weight="550">特定できない</text>
+<text x="862" y="309" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">親に戻す</text>
+<rect x="31" y="353" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="389" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">監視と報告に同じ URL を入力</text>
+<rect x="531" y="353" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="389" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">照合できれば親の転記が不要</text>
+</svg>

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="437" viewBox="0 0 1000 437" role="img"><title>３件のマージ依頼を受け付けても、完了はまだ１件</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="437" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">３件のマージ依頼を受け付けても、完了はまだ１件</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V412" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="47.0" y="151" width="124" height="48" rx="9" fill="#eef3f7" stroke="none" stroke-width="2"/>
+<text x="109" y="182" font-size="20" fill="#516882" text-anchor="middle" font-weight="700">#73 完了</text>
+<rect x="188.0" y="151" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="250" y="182" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">#64 未完</text>
+<rect x="329.0" y="151" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="391" y="182" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">#71 未完</text>
+<path d="M109 202V219H391V202" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M250 219V236" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(250 241) rotate(0)"/>
+<rect x="547.0" y="151" width="124" height="48" rx="9" fill="#eef3f7" stroke="none" stroke-width="2"/>
+<text x="609" y="182" font-size="20" fill="#516882" text-anchor="middle" font-weight="700">#73 完了</text>
+<rect x="688.0" y="151" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="750" y="182" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">#64 未完</text>
+<rect x="829.0" y="151" width="124" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="891" y="182" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">#71 未完</text>
+<path d="M750 202V219H891V202" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M820 219V236" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(820 241) rotate(0)"/>
+<rect x="75.5" y="244" width="349" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="275" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親がマージ結果を再照会</text>
+<rect x="563.0" y="244" width="374" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="275" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">CLI が未完の２件だけ再照会</text>
+<text x="250" y="331" font-size="21" fill="#182e46" text-anchor="middle" font-weight="600">親が各 PR の版と状態を照合</text>
+<text x="750" y="331" font-size="21" fill="#182e46" text-anchor="middle" font-weight="600">全件の版・状態と残件を親に返す</text>
+<rect x="31" y="360" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="396" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">受付後の確認が親に残る</text>
+<rect x="531" y="360" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="396" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">長引く PR だけ監視へ引き継ぐ</text>
+</svg>

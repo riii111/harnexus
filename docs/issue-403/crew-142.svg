@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="439" viewBox="0 0 1000 439" role="img"><title>再接続後、どの担当に声をかける？</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="439" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">再接続後、どの担当に声をかける？</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V414" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<circle cx="90" cy="178" r="22" fill="#20518a"/><text x="90" y="185" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">A</text>
+<text x="131" y="185" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">修正中</text>
+<path d="M246 178H281" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="285.5" y="154" width="169" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="370" y="185" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親が履歴確認</text>
+<circle cx="590" cy="178" r="22" fill="#20518a"/><text x="590" y="185" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">A</text>
+<text x="631" y="185" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">修正中</text>
+<path d="M746 178H781" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="785.5" y="154" width="169" height="48" rx="9" fill="#f1f4f6" stroke="none" stroke-width="2"/>
+<text x="870" y="185" font-size="21" fill="#516882" text-anchor="middle" font-weight="700">対応中</text>
+<circle cx="90" cy="246" r="22" fill="#20518a"/><text x="90" y="253" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">B</text>
+<text x="131" y="253" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">CI 待ち</text>
+<path d="M246 246H281" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="285.5" y="222" width="169" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="370" y="253" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親が履歴確認</text>
+<circle cx="590" cy="246" r="22" fill="#20518a"/><text x="590" y="253" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">B</text>
+<text x="631" y="253" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">CI 待ち</text>
+<path d="M746 246H781" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="785.5" y="222" width="169" height="48" rx="9" fill="#f1f4f6" stroke="none" stroke-width="2"/>
+<text x="870" y="253" font-size="21" fill="#516882" text-anchor="middle" font-weight="700">結果待ち</text>
+<circle cx="90" cy="314" r="22" fill="#20518a"/><text x="90" y="321" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">C</text>
+<text x="131" y="321" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">中断・未完</text>
+<path d="M246 314H281" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="285.5" y="290" width="169" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="370" y="321" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親が履歴確認</text>
+<circle cx="590" cy="314" r="22" fill="#20518a"/><text x="590" y="321" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">C</text>
+<text x="631" y="321" font-size="21" fill="#182e46" text-anchor="start" font-weight="600">中断・未完</text>
+<path d="M746 314H781" stroke="#d2dee6" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<rect x="785.5" y="290" width="169" height="48" rx="9" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="870" y="321" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">再開候補</text>
+<rect x="31" y="362" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="398" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">親が全員の履歴をたどる</text>
+<rect x="531" y="362" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="398" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">親は候補と根拠を確認。自動送信なし</text>
+</svg>

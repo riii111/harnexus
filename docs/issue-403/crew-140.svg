@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="434" viewBox="0 0 1000 434" role="img"><title>レビュー結果が届いたのに、次の応答が始まらない</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="434" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">レビュー結果が届いたのに、次の応答が始まらない</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V409" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="84.0" y="151" width="332" height="48" rx="9" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="182" font-size="21" fill="#9f401c" text-anchor="middle" font-weight="700">親が担当の会話を開く</text>
+<path d="M250 201V240" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(250 245) rotate(0)"/>
+<text x="250" y="276" font-size="24" fill="#182e46" text-anchor="middle" font-weight="600">すでに修正中？</text>
+<text x="250" y="317" font-size="22" fill="#516882" text-anchor="middle" font-weight="500">それとも止まっている？</text>
+<rect x="563.0" y="151" width="374" height="48" rx="9" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="750" y="182" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">CLI が返却記録と作業状況を照合</text>
+<path d="M750 201 V222 M638 222 H862" stroke="#516882" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M638 222V239" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(638 244) rotate(0)"/>
+<path d="M862 222V239" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(862 244) rotate(0)"/>
+<rect x="541.0" y="247" width="194" height="70" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="638" y="277" font-size="19" fill="#006957" text-anchor="middle" font-weight="550">対応中の記録あり</text>
+<text x="638" y="304" font-size="21" fill="#006957" text-anchor="middle" font-weight="700">担当が継続</text>
+<rect x="765.0" y="247" width="194" height="70" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="862" y="277" font-size="19" fill="#20518a" text-anchor="middle" font-weight="550">状況が不明</text>
+<text x="862" y="304" font-size="21" fill="#20518a" text-anchor="middle" font-weight="700">親が確認</text>
+<rect x="31" y="357" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="393" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">親が履歴から判断</text>
+<rect x="531" y="357" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="393" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">候補と根拠を表示。実行はしない</text>
+</svg>

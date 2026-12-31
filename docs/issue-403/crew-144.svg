@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="432" viewBox="0 0 1000 432" role="img"><title>進捗を「CI 待ち」に変えるだけのとき</title><style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif}</style>
+<rect x="0" y="0" width="1000" height="432" rx="17" fill="#ffffff" stroke="#d2dee6" stroke-width="2"/>
+<text x="500" y="47" font-size="26" fill="#182e46" text-anchor="middle" font-weight="700">進捗を「CI 待ち」に変えるだけのとき</text>
+<path d="M32 72H968" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M500 94V407" stroke="#d2dee6" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<text x="250" y="119" font-size="26" fill="#9f401c" text-anchor="middle" font-weight="700">Before</text>
+<text x="750" y="119" font-size="26" fill="#006957" text-anchor="middle" font-weight="700">After</text>
+<rect x="49" y="145" width="81" height="44" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="90" y="174" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">担当</text>
+<text x="149" y="174" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">報告一覧を取得</text>
+<path d="M90 191V210" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(90 215) rotate(0)"/>
+<rect x="49" y="217" width="81" height="44" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="90" y="246" font-size="20" fill="#9f401c" text-anchor="middle" font-weight="700">担当</text>
+<text x="149" y="246" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">変更しない欄も転記</text>
+<path d="M90 263V282" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(90 287) rotate(0)"/>
+<rect x="49" y="289" width="81" height="44" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="90" y="318" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">CLI</text>
+<text x="149" y="318" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">再び一覧を取得して保存</text>
+<rect x="549" y="145" width="81" height="44" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="590" y="174" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">担当</text>
+<text x="649" y="174" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">進捗の変更だけを渡す</text>
+<path d="M590 191V210" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(590 215) rotate(0)"/>
+<rect x="549" y="217" width="81" height="44" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="590" y="246" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">CLI</text>
+<text x="649" y="246" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">最新版と更新権限を確認</text>
+<path d="M590 263V282" stroke="#516882" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="none"/>
+<path d="M-7 -10H7L0 0Z" fill="#516882" transform="translate(590 287) rotate(0)"/>
+<rect x="549" y="289" width="81" height="44" rx="10" fill="#eaf2fc" stroke="none" stroke-width="2"/>
+<text x="590" y="318" font-size="20" fill="#20518a" text-anchor="middle" font-weight="700">CLI</text>
+<text x="649" y="318" font-size="22" fill="#182e46" text-anchor="start" font-weight="600">ほかの欄を残して保存</text>
+<rect x="31" y="355" width="438" height="56" rx="10" fill="#fff0e6" stroke="none" stroke-width="2"/>
+<text x="250" y="391" font-size="22" fill="#9f401c" text-anchor="middle" font-weight="700">担当と CLI が同じ一覧を読む</text>
+<rect x="531" y="355" width="438" height="56" rx="10" fill="#def6ed" stroke="none" stroke-width="2"/>
+<text x="750" y="391" font-size="22" fill="#006957" text-anchor="middle" font-weight="700">一覧を読むのは CLI だけ</text>
+</svg>
