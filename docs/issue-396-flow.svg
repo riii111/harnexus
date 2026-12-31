@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 720" width="920" height="720" role="img" aria-labelledby="title desc">
+<title id="title">委任からマージまでの開発フロー</title>
+<desc id="desc">太線は開発工程、点線はツールの関与。独立レビューの指摘とPRのCI失敗・指摘は実装に戻す。実装からマージまでの進捗をCrewで記録しDeskで表示する。</desc>
+<defs>
+<marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0L7 4L0 8" fill="#233951"/></marker>
+<marker id="back" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 0L7 4L0 8" fill="#ad4b24"/></marker>
+<style>
+text{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;font-size:20px;fill:#233951}
+.label{font-weight:bold;font-size:21px}
+.flow{fill:none;stroke:#233951;stroke-width:4;marker-end:url(#arr)}
+.return{fill:none;stroke:#ad4b24;stroke-width:3.5;marker-end:url(#back)}
+.tool{fill:#006e66;font-weight:bold}
+.link{stroke:#087b76;stroke-width:3;stroke-dasharray:4 7;fill:none}
+.step{fill:#233951}
+.name{fill:white;font-weight:bold;text-anchor:middle;font-size:22px}
+.note{font-size:18px;fill:#99401b}
+</style>
+</defs>
+<rect width="920" height="720" rx="20" fill="white"/>
+<rect x="20" y="146" width="880" height="190" fill="#eff4fb" rx="16"/>
+<rect x="20" y="352" width="880" height="272" fill="#f6f3ec" rx="16"/>
+<path d="M86 42H43" class="return"/><text x="103" y="49" class="note">差し戻し</text>
+<path d="M315 42h49" class="flow"/><text x="380" y="49" class="label">開発工程</text>
+<path d="M630 42h48" class="link"/><text x="692" y="49" class="tool">ツールの役割</text>
+<text x="40" y="177" class="label">Inner Loop</text>
+<text x="40" y="385" class="label">Outer Loop</text>
+<path d="M417 126V167"/><path class="flow" d="M417 222V259"/><path class="flow" d="M417 314V367"/><path class="flow" d="M417 422V456"/><path class="flow" d="M417 511V550"/>
+<path d="M280 285H211V211H276" class="return"/>
+<path d="M280 483H63V407H188V191H276" class="return"/>
+<text x="221" y="256" class="note">修正</text>
+<text x="79" y="438" class="note">CI失敗</text><text x="79" y="464" class="note">レビュー指摘</text>
+<g class="step">
+<rect x="280" y="76" width="274" height="50" rx="10"/>
+<rect x="280" y="172" width="274" height="50" rx="10"/>
+<rect x="280" y="264" width="274" height="50" rx="10"/>
+<rect x="280" y="372" width="274" height="50" rx="10"/>
+<rect x="280" y="461" width="274" height="50" rx="10"/>
+<rect x="280" y="555" width="274" height="50" rx="10"/>
+</g>
+<g>
+<text x="417" y="109" class="name">委任</text>
+<text x="417" y="205" class="name">実装・テスト</text>
+<text x="417" y="297" class="name">独立レビュー</text>
+<text x="417" y="405" class="name">PR 更新</text>
+<text x="417" y="494" class="name">CI・PR レビュー</text>
+<text x="417" y="588" class="name">マージ・反映確認</text>
+</g>
+<path class="link" d="M554 101H620 M554 289H620 M554 486H620"/>
+<text x="636" y="98" class="tool">Crew + harnexus</text><text x="636" y="123">Worker を起動</text>
+<text x="636" y="286" class="tool">Crew</text><text x="636" y="311">Reviewer に依頼</text>
+<text x="636" y="483" class="tool">pr-wake</text><text x="636" y="508">Worker に直接通知</text>
+<rect x="20" y="642" width="880" height="60" rx="14" fill="#e4f5f1"/>
+<text x="46" y="680" class="tool">全工程</text><text x="280" y="680">Crew で進捗を記録</text>
+<path d="M477 673H608" class="link"/><text x="636" y="680" class="tool">Desk で表示</text>
+</svg>
