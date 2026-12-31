@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 518" width="912" height="518" role="img" aria-label="変更後の目標　担当とツールで進め、判断が必要なときだけ相談">
+<title>変更後の目標　担当とツールで進め、判断が必要なときだけ相談</title>
+<style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif;font-size:21px;fill:#172e45}.heavy{font-weight:bold}.muted{fill:#4b6176;font-size:18px}.before{fill:#9a3d12;font-weight:bold}.after{fill:#006956;font-weight:bold}.cap{font-weight:bold;font-size:17px;letter-spacing:1px;fill:#4b6176}</style>
+<rect width="912" height="518" fill="#ffffff" rx="14" stroke="#cbd5df" stroke-width="2"/>
+<text x="34" y="45" class="after" text-anchor="start">変更後の目標　担当とツールで進め、判断が必要なときだけ相談</text>
+<rect x="125" y="73" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="103" text-anchor="middle" style="fill:white;font-weight:bold">依頼・委任</text><path d="M332 96 L351 96" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="73" width="538" height="46" rx="9" fill="#f1f5f8"/>
+<text x="365" y="102" class="heavy" text-anchor="start">本人が決める</text>
+<text x="532" y="102" class="muted" text-anchor="start">どこまで任せるかを統括AIに伝える</text>
+<rect x="23" y="133" width="91" height="109" rx="9" fill="#eef3fa"/>
+<text x="68" y="185.5" class="heavy" text-anchor="middle">Inner</text>
+<text x="68" y="209.5" class="muted" text-anchor="middle">Loop</text>
+<path d="M228 120v6" stroke="#60778c" stroke-width="2.5"/><path d="M222 124h12l-6 9z" fill="#60778c"/>
+<rect x="125" y="134" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="164" text-anchor="middle" style="fill:white;font-weight:bold">実装・テスト</text><path d="M332 157 L351 157" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="134" width="538" height="46" rx="9" fill="#f1f5f8"/>
+<text x="365" y="163" class="heavy" text-anchor="start">担当が実装</text>
+<text x="532" y="163" class="muted" text-anchor="start">テスト後に独立レビューを依頼</text>
+<path d="M228 181v6" stroke="#60778c" stroke-width="2.5"/><path d="M222 185h12l-6 9z" fill="#60778c"/>
+<rect x="125" y="195" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="225" text-anchor="middle" style="fill:white;font-weight:bold">独立レビュー</text><path d="M332 218 L351 218" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="195" width="538" height="46" rx="9" fill="#e4f6ef"/>
+<text x="365" y="224" class="after" text-anchor="start">Crew が提示</text>
+<text x="532" y="224" class="muted" text-anchor="start">次の担当と待つ理由を統括AIに提示</text>
+<rect x="23" y="255" width="91" height="170" rx="9" fill="#eef3fa"/>
+<text x="68" y="338.0" class="heavy" text-anchor="middle">Outer</text>
+<text x="68" y="362.0" class="muted" text-anchor="middle">Loop</text>
+<path d="M228 242v6" stroke="#60778c" stroke-width="2.5"/><path d="M222 246h12l-6 9z" fill="#60778c"/>
+<rect x="125" y="256" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="286" text-anchor="middle" style="fill:white;font-weight:bold">Draft PR 作成</text><path d="M332 279 L351 279" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="256" width="538" height="46" rx="9" fill="#e4f6ef"/>
+<text x="365" y="285" class="after" text-anchor="start">Crew が照合</text>
+<text x="532" y="285" class="muted" text-anchor="start">条件に合うPRが１件なら登録</text>
+<path d="M228 303v6" stroke="#60778c" stroke-width="2.5"/><path d="M222 307h12l-6 9z" fill="#60778c"/>
+<rect x="125" y="317" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="347" text-anchor="middle" style="fill:white;font-weight:bold">CI・PR レビュー</text><path d="M332 340 L351 340" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="317" width="538" height="46" rx="9" fill="#e4f6ef"/>
+<text x="365" y="346" class="after" text-anchor="start">担当が対応</text>
+<text x="532" y="346" class="muted" text-anchor="start">CIを追い、判断が必要なら相談</text>
+<path d="M228 364v6" stroke="#60778c" stroke-width="2.5"/><path d="M222 368h12l-6 9z" fill="#60778c"/>
+<rect x="125" y="378" width="207" height="46" rx="9" fill="#203d58"/>
+<text x="228" y="408" text-anchor="middle" style="fill:white;font-weight:bold">マージ・確認</text><path d="M332 401 L351 401" stroke="#91a4b4" stroke-width="2"/><rect x="351" y="378" width="538" height="46" rx="9" fill="#e4f6ef"/>
+<text x="365" y="407" class="after" text-anchor="start">CLI が再確認</text>
+<text x="532" y="407" class="muted" text-anchor="start">未完のPRを追い、残件を統括AIへ</text>
+<text x="30" y="466" class="muted" text-anchor="start">共通　pr-wake は CI 失敗・レビュー指摘を担当に直接通知。担当が修正して再検証する。</text>
+<text x="30" y="496" class="muted" text-anchor="start">中断時　Crew が未完の候補と理由を示し、統括AIが再開の要否を決める。</text>
+</svg>

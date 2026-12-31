@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 375" width="912" height="375" role="img" aria-label="自律委任が止まった後、人の承認が有効なPRにBotの指摘が届く例">
+<title>自律委任が止まった後、人の承認が有効なPRにBotの指摘が届く例</title>
+<style>text{font-family:"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP",sans-serif;font-size:21px;fill:#172e45}.heavy{font-weight:bold}.muted{fill:#4b6176;font-size:18px}.before{fill:#9a3d12;font-weight:bold}.after{fill:#006956;font-weight:bold}.cap{font-weight:bold;font-size:17px;letter-spacing:1px;fill:#4b6176}</style>
+<rect width="912" height="375" fill="#ffffff" rx="14" stroke="#cbd5df" stroke-width="2"/>
+<rect x="20" y="16" width="872" height="52" rx="9" fill="#eef3fa"/>
+<text x="456" y="50" class="heavy" text-anchor="middle">レビュアーが PR を承認　→　自律委任が停止　→　Bot が修正を提案</text>
+<text x="234" y="109" class="before" text-anchor="middle">変更前　同じ操作に２つの指示</text>
+<rect x="20" y="129" width="210" height="102" rx="9" fill="#f0f4f8"/>
+<text x="125" y="159" class="muted" text-anchor="middle">Crew の起動文</text>
+<text x="125" y="189" class="heavy" text-anchor="middle">停止後も</text>
+<text x="125" y="217" class="heavy" text-anchor="middle">直して push</text>
+<path d="M125 231 V250 H234" stroke="#738598" fill="none" stroke-width="2.5" stroke-linejoin="round"/><rect x="238" y="129" width="210" height="102" rx="9" fill="#f0f4f8"/>
+<text x="343" y="159" class="muted" text-anchor="middle">担当の通常手順</text>
+<text x="343" y="189" class="heavy" text-anchor="middle">人が承認済み</text>
+<text x="343" y="217" class="heavy" text-anchor="middle">本人の OK 待ち</text>
+<path d="M343 231 V250 H234" stroke="#738598" fill="none" stroke-width="2.5" stroke-linejoin="round"/><path d="M234 250v17" stroke="#60778c" stroke-width="2.5"/><path d="M228 265h12l-6 9z" fill="#60778c"/>
+<rect x="20" y="275" width="428" height="80" rx="9" fill="#fff1e4"/>
+<text x="234" y="307" class="before" text-anchor="middle">push してよい？</text>
+<text x="234" y="336" class="muted" text-anchor="middle">起動文を優先すると確認を飛ばす恐れ</text>
+<text x="678" y="109" class="after" text-anchor="middle">変更後　push の条件は１か所</text>
+<rect x="464" y="129" width="210" height="102" rx="9" fill="#f0f4f8"/>
+<text x="569" y="159" class="muted" text-anchor="middle">Crew の起動文</text>
+<text x="569" y="189" class="heavy" text-anchor="middle">以前の親には</text>
+<text x="569" y="217" class="heavy" text-anchor="middle">連絡しない</text>
+<path d="M569 231 V250 H678" stroke="#738598" fill="none" stroke-width="2.5" stroke-linejoin="round"/><rect x="682" y="129" width="210" height="102" rx="9" fill="#f0f4f8"/>
+<text x="787" y="159" class="muted" text-anchor="middle">担当の通常手順</text>
+<text x="787" y="189" class="heavy" text-anchor="middle">人が承認済み</text>
+<text x="787" y="217" class="heavy" text-anchor="middle">本人の OK 待ち</text>
+<path d="M787 231 V250 H678" stroke="#738598" fill="none" stroke-width="2.5" stroke-linejoin="round"/><path d="M678 250v17" stroke="#60778c" stroke-width="2.5"/><path d="M672 265h12l-6 9z" fill="#60778c"/>
+<rect x="464" y="275" width="428" height="80" rx="9" fill="#e4f6ef"/>
+<text x="678" y="307" class="after" text-anchor="middle">本人の OK まで push を保留</text>
+<text x="678" y="336" class="muted" text-anchor="middle">修正と検証を済ませ、commit で止める</text>
+</svg>
