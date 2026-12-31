@@ -10,9 +10,14 @@ import type { CommandRun } from "./harnexus-command.ts";
 export const AUTONOMY_USAGE =
   "  harnexus autonomy start|stop|bind|recover|delegate|review-register|review-status|report-write|report-list < JSON\n  harnexus autonomy send --request /absolute/file.json\n  harnexus autonomy list|status [THREAD]|history [THREAD]|origin THREAD|review-capabilities|report-capabilities\n";
 
-const failed = (outcome: string, message: string): CommandRun => ({
+const failed = (
+  outcome: string,
+  message: string,
+  reason?: string,
+): CommandRun => ({
   code: exitOf(outcome),
-  stdout: JSON.stringify({ outcome, message }) + "\n",
+  stdout:
+    JSON.stringify({ outcome, message, ...(reason && { reason }) }) + "\n",
   stderr: "harnexus autonomy: " + message + "\n",
 });
 
@@ -149,11 +154,11 @@ export const runAutonomy = async (
     op === "origin"
       ? origin(path.value, thread)
       : lifecycle(path.value, op, thread, input, grant);
-  return "value" in result
-    ? {
-        code: EXIT.done,
-        stdout: JSON.stringify(result.value) + "\n",
-        stderr: "",
-      }
-    : failed(result.outcome, result.message);
+  if ("value" in result)
+    return {
+      code: EXIT.done,
+      stdout: JSON.stringify(result.value) + "\n",
+      stderr: "",
+    };
+  return failed(result.outcome, result.message, result.reason);
 };

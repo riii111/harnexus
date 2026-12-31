@@ -789,15 +789,37 @@ describe("autonomous work reports", () => {
         })
       ).body.revision,
     ).toBe(2);
+    const stale = await cli(parent, "report-write", {
+      ...input,
+      eventId: "stale",
+      expectedRevision: 1,
+    });
+    expect(stale).toMatchObject({
+      code: 4,
+      body: {
+        outcome: "rejected",
+        message: "report revision changed",
+        reason: "report_revision_conflict",
+      },
+    });
+    expect((await cli(parent, "report-write", input)).body).toEqual(first.body);
+    expect(
+      (await cli("other", "report-write", { ...input, eventId: "stale" })).body,
+    ).toEqual({
+      outcome: "rejected",
+      message: "only the parent or assigned worker may write this report",
+    });
     expect(
       (
         await cli(parent, "report-write", {
           ...input,
-          eventId: "stale",
-          expectedRevision: 1,
+          payload: { goal: "changed" },
         })
-      ).code,
-    ).not.toBe(0);
+      ).body,
+    ).toEqual({
+      outcome: "rejected",
+      message: "report event ID already used with different details",
+    });
     expect(
       (
         await cli(parent, "report-write", {
@@ -822,6 +844,36 @@ describe("autonomous work reports", () => {
       },
     ]);
     rig.finish();
+  });
+
+  test("rechecks a refused event after the report revision is refreshed", async () => {
+    const generation = await activate();
+    const input = {
+      parentThreadId: parent,
+      generation,
+      taskId: "retry",
+      eventId: "initial",
+      expectedRevision: 0,
+      workerThreadId: null,
+      payload: { step: 1 },
+    };
+    const first = await cli(parent, "report-write", input);
+    expect(first.body.revision).toBe(1);
+    const retry = { ...input, eventId: "retry", payload: { step: 2 } };
+    expect((await cli(parent, "report-write", retry)).body).toMatchObject({
+      outcome: "rejected",
+      reason: "report_revision_conflict",
+    });
+    const saved = await cli(parent, "report-write", {
+      ...retry,
+      expectedRevision: 1,
+    });
+    expect(saved.body.revision).toBe(2);
+    expect((await cli(parent, "report-write", input)).body).toEqual(first.body);
+    expect(
+      (await cli(parent, "report-list", { parentThreadId: parent, generation }))
+        .body.records,
+    ).toMatchObject([{ revision: 2, parentPayload: { step: 2 } }]);
   });
 
   test("isolates generations, refuses writes after stop, and preserves retries", async () => {
@@ -870,8 +922,8 @@ describe("autonomous work reports", () => {
       ).body.generation,
     );
     expect(
-      (await cli(parent, "report-write", { ...input, eventId: "stale" })).code,
-    ).not.toBe(0);
+      (await cli(parent, "report-write", { ...input, eventId: "stale" })).body,
+    ).toEqual({ outcome: "rejected", message: "inactive or stale generation" });
     expect(
       (
         await cli(parent, "report-list", {
@@ -1016,6 +1068,9 @@ describe("autonomous work reports", () => {
       run("report-write", { ...input, eventId: "b", expectedRevision: 1 }),
     ]);
     expect(competing.filter((result) => result.code === 0)).toHaveLength(1);
+    expect(competing.filter((result) => result.code !== 0)).toMatchObject([
+      { body: { outcome: "rejected", reason: "report_revision_conflict" } },
+    ]);
     const [write, stopped] = await Promise.all([
       run("report-write", { ...input, eventId: "final", expectedRevision: 2 }),
       run("stop", { generation }),
